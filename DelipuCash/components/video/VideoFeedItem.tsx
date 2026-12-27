@@ -58,6 +58,7 @@ import {
   GestureDetector,
 } from 'react-native-gesture-handler';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { computeSideActionsLayout } from './sideActionsLayout';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Heart,
@@ -495,9 +496,9 @@ const VideoProgressBar = memo(({
   if (!isVisible) return null;
 
   return (
-    <View style={[styles.progressWrapper, { bottom: bottomInset }]}>
+    <View style={[styles.progressWrapper, { bottom: bottomInset }]} pointerEvents="box-none">
       {/* Duration + speed text — always visible */}
-      <View style={styles.durationRow}>
+      <View style={styles.durationRow} pointerEvents="box-none">
         <Text style={styles.durationText}>
           {formatDuration(scrubbing ? displayTime : currentTime)}
           {' / '}
@@ -1365,6 +1366,11 @@ function VideoFeedItemComponent({
 
   const progress = duration > 0 ? currentTime / duration : 0;
   const isLive = video.isLive ?? false;
+  const sideActionsLayout = computeSideActionsLayout(
+    itemHeight,
+    bottomInset,
+    Boolean(video.userId),
+  );
 
   return (
     <View style={{ height: itemHeight }}>
@@ -1498,7 +1504,7 @@ function VideoFeedItemComponent({
               Order: Avatar → Volume → Like → Comment → Bookmark → Share
               Bottom offset keeps the column above the tab bar while ensuring
               the avatar never overflows behind the header tabs. */}
-          <View style={[styles.sideActions, { bottom: bottomInset + SPACING.xl }]}>
+          <View style={[styles.sideActions, sideActionsLayout]}>
             {/* Creator Avatar + Follow Badge (TikTok pattern — always top of column) */}
             {video.userId && (
               <CreatorAvatarButton
@@ -1554,7 +1560,9 @@ function VideoFeedItemComponent({
                   strokeWidth={isLiked ? 0 : 2}
                 />
               </Animated.View>
-              <Text style={styles.actionCount}>{formatViews(video.likes || 0)}</Text>
+              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
+                {formatViews(video.likes || 0)}
+              </Text>
             </Pressable>
 
             {/* Comment */}
@@ -1569,7 +1577,9 @@ function VideoFeedItemComponent({
               accessibilityLabel={`Comment on video. ${formatViews(video.commentsCount || 0)} comments`}
             >
               <MessageCircle size={28} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.actionCount}>{formatViews(video.commentsCount || 0)}</Text>
+              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
+                {formatViews(video.commentsCount || 0)}
+              </Text>
             </Pressable>
 
             {/* Bookmark — Spring scale animation */}
@@ -1610,7 +1620,7 @@ function VideoFeedItemComponent({
               accessibilityLabel="Share video"
             >
               <Share2 size={26} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.actionCount}>Share</Text>
+              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>Share</Text>
             </Pressable>
           </View>
 
@@ -2159,6 +2169,8 @@ function arePropsEqual(
 // ============================================================================
 // EXPORTS
 // ============================================================================
+
+export { computeSideActionsLayout };
 
 export const VideoFeedItem = memo(VideoFeedItemComponent, arePropsEqual);
 export default VideoFeedItem;

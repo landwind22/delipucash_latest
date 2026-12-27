@@ -36,6 +36,7 @@ import {
 import { useSearch } from "@/hooks/useSearch";
 import type { Question, Survey, Video, Ad } from "@/types";
 import {
+  COMPONENT_SIZE,
   RADIUS,
   SPACING,
   TYPOGRAPHY,
@@ -105,13 +106,28 @@ export default function HomePage(): React.ReactElement {
   const { data: user, refetch } = useUser();
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [searchOverlayVisible, setSearchOverlayVisible] = useState<boolean>(false);
+  const [claimFeedback, setClaimFeedback] = useState<string | null>(null);
 
   // Data hooks
   const { data: trendingVideos, refetch: refetchVideos } = useTrendingVideos(5);
   const { data: recentQuestions, refetch: refetchQuestions } = useRecentQuestions(5);
   const { data: runningSurveys, refetch: refetchRunningSurveys } = useRunningSurveys();
   const { data: upcomingSurveys, refetch: refetchUpcomingSurveys } = useUpcomingSurveys();
-  const { data: dailyReward, refetch: refetchDailyReward } = useDailyReward();
+  const {
+    data: dailyReward,
+    dataUpdatedAt: dailyRewardUpdatedAt,
+    isError: dailyRewardError,
+    isFetching: dailyRewardFetching,
+    refetch: refetchDailyReward,
+  } = useDailyReward();
+  const isDailyRewardStaleDay = Boolean(
+    dailyReward &&
+      !dailyReward.isAvailable &&
+      dailyRewardUpdatedAt > 0 &&
+      new Date(dailyRewardUpdatedAt).toISOString().slice(0, 10) !==
+        new Date().toISOString().slice(0, 10),
+  );
+  const effectiveDailyReward = isDailyRewardStaleDay ? undefined : dailyReward;
   const { data: dashboardStats, refetch: refetchStats } = useDashboardStats();
   const { data: unreadCount } = useUnreadNotificationCount();
   const claimDailyReward = useClaimDailyReward();
@@ -213,6 +229,7 @@ export default function HomePage(): React.ReactElement {
 
   const onRefresh = useCallback(async (): Promise<void> => {
     setRefreshing(true);
+    setClaimFeedback(null);
     await Promise.all([
       refetch(),
       refetchVideos(),
@@ -229,12 +246,20 @@ export default function HomePage(): React.ReactElement {
   }, [refetch, refetchVideos, refetchQuestions, refetchRunningSurveys, refetchUpcomingSurveys, refetchDailyReward, refetchStats, refetchFeaturedAds, refetchBannerAds, refetchHomeAds]);
 
   const handleClaimDailyReward = useCallback(async () => {
+    setClaimFeedback(null);
     try {
-      await claimDailyReward.mutateAsync();
+      const result = await claimDailyReward.mutateAsync();
+      if (!effectiveDailyReward) {
+        setClaimFeedback(result.message || "Daily reward claimed!");
+      }
     } catch (error) {
-      console.error("Failed to claim daily reward:", error);
+      const msg = error instanceof Error && error.message ? error.message : "Failed to claim daily reward.";
+      setClaimFeedback(msg);
+      if (/already claimed/i.test(msg)) {
+        refetchDailyReward();
+      }
     }
-  }, [claimDailyReward]);
+  }, [claimDailyReward, effectiveDailyReward, refetchDailyReward]);
 
   // Handle search submission and navigation
   const handleSearchSubmit = useCallback((query: string) => {
@@ -403,17 +428,76 @@ export default function HomePage(): React.ReactElement {
         )}
 
         {/* Daily Rewards Card */}
-        {dailyReward && (
+        {effectiveDailyReward ? (
           <DailyRewardCard
-            isAvailable={dailyReward.isAvailable}
-            nextRewardIn={dailyReward.nextRewardIn}
-            currentStreak={dailyReward.currentStreak}
-            todayReward={dailyReward.todayReward}
-            streakBonus={dailyReward.streakBonus}
+            isAvailable={effectiveDailyReward.isAvailable}
+            nextRewardIn={effectiveDailyReward.nextRewardIn}
+            currentStreak={effectiveDailyReward.currentStreak}
+            todayReward={effectiveDailyReward.todayReward}
+            streakBonus={effectiveDailyReward.streakBonus}
             onClaim={handleClaimDailyReward}
             isLoading={claimDailyReward.isPending}
           />
-        )}
+        ) : dailyRewardError || isDailyRewardStaleDay ? (
+          <View
+            style={[
+              styles.rewardFallbackCard,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Text
+              style={[styles.rewardFallbackTitle, { color: colors.text }]}
+              allowFontScaling
+              maxFontSizeMultiplier={1.3}
+            >
+              Daily reward status unavailable
+            </Text>
+            <Text
+              style={[styles.rewardFallbackSubtitle, { color: colors.textMuted }]}
+              allowFontScaling
+              maxFontSizeMultiplier={1.4}
+            >
+              {claimFeedback || "Couldn't load today's streak. Retry or try claiming directly."}
+            </Text>
+            <View style={styles.rewardFallbackActions}>
+              <TouchableOpacity
+                onPress={() => {
+                  setClaimFeedback(null);
+                  refetchDailyReward();
+                }}
+                disabled={dailyRewardFetching}
+                style={[styles.rewardFallbackButton, { borderColor: colors.border, borderWidth: 1 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading daily reward status"
+                accessibilityState={{ disabled: dailyRewardFetching, busy: dailyRewardFetching }}
+              >
+                <Text
+                  style={[styles.rewardFallbackButtonText, { color: colors.primary }]}
+                  allowFontScaling
+                  maxFontSizeMultiplier={1.3}
+                >
+                  Retry
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleClaimDailyReward}
+                disabled={claimDailyReward.isPending}
+                style={[styles.rewardFallbackButton, { backgroundColor: colors.primary }]}
+                accessibilityRole="button"
+                accessibilityLabel="Claim Reward"
+                accessibilityState={{ disabled: claimDailyReward.isPending, busy: claimDailyReward.isPending }}
+              >
+                <Text
+                  style={[styles.rewardFallbackButtonText, { color: colors.primaryText }]}
+                  allowFontScaling
+                  maxFontSizeMultiplier={1.3}
+                >
+                  Claim Reward
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
 
         {/* Wallet Card */}
         <View style={[styles.walletCard, { backgroundColor: colors.primary }]}>
@@ -793,6 +877,38 @@ const styles = StyleSheet.create({
   },
   emptyStateText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  rewardFallbackCard: {
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    padding: SPACING.base,
+    marginBottom: SPACING.lg,
+    gap: SPACING.xs,
+  },
+  rewardFallbackTitle: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.lg,
+  },
+  rewardFallbackSubtitle: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  rewardFallbackActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: SPACING.sm,
+    marginTop: SPACING.sm,
+  },
+  rewardFallbackButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.md,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  rewardFallbackButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.sm,
   },
   // Ad placement styles - Industry standard spacing and presentation

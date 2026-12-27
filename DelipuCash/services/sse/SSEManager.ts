@@ -40,6 +40,14 @@ const JITTER_FACTOR = 0.3;
 
 // Event batching — groups rapid events to prevent cache thrashing
 const BATCH_WINDOW_MS = 500;
+export const SSE_UNAVAILABLE_COOLDOWN_MS = 10 * 60 * 1000;
+
+class SSEEndpointUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SSEEndpointUnavailableError';
+  }
+}
 
 export class SSEManager {
   private abortController: AbortController | null = null;
@@ -57,7 +65,9 @@ export class SSEManager {
   // Event batching state
   private eventBatch: { type: SSEEventType; data: unknown }[] = [];
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
-  private noBodyLogged = false;
+  private unavailableUntil: number | null = null;
+  private unavailableLogged = false;
+  private shouldBeConnected = false;
 
   constructor() {
     this.setupAppStateListener();
@@ -95,8 +105,42 @@ export class SSEManager {
     return () => this.statusListeners.delete(listener);
   }
 
+  private isUnavailableCooldownActive(): boolean {
+    if (this.unavailableUntil === null) return false;
+    if (Date.now() < this.unavailableUntil) return true;
+    this.unavailableUntil = null;
+    this.unavailableLogged = false;
+    return false;
+  }
+
+  private markTemporarilyUnavailable(debugMessage: string): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempt = 0;
+    if (!this.unavailableLogged && __DEV__) {
+      console.debug(debugMessage);
+    }
+    this.unavailableLogged = true;
+    this.unavailableUntil = Date.now() + SSE_UNAVAILABLE_COOLDOWN_MS;
+    this.setStatus('unavailable');
+  }
+
+  resetAvailability(): void {
+    this.unavailableUntil = null;
+    this.unavailableLogged = false;
+  }
+
   /** Start the SSE connection. */
   async connect(): Promise<void> {
+    this.shouldBeConnected = true;
+    return this.openStream();
+  }
+
+  private async openStream(): Promise<void> {
+    if (!this.shouldBeConnected) return;
+    if (this.isUnavailableCooldownActive()) return;
     if (this._status === 'connecting' || this._status === 'connected') return;
     if (!this.isAppActive || !this.isOnline) return;
 
@@ -129,6 +173,7 @@ export class SSEManager {
 
       let endpointUsed = SSE_ENDPOINT_CANDIDATES[0];
       let response = await fetch(endpointUsed, requestOptions);
+      if (!this.shouldBeConnected) return;
 
       // Handle API base-url shape differences:
       // - EXPO_PUBLIC_API_URL=https://host
@@ -136,21 +181,23 @@ export class SSEManager {
       if (response.status === 404 && SSE_ENDPOINT_CANDIDATES.length > 1) {
         const fallbackEndpoint = SSE_ENDPOINT_CANDIDATES[1];
         const fallbackResponse = await fetch(fallbackEndpoint, requestOptions);
+        if (!this.shouldBeConnected) return;
         if (fallbackResponse.ok || fallbackResponse.status !== 404) {
           endpointUsed = fallbackEndpoint;
           response = fallbackResponse;
         } else {
-          throw new Error(
+          throw new SSEEndpointUnavailableError(
             `SSE endpoint not found. Tried: ${SSE_ENDPOINT_CANDIDATES.join(' | ')}`,
           );
         }
       } else if (response.status === 404) {
-        throw new Error(`SSE endpoint not found at ${endpointUsed}`);
+        throw new SSEEndpointUnavailableError(`SSE endpoint not found at ${endpointUsed}`);
       }
 
       // 401 = access token expired → refresh silently and retry on next reconnect
       if (response.status === 401) {
         const refreshed = await silentRefresh();
+        if (!this.shouldBeConnected) return;
         if (!refreshed) {
           // Refresh failed — user is signed out, don't reconnect
           this.setStatus('disconnected');
@@ -170,31 +217,29 @@ export class SSEManager {
       }
 
       if (!response.body) {
-        if (!this.noBodyLogged) {
-          console.debug('[SSE] Response has no body (serverless environment). SSE disabled — consumers will poll.');
-          this.noBodyLogged = true;
-        }
-        this.setStatus('unavailable');
+        this.markTemporarilyUnavailable(
+          '[SSE] Response has no body (serverless environment). SSE paused — consumers will poll.',
+        );
         return;
       }
 
+      this.unavailableUntil = null;
+      this.unavailableLogged = false;
       this.setStatus('connected');
       this.reconnectAttempt = 0;
 
       await this.processStream(response.body);
     } catch (error: unknown) {
-      const err = error as { name?: string; message?: string };
-      if (err.name === 'AbortError') return;
-      console.warn('[SSE] Connection error:', err.message);
-
-      // Endpoint is missing in the backend deployment/config;
-      // do not spam reconnect loops for a permanent 404.
-      // Mark 'unavailable' so consumers switch to polling.
-      if (err.message?.includes('SSE endpoint not found')) {
-        this.setStatus('unavailable');
+      if (!this.shouldBeConnected) return;
+      if (error instanceof SSEEndpointUnavailableError) {
+        this.markTemporarilyUnavailable(`[SSE] ${error.message} — switching to polling.`);
         return;
       }
 
+      const err = error as { name?: string; message?: string };
+      if (err.name === 'AbortError') return;
+
+      console.warn('[SSE] Connection error:', err.message);
       this.setStatus('error');
       this.scheduleReconnect();
     }
@@ -324,7 +369,7 @@ export class SSEManager {
   /** Schedule reconnection with exponential backoff + jitter. */
   private scheduleReconnect(overrideDelay?: number): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    if (!this.isAppActive || !this.isOnline) return;
+    if (!this.shouldBeConnected || !this.isAppActive || !this.isOnline) return;
     if (this.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
       console.warn('[SSE] Max reconnect attempts reached — consumers will poll.');
       this.setStatus('unavailable');
@@ -341,11 +386,10 @@ export class SSEManager {
     const delay = Math.max(0, baseDelay + jitter);
 
     this.reconnectAttempt++;
-    this.reconnectTimer = setTimeout(() => this.connect(), delay);
+    this.reconnectTimer = setTimeout(() => this.openStream(), delay);
   }
 
-  /** Disconnect the SSE connection. */
-  disconnect(): void {
+  private closeStream(nextStatus?: SSEConnectionStatus): void {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -358,7 +402,15 @@ export class SSEManager {
       this.abortController.abort();
       this.abortController = null;
     }
-    this.setStatus('disconnected');
+    if (nextStatus && !this.isUnavailableCooldownActive()) {
+      this.setStatus(nextStatus);
+    }
+  }
+
+  /** Disconnect the SSE connection. */
+  disconnect(): void {
+    this.shouldBeConnected = false;
+    this.closeStream('disconnected');
   }
 
   /** Listen for app state changes (foreground/background). */
@@ -371,10 +423,11 @@ export class SSEManager {
         this.isAppActive = state === 'active';
 
         if (this.isAppActive && !wasActive) {
-          this.connect();
+          if (this.shouldBeConnected) {
+            this.openStream();
+          }
         } else if (!this.isAppActive && wasActive) {
-          this.setStatus('backgrounded');
-          this.disconnect();
+          this.closeStream('backgrounded');
         }
       },
     );
@@ -389,10 +442,12 @@ export class SSEManager {
         this.isOnline = !!state.isConnected;
 
         if (this.isOnline && !wasOnline) {
-          this.reconnectAttempt = 0;
-          this.connect();
+          if (this.shouldBeConnected) {
+            this.reconnectAttempt = 0;
+            this.openStream();
+          }
         } else if (!this.isOnline && wasOnline) {
-          this.disconnect();
+          this.closeStream('disconnected');
         }
       },
     );
@@ -400,6 +455,7 @@ export class SSEManager {
 
   /** Cleanup all listeners and connections. */
   destroy(): void {
+    this.resetAvailability();
     this.disconnect();
     this.handlers.clear();
     this.statusListeners.clear();
@@ -416,4 +472,12 @@ export function getSSEManager(): SSEManager {
     _instance = new SSEManager();
   }
   return _instance;
+}
+
+export function disconnectSSEIfInitialized(resetAvailability = false): void {
+  if (!_instance) return;
+  if (resetAvailability) {
+    _instance.resetAvailability();
+  }
+  _instance.disconnect();
 }

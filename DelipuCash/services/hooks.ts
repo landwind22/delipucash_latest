@@ -1754,36 +1754,24 @@ export interface DailyRewardData {
 }
 
 /**
- * Hook to fetch daily reward status
- * Calls GET /api/rewards/daily — falls back to defaults if backend route
- * is not yet implemented (rewardRoutes.mjs currently has no daily endpoint).
+ * Fetches current daily reward availability from GET /api/rewards/daily without claiming.
  */
 export function useDailyReward(): UseQueryResult<DailyRewardData, Error> {
   return useQuery({
     queryKey: queryKeys.dailyReward,
     queryFn: async () => {
-      try {
-        const response = await apis.rewards.claimDaily();
-        if (response.success && response.data) {
-          const d = response.data as any;
-          return {
-            isAvailable: d.isAvailable ?? false,
-            nextRewardIn: d.nextRewardIn ?? 0,
-            currentStreak: d.streak ?? d.currentStreak ?? 0,
-            todayReward: d.reward ?? d.todayReward ?? 0,
-            streakBonus: d.streakBonus ?? 0,
-          } satisfies DailyRewardData;
-        }
-      } catch {
-        // Backend route not implemented yet — fall through to defaults
+      const response = await apis.rewards.getDailyStatus();
+      if (!response.success || !response.data) {
+        throw new Error(response.error || 'Failed to load daily reward status');
       }
-      // Fallback: daily reward unavailable until backend is wired
+      const d = response.data;
+      const isAvailable = Boolean(d.isAvailable);
       return {
-        isAvailable: false,
-        nextRewardIn: 24,
-        currentStreak: 0,
-        todayReward: 0,
-        streakBonus: 0,
+        isAvailable,
+        nextRewardIn: d.nextRewardIn ?? (isAvailable ? 0 : 24),
+        currentStreak: d.currentStreak ?? 0,
+        todayReward: d.todayReward ?? 0,
+        streakBonus: d.streakBonus ?? 0,
       } satisfies DailyRewardData;
     },
     staleTime: 1000 * 60 * 5,
@@ -1845,25 +1833,53 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
     mutationFn: async () => {
       const response = await apis.rewards.claimDaily();
       if (!response.success) throw new Error(response.error || 'Failed to claim daily reward');
-      const d = response.data as any;
-      return { points: d.reward ?? 0, message: d.message ?? 'Daily reward claimed!' };
+      const d = response.data?.data ?? response.data;
+      return { points: d?.reward ?? 0, message: d?.message ?? 'Daily reward claimed!' };
     },
     onMutate: async () => {
-      // Cancel outgoing dailyReward queries to avoid overwriting optimistic update
       await queryClient.cancelQueries({ queryKey: queryKeys.dailyReward });
-      // Snapshot previous data for rollback
-      const previousDailyReward = queryClient.getQueryData(queryKeys.dailyReward);
-      // Optimistically mark daily reward as unavailable
-      queryClient.setQueryData(queryKeys.dailyReward, (old: any) =>
-        old ? { ...old, isAvailable: false } : old
-      );
-      return { previousDailyReward };
+      const initiatingUserId = useAuthStore.getState().auth?.user?.id ?? null;
+      const previousDailyReward = queryClient.getQueryData<DailyRewardData>(queryKeys.dailyReward);
+      const previousUpdatedAt = queryClient.getQueryState(queryKeys.dailyReward)?.dataUpdatedAt;
+      if (previousDailyReward) {
+        queryClient.setQueryData<DailyRewardData>(
+          queryKeys.dailyReward,
+          { ...previousDailyReward, isAvailable: false },
+          previousUpdatedAt ? { updatedAt: previousUpdatedAt } : undefined,
+        );
+      }
+      return { previousDailyReward, previousUpdatedAt, initiatingUserId };
     },
     onError: (_error, _variables, context) => {
-      // Rollback to previous daily reward state
-      queryClient.setQueryData(queryKeys.dailyReward, context?.previousDailyReward);
+      const currentUserId = useAuthStore.getState().auth?.user?.id ?? null;
+      if (currentUserId !== context?.initiatingUserId) return;
+      const currentState = queryClient.getQueryState(queryKeys.dailyReward);
+      if (
+        context?.previousDailyReward !== undefined &&
+        currentState &&
+        currentState.dataUpdatedAt === context.previousUpdatedAt
+      ) {
+        queryClient.setQueryData<DailyRewardData>(
+          queryKeys.dailyReward,
+          context.previousDailyReward,
+          context.previousUpdatedAt ? { updatedAt: context.previousUpdatedAt } : undefined,
+        );
+      }
     },
-    onSuccess: () => {
+    onSuccess: (_data, _variables, context) => {
+      const currentUserId = useAuthStore.getState().auth?.user?.id ?? null;
+      if (currentUserId !== context?.initiatingUserId) return;
+      queryClient.setQueryData<DailyRewardData>(
+        queryKeys.dailyReward,
+        (old) => ({
+          isAvailable: false,
+          nextRewardIn: old?.nextRewardIn && old.nextRewardIn > 0 ? old.nextRewardIn : 24,
+          currentStreak: old?.currentStreak ?? 1,
+          todayReward: 0,
+          streakBonus: 0,
+        }),
+        { updatedAt: Date.now() },
+      );
       queryClient.invalidateQueries({ queryKey: queryKeys.dailyReward });
       queryClient.invalidateQueries({ queryKey: queryKeys.userStats });
       queryClient.invalidateQueries({ queryKey: queryKeys.user });
