@@ -16,6 +16,7 @@ import {
   videoQueryKeys,
   TRENDING_FEED_PAGE_LIMIT,
 } from '@/services/videoHooks';
+import { usePrefetchQuestions, questionQueryKeys } from '@/services/questionHooks';
 import { videoApi } from '@/services/videoApi';
 import { useAuthStore } from '@/utils/auth/store';
 
@@ -105,5 +106,54 @@ describe('usePrefetchVideos', () => {
       expect(queryClient.getQueryData(videoQueryKeys.following())).toBeDefined(),
     );
     expect(followingSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires getNextPageParam for prefetched trending, following, and question feeds', async () => {
+    const queryClient = createTestQueryClient();
+    const prefetchSpy = jest.spyOn(queryClient, 'prefetchInfiniteQuery');
+    const wrapper = createProvidersWrapper(queryClient);
+
+    useAuthStore.setState({ auth: { user: { id: 'u1' }, token: 'tkn' } } as never);
+    const { result: videoPrefetch } = renderHook(() => usePrefetchVideos(), { wrapper });
+    await act(async () => videoPrefetch.current());
+
+    type PrefetchOptsWithNext = {
+      getNextPageParam?: (lastPage: unknown, allPages: unknown[], lastPageParam: unknown, allPageParams: unknown[]) => unknown;
+    };
+    const trendingOpts = prefetchSpy.mock.calls.find(
+      ([opts]) => JSON.stringify(opts.queryKey) === JSON.stringify(videoQueryKeys.trendingInfinite({
+        limit: TRENDING_FEED_PAGE_LIMIT,
+        country: undefined,
+        language: undefined,
+      })),
+    )?.[0] as PrefetchOptsWithNext | undefined;
+    expect(trendingOpts?.getNextPageParam?.({ videos: [], nextPage: 2 }, [], 1, [])).toBe(2);
+    expect(trendingOpts?.getNextPageParam?.({ videos: [], nextPage: null }, [], 3, [])).toBeNull();
+
+    const followingOpts = prefetchSpy.mock.calls.find(
+      ([opts]) => JSON.stringify(opts.queryKey) === JSON.stringify(videoQueryKeys.following()),
+    )?.[0] as PrefetchOptsWithNext | undefined;
+    expect(followingOpts?.getNextPageParam?.({ videos: [], nextPage: 2 }, [], 1, [])).toBe(2);
+    expect(followingOpts?.getNextPageParam?.({ videos: [], nextPage: null }, [], 2, [])).toBeNull();
+
+    const origFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [], pagination: { total: 40 } }),
+    }) as never;
+    try {
+      const { result: qPrefetch } = renderHook(() => usePrefetchQuestions(), { wrapper });
+      await act(async () => qPrefetch.current());
+      await Promise.all(
+        prefetchSpy.mock.results.map((entry) => entry.value).filter(Boolean),
+      );
+      const qOpts = prefetchSpy.mock.calls.find(
+        ([opts]) => JSON.stringify(opts.queryKey) === JSON.stringify(questionQueryKeys.feed('for-you', 20)),
+      )?.[0] as PrefetchOptsWithNext | undefined;
+      expect(qOpts?.getNextPageParam?.({ pagination: { page: 1, hasMore: true } }, [], 1, [])).toBe(2);
+      expect(qOpts?.getNextPageParam?.({ pagination: { page: 2, hasMore: false } }, [], 2, [])).toBeUndefined();
+    } finally {
+      global.fetch = origFetch;
+    }
   });
 });
