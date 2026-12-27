@@ -20,38 +20,25 @@
  * ```
  */
 
-import React, { memo, useEffect } from "react";
-import { View, StyleSheet, Dimensions } from "react-native";
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
-  Easing,
-  interpolate,
-  cancelAnimation,
-} from "react-native-reanimated";
-import { LinearGradient } from "expo-linear-gradient";
+import React, { memo } from 'react';
+import { View, StyleSheet, type DimensionValue, type StyleProp, type ViewStyle } from 'react-native';
 import {
   useTheme,
   SPACING,
   RADIUS,
   SHADOWS,
-  withAlpha,
-} from "@/utils/theme";
-import { useReducedMotion } from "@/utils/accessibility";
-
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
+} from '@/utils/theme';
+import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton';
 
 // ============================================================================
 // SHIMMER WRAPPER
 // ============================================================================
 
 interface ShimmerProps {
-  width: number | string;
+  width: DimensionValue;
   height: number;
   borderRadius?: number;
-  style?: object;
+  style?: StyleProp<ViewStyle>;
 }
 
 const Shimmer = memo(function Shimmer({
@@ -60,68 +47,13 @@ const Shimmer = memo(function Shimmer({
   borderRadius = RADIUS.md,
   style,
 }: ShimmerProps) {
-  const { colors } = useTheme();
-  const reduceMotion = useReducedMotion();
-  const shimmerPosition = useSharedValue(-1);
-
-  useEffect(() => {
-    // Respect the OS "reduce motion" setting (WCAG 2.3.3): hold a static skeleton
-    // instead of running the continuous shimmer loop.
-    if (reduceMotion) {
-      cancelAnimation(shimmerPosition);
-      shimmerPosition.value = 0;
-      return;
-    }
-    shimmerPosition.value = withRepeat(
-      withTiming(1, {
-        duration: 1500,
-        easing: Easing.inOut(Easing.ease),
-      }),
-      -1,
-      false
-    );
-    return () => cancelAnimation(shimmerPosition);
-  }, [reduceMotion, shimmerPosition]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateX: interpolate(
-          shimmerPosition.value,
-          [-1, 1],
-          [-SCREEN_WIDTH, SCREEN_WIDTH]
-        ),
-      },
-    ],
-  }));
-
-  const baseColor = withAlpha(colors.textMuted, 0.1);
-  const shimmerColor = withAlpha(colors.textMuted, 0.2);
-
   return (
-    <View
-      style={[
-        {
-          width,
-          height,
-          borderRadius,
-          backgroundColor: baseColor,
-          overflow: "hidden",
-        },
-        style,
-      ]}
-      accessibilityLabel="Loading content"
-      accessibilityRole="progressbar"
-    >
-      <Animated.View style={[StyleSheet.absoluteFill, animatedStyle]}>
-        <LinearGradient
-          colors={["transparent", shimmerColor, "transparent"]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={StyleSheet.absoluteFill}
-        />
-      </Animated.View>
-    </View>
+    <Skeleton
+      width={width}
+      height={height}
+      borderRadius={borderRadius}
+      style={style}
+    />
   );
 });
 
@@ -212,11 +144,11 @@ function QuestionFeedSkeletonComponent({
   variant = "default",
 }: QuestionFeedSkeletonProps): React.ReactElement {
   return (
-    <View accessibilityLabel={`Loading ${count} questions`}>
+    <SkeletonGroup label={`Loading ${count} questions`}>
       {Array.from({ length: count }).map((_, index) => (
         <QuestionFeedSkeletonItem key={index} variant={variant} />
       ))}
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -242,7 +174,7 @@ function GamificationSkeletonComponent({
   const { colors } = useTheme();
 
   return (
-    <View style={styles.gamificationContainer}>
+    <SkeletonGroup label="Loading gamification" style={styles.gamificationContainer}>
       {/* Header row - streak and points */}
       {(showStreak || showPoints) && (
         <View style={styles.gamificationHeaderRow}>
@@ -295,7 +227,7 @@ function GamificationSkeletonComponent({
           ))}
         </View>
       )}
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -307,12 +239,12 @@ export const GamificationSkeleton = memo(GamificationSkeletonComponent);
 
 function FeedTabsSkeletonComponent(): React.ReactElement {
   return (
-    <View style={styles.tabsContainer}>
+    <SkeletonGroup label="Loading feed tabs" style={styles.tabsContainer}>
       <Shimmer width={70} height={36} borderRadius={RADIUS.full} />
       <Shimmer width={60} height={36} borderRadius={RADIUS.full} />
       <Shimmer width={90} height={36} borderRadius={RADIUS.full} />
       <Shimmer width={70} height={36} borderRadius={RADIUS.full} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -326,7 +258,7 @@ function StatsRowSkeletonComponent(): React.ReactElement {
   const { colors } = useTheme();
 
   return (
-    <View style={styles.statsRowContainer}>
+    <SkeletonGroup label="Loading statistics" style={styles.statsRowContainer}>
       <View style={[styles.statCard, { backgroundColor: colors.card }]}>
         <Shimmer width={36} height={36} borderRadius={RADIUS.md} />
         <Shimmer width={60} height={20} />
@@ -337,7 +269,7 @@ function StatsRowSkeletonComponent(): React.ReactElement {
         <Shimmer width={70} height={20} />
         <Shimmer width={90} height={12} />
       </View>
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -351,7 +283,8 @@ function ActionCardSkeletonComponent(): React.ReactElement {
   const { colors } = useTheme();
 
   return (
-    <View 
+    <SkeletonGroup
+      label="Loading action card"
       style={[
         styles.actionCardSkeleton,
         { backgroundColor: colors.card },
@@ -367,7 +300,7 @@ function ActionCardSkeletonComponent(): React.ReactElement {
         </View>
       </View>
       <Shimmer width={70} height={36} borderRadius={RADIUS.md} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -379,7 +312,7 @@ export const ActionCardSkeleton = memo(ActionCardSkeletonComponent);
 
 function SectionHeaderSkeletonComponent(): React.ReactElement {
   return (
-    <View style={styles.sectionHeaderSkeleton}>
+    <SkeletonGroup label="Loading section header" style={styles.sectionHeaderSkeleton}>
       <View style={styles.sectionHeaderLeft}>
         <Shimmer width={18} height={18} borderRadius={RADIUS.sm} />
         <View>
@@ -388,7 +321,7 @@ function SectionHeaderSkeletonComponent(): React.ReactElement {
         </View>
       </View>
       <Shimmer width={60} height={14} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -416,7 +349,7 @@ function FeedSkeletonComponent({
   questionCount = 5,
 }: FeedSkeletonProps): React.ReactElement {
   return (
-    <View style={styles.feedSkeleton}>
+    <SkeletonGroup label="Loading feed" style={styles.feedSkeleton}>
       {/* Header */}
       {showHeader && (
         <View style={styles.headerSkeleton}>
@@ -456,7 +389,7 @@ function FeedSkeletonComponent({
 
       {/* Questions */}
       <QuestionFeedSkeleton count={questionCount} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
