@@ -146,6 +146,29 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
   // Recording refs for stable access without closure staleness
   const isRecordingRef = useRef(false);
   const recordingUriRef = useRef<string | null>(null);
+  const stopPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopResolveRef = useRef<((uri: string | null) => void) | null>(null);
+  const stopPromiseRef = useRef<Promise<string | null> | null>(null);
+
+  const settlePendingStop = useCallback(() => {
+    if (stopPollIntervalRef.current) {
+      clearInterval(stopPollIntervalRef.current);
+      stopPollIntervalRef.current = null;
+    }
+    if (stopTimeoutRef.current) {
+      clearTimeout(stopTimeoutRef.current);
+      stopTimeoutRef.current = null;
+    }
+    stopPromiseRef.current = null;
+    const prevResolve = stopResolveRef.current;
+    stopResolveRef.current = null;
+    if (prevResolve) {
+      const uri = recordingUriRef.current;
+      recordingUriRef.current = null;
+      prevResolve(uri);
+    }
+  }, []);
 
   // State
   const [state, setState] = useState<CameraState>(() => ({
@@ -557,6 +580,10 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
    * Returns the URI of the recorded video, or null if no recording was in progress
    */
   const stopRecording = useCallback(async (): Promise<string | null> => {
+    if (stopPromiseRef.current) {
+      return stopPromiseRef.current;
+    }
+
     if (!cameraRef.current) {
       return null;
     }
@@ -571,24 +598,22 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
 
       // Poll the ref (not state) to avoid stale closure issues.
       // recordingUriRef is set by the recordAsync .then() callback.
-      return new Promise((resolve) => {
+      const pendingStop = new Promise<string | null>((resolve) => {
+        stopResolveRef.current = resolve;
+
         const checkInterval = setInterval(() => {
           if (!isRecordingRef.current || recordingUriRef.current) {
-            clearInterval(checkInterval);
-            const uri = recordingUriRef.current;
-            recordingUriRef.current = null;
-            resolve(uri);
+            settlePendingStop();
           }
         }, 100);
+        stopPollIntervalRef.current = checkInterval;
 
-        // Timeout after 5 seconds
-        setTimeout(() => {
-          clearInterval(checkInterval);
-          const uri = recordingUriRef.current;
-          recordingUriRef.current = null;
-          resolve(uri);
+        stopTimeoutRef.current = setTimeout(() => {
+          settlePendingStop();
         }, 5000);
       });
+      stopPromiseRef.current = pendingStop;
+      return pendingStop;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to stop recording';
 
@@ -599,7 +624,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
 
       return null;
     }
-  }, [opts]);
+  }, [opts, settlePendingStop]);
 
   /**
    * Save recording to device media library
@@ -638,6 +663,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
     
     return () => {
       isMountedRef.current = false;
+      settlePendingStop();
 
       // Stop recording if in progress when component unmounts
       if (isRecordingRef.current && camera) {
@@ -648,7 +674,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
         }
       }
     };
-  }, []);
+  }, [settlePendingStop]);
   
   // ============================================================================
   // RETURN

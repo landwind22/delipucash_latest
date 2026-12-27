@@ -202,10 +202,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   const isTorchOn = torchEnabled;
   const zoomLevel = zoom;
 
-  // Orientation state for landscape recording support
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [isLandscape, setIsLandscape] = useState(false);
-
   // Navigate to subscription screen for upgrade
   const handleUpgrade = useCallback(() => {
     onUpgradeRequired?.();
@@ -231,17 +227,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     // Allow landscape orientation when screen is visible
     ScreenOrientation.unlockAsync().catch(() => { });
 
-    // Listen for orientation changes
-    const subscription = ScreenOrientation.addOrientationChangeListener((event) => {
-      const { orientation } = event.orientationInfo;
-      setIsLandscape(
-        orientation === ScreenOrientation.Orientation.LANDSCAPE_LEFT ||
-        orientation === ScreenOrientation.Orientation.LANDSCAPE_RIGHT
-      );
-    });
-
     return () => {
-      ScreenOrientation.removeOrientationChangeListener(subscription);
       // Reset to portrait when closing
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => { });
     };
@@ -266,6 +252,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   
   // Recording timer with ref-based stop to avoid circular dependency
   const stopRecordingRef = useRef<(() => void) | null>(null);
+  const isStoppingRef = useRef(false);
 
   // Ref-based time tracking avoids stale closures and setState-during-render issues
   const recordingTimeRef = useRef(0);
@@ -485,50 +472,57 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   }, [isRecording, userId, mode, fadeAnim, storeStartRecording, startLivestreamMutation, storeStartLivestream, storeSetLivestreamLive, hasAllPermissions, requestPermissions, cameraStartRecording, storeStopRecording, isReady]);
   
   const stopRecording = useCallback(async () => {
-    // Transition livestream to 'ending' (only for actual livestreams)
-    if (mode === 'live') {
-      storeSetLivestreamEnding();
-    }
+    if (isStoppingRef.current) return;
+    isStoppingRef.current = true;
 
-    // Stop actual camera recording first
-    let videoUri: string | null = null;
     try {
-      videoUri = await cameraStopRecording();
-    } catch (error) {
-      console.error('Failed to stop camera recording:', error);
-    }
+      // Transition livestream to 'ending' (only for actual livestreams)
+      if (mode === 'live') {
+        storeSetLivestreamEnding();
+      }
 
-    // Update store state (recording stopped)
-    storeStopRecording();
-
-    // End server-side session
-    if (sessionIdRef.current) {
+      // Stop actual camera recording first
+      let videoUri: string | null = null;
       try {
-        await endLivestreamMutation.mutateAsync({
-          sessionId: sessionIdRef.current,
-          duration: recordingTime,
-        });
-        if (mode === 'live') {
-          storeEndLivestream();
+        videoUri = await cameraStopRecording();
+      } catch (error) {
+        console.error('Failed to stop camera recording:', error);
+      }
+
+      // Update store state (recording stopped)
+      storeStopRecording();
+
+      // End server-side session
+      if (sessionIdRef.current) {
+        try {
+          await endLivestreamMutation.mutateAsync({
+            sessionId: sessionIdRef.current,
+            duration: recordingTime,
+          });
+          if (mode === 'live') {
+            storeEndLivestream();
+          }
+        } catch {
+          console.warn('Failed to end server session');
         }
-      } catch {
-        console.warn('Failed to end server session');
+        sessionIdRef.current = null;
       }
-      sessionIdRef.current = null;
-    }
 
-    // If we have a recorded video, save to library and show draft screen
-    if (videoUri) {
-      try {
-        await saveToMediaLibrary(videoUri);
-      } catch {
-        console.warn('Failed to save to media library');
+      // If we have a recorded video, save to library and show draft screen
+      if (videoUri) {
+        try {
+          await saveToMediaLibrary(videoUri);
+        } catch {
+          console.warn('Failed to save to media library');
+        }
+        // Show post-capture draft screen for metadata entry
+        setDraftState({ videoUri, duration: recordingTime });
+      } else {
+        // No video recorded, just close
+        Alert.alert('Recording Error', 'No video was recorded.');
       }
-      // Show post-capture draft screen for metadata entry
-      setDraftState({ videoUri, duration: recordingTime });
-    } else {
-      // No video recorded, just close
-      Alert.alert('Recording Error', 'No video was recorded.');
+    } finally {
+      isStoppingRef.current = false;
     }
   }, [mode, recordingTime, storeStopRecording, storeSetLivestreamEnding, endLivestreamMutation, storeEndLivestream, cameraStopRecording, saveToMediaLibrary]);
 
