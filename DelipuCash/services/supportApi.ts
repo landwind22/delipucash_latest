@@ -499,16 +499,19 @@ async function trySupportRequest<T>(
   }
 
   const refreshedAuth = await silentRefresh();
-  const liveUserId = useAuthStore.getState().auth?.user?.id;
+  const liveAuth = useAuthStore.getState().auth;
+  if (!refreshedAuth?.token) {
+    if (liveAuth) {
+      return { kind: 'unavailable' };
+    }
+    return { kind: 'rejected', status: 401, message: 'Session expired. Please sign in again.' };
+  }
   if (
     expectedUserId &&
-    (liveUserId !== expectedUserId ||
-      (refreshedAuth?.user?.id && refreshedAuth.user.id !== expectedUserId))
+    (liveAuth?.user?.id !== expectedUserId ||
+      (refreshedAuth.user?.id && refreshedAuth.user.id !== expectedUserId))
   ) {
     return { kind: 'unavailable' };
-  }
-  if (!refreshedAuth?.token) {
-    return { kind: 'rejected', status: 401, message: 'Request failed (401)' };
   }
 
   const retryAttempt = await executeTimedSupportAttempt<T>(
@@ -567,6 +570,7 @@ async function recordFaqRatingDelta(faqId: string, helpful: boolean): Promise<vo
       await AsyncStorage.setItem(FAQ_RATINGS_STORAGE_KEY, JSON.stringify(deltas));
     } catch (error) {
       if (__DEV__) console.warn('[SupportAPI] Failed to persist FAQ rating:', error);
+      throw error;
     }
   });
 }
@@ -614,11 +618,26 @@ export async function getPendingSupportSubmissions(): Promise<PendingSupportSubm
 async function enqueuePendingSubmission(entry: PendingSupportSubmission): Promise<void> {
   await serializeStorageWrite(async () => {
     try {
-      const existing = await getPendingSupportSubmissions();
-      const next = [...existing, entry].slice(-MAX_PENDING_SUBMISSIONS);
+      const existing = await readPendingSubmissionsStrict();
+      let next: PendingSupportSubmission[];
+      if (existing.length < MAX_PENDING_SUBMISSIONS) {
+        next = [...existing, entry];
+      } else {
+        const entryOwner = entry.payload.userId ?? 'anonymous';
+        const evictIndex = existing.findIndex(
+          (item) => (item.payload.userId ?? 'anonymous') === entryOwner,
+        );
+        if (evictIndex === -1) {
+          throw new Error(
+            'Support outbox is full for another account. Please reconnect and try again.',
+          );
+        }
+        next = [...existing.slice(0, evictIndex), ...existing.slice(evictIndex + 1), entry];
+      }
       await AsyncStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(next));
     } catch (error) {
       if (__DEV__) console.warn('[SupportAPI] Failed to enqueue support submission:', error);
+      throw error;
     }
   });
 }
@@ -797,10 +816,15 @@ export const searchFAQs = async (query: string): Promise<FAQItem[]> => {
 export const rateFAQ = async (
   faqId: string,
   helpful: boolean,
-): Promise<{ success: boolean; message: string }> => {
+): Promise<{ success: boolean; message: string; helpful?: number; notHelpful?: number }> => {
   if (__DEV__) console.log('[SupportAPI] Rating FAQ:', faqId, helpful ? 'helpful' : 'not helpful');
 
-  const remote = await trySupportRequest<{ success: boolean; message: string }>(
+  const remote = await trySupportRequest<{
+    success: boolean;
+    message: string;
+    helpful?: number;
+    notHelpful?: number;
+  }>(
     `/api/support/faqs/${encodeURIComponent(faqId)}/rate`,
     {
       method: 'POST',
