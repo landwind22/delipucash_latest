@@ -46,6 +46,34 @@ export const jobPayloadSchema = z.object({
   targetId: z.uuid(),
 });
 
+export const FAQ_CATEGORIES = [
+  'payments',
+  'rewards',
+  'surveys',
+  'account',
+  'technical',
+  'general',
+] as const;
+
+export const faqCategorySchema = z.enum(FAQ_CATEGORIES);
+
+export const supportFaqRateSchema = z.object({
+  helpful: z.boolean(),
+});
+
+export const supportTicketCreateSchema = z.object({
+  subject: z.string().trim().min(1, 'Subject is required').max(200),
+  description: z.string().trim().min(1, 'Description is required').max(4000),
+  category: faqCategorySchema,
+  priority: z.enum(['low', 'medium', 'high', 'urgent']).default('medium'),
+});
+
+export const supportFeedbackCreateSchema = z.object({
+  rating: z.number().int().min(1).max(5),
+  comment: z.string().trim().min(1, 'Comment is required').max(2000),
+  category: z.enum(['app', 'support', 'feature', 'bug']),
+});
+
 export function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && uuidSchema.safeParse(value).success;
 }
