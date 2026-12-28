@@ -70,7 +70,7 @@ import {
 import {
   useQuizQuestions,
   useUserPoints,
-  useUpdatePoints,
+  useSaveQuizSession,
   MIN_REDEMPTION_POINTS,
   pointsToCash,
   canRedeem,
@@ -316,7 +316,7 @@ export default function QuizSessionScreen({
   // Queries
   const { data: questions, isLoading, error, refetch } = useQuizQuestions(questionsLimit, category);
   const { data: userPoints } = useUserPoints(userId);
-  const updatePoints = useUpdatePoints();
+  const saveQuizSession = useSaveQuizSession();
   const redeemMutation = useRedeem();
 
   // ── QuizStore: state via useShallow (session, answers, streak, points — persisted) ──
@@ -371,10 +371,12 @@ export default function QuizSessionScreen({
   const [redemptionInitialType, setRedemptionInitialType] = useState<RewardRedemptionType | undefined>(undefined);
   const [sessionPointsSynced, setSessionPointsSynced] = useState(false);
 
-  // Animation
   const slideAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim = useRef(new Animated.Value(1)).current;
+
   const questionStartTime = useRef(Date.now());
+  const sessionIdRef = useRef(`quiz_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+  const sessionStartedAtRef = useRef(new Date().toISOString());
 
   // Timer
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -480,14 +482,14 @@ export default function QuizSessionScreen({
   // Toast
   // ===========================================
 
-  const showToast = (message: string, type: 'success' | 'error' | 'info') => {
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info') => {
     setToast({ visible: true, message, type });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       setToast((prev) => ({ ...prev, visible: false }));
     }, 2500);
-  };
+  }, []);
 
   // ===========================================
   // Answer Handling
@@ -552,28 +554,42 @@ export default function QuizSessionScreen({
 
     const newStreak = isCorrect ? currentStreak + 1 : 0;
     announceForAccessibility(getResultAccessibilityLabel(isCorrect, pointsEarned, newStreak));
-  }, [currentQuestion, selectedAnswer, textAnswer, timeRemaining, currentStreak, stopTimer, storeSubmitAnswer]);
+  }, [currentQuestion, selectedAnswer, textAnswer, timeRemaining, currentStreak, stopTimer, storeSubmitAnswer, showToast]);
+
+  const submitSessionToServer = useCallback(() => {
+    if (!userId) return;
+    const latestAnswers = useQuizStore.getState().answers;
+    if (latestAnswers.length === 0) return;
+
+    saveQuizSession.mutate(
+      {
+        sessionId: sessionIdRef.current,
+        answers: latestAnswers.map((a) => ({
+          questionId: a.questionId,
+          selectedAnswer: Array.isArray(a.userAnswer)
+            ? a.userAnswer.join(',')
+            : String(a.userAnswer ?? ''),
+          timeTaken: a.timeTaken,
+        })),
+        startedAt: sessionStartedAtRef.current,
+        completedAt: new Date().toISOString(),
+      },
+      {
+        onSuccess: () => {
+          setSessionPointsSynced(true);
+        },
+        onError: () => {
+          showToast('Could not sync quiz points. Tap Retry Sync to try again.', 'error');
+        },
+      },
+    );
+  }, [userId, saveQuizSession, showToast]);
 
   const handleNextQuestion = useCallback(() => {
     if (currentIndex >= totalQuestions - 1) {
-      // Last question — store handles summary + session completion
       stopTimer();
-      storeGoToNextQuestion(); // triggers SESSION_SUMMARY when at last question
-
-      if (userId && totalPoints > 0) {
-        updatePoints.mutate(
-          {
-            userId,
-            pointsToAdd: totalPoints,
-            sessionId: `session_${Date.now()}`,
-          },
-          {
-            onSuccess: () => {
-              setSessionPointsSynced(true);
-            },
-          },
-        );
-      }
+      storeGoToNextQuestion();
+      submitSessionToServer();
       return;
     }
 
@@ -624,7 +640,7 @@ export default function QuizSessionScreen({
         );
       }
     });
-  }, [currentIndex, totalQuestions, totalPoints, userId, fadeAnim, slideAnim, stopTimer, updatePoints, storeGoToNextQuestion, storeSetTransitioning]);
+  }, [currentIndex, totalQuestions, fadeAnim, slideAnim, stopTimer, submitSessionToServer, storeGoToNextQuestion, storeSetTransitioning]);
 
   // ===========================================
   // Close Handling
@@ -1025,11 +1041,28 @@ export default function QuizSessionScreen({
             </View>
           )}
 
+          {saveQuizSession.isError && !sessionPointsSynced && (
+            <View style={[styles.redemptionCard, { backgroundColor: colors.card }]}>
+              <Text style={[styles.redemptionSubtitle, { color: colors.error }]}>
+                Could not sync your session points. Check your connection and retry.
+              </Text>
+              <PrimaryButton
+                title="Retry Sync"
+                onPress={submitSessionToServer}
+                loading={saveQuizSession.isPending}
+                variant="secondary"
+              />
+            </View>
+          )}
+
           <View style={styles.actionButtons}>
             <PrimaryButton
               title="Play Again"
               onPress={() => {
                 setSessionPointsSynced(false);
+                saveQuizSession.reset();
+                sessionIdRef.current = `quiz_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+                sessionStartedAtRef.current = new Date().toISOString();
                 storeResetSession();
                 refetch();
               }}

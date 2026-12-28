@@ -7,52 +7,49 @@
 import { useMutation, useQuery, useQueryClient, UseQueryResult, UseMutationResult } from '@tanstack/react-query';
 import { 
   QuizQuestion, 
-  QuizSession, 
   UserPoints,
   RewardRedemptionRequest,
   RewardRedemptionResult,
   PaymentStatus,
 } from '@/types';
-import { useAuthStore } from '@/utils/auth/store';
+import { api, API_ROUTES } from './api';
 import {
   pointsToUgx as configPointsToUgx,
   getRedemptionOptions as configGetRedemptionOptions,
   type RewardConfig,
 } from './configHooks';
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || '';
-
-// Validate that API URL is configured
-if (!API_BASE_URL) {
-  console.warn('[QuizAPI] EXPO_PUBLIC_API_URL is not configured. API calls will fail.');
+export interface SaveQuizSessionRequest {
+  sessionId?: string;
+  answers: { questionId: string; selectedAnswer: string; timeTaken: number }[];
+  startedAt?: string;
+  completedAt?: string;
 }
 
-// ===========================================
-// API Functions
-// ===========================================
+export interface SaveQuizSessionResponse {
+  id: string;
+  userId: string;
+  totalPoints: number;
+  correctCount: number;
+  incorrectCount: number;
+  maxStreak: number;
+  currentStreak: number;
+  averageTimePerQuestion: number;
+  startedAt: string | null;
+  completedAt: string;
+  replayed?: boolean;
+}
 
-/**
- * Fetch uploaded questions for quiz session
- */
 async function fetchQuizQuestions(limit: number = 10, category?: string): Promise<QuizQuestion[]> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (category) params.append('category', category);
+  const params: Record<string, string> = { limit: String(limit) };
+  if (category) params.category = category;
 
-  const response = await fetch(`${API_BASE_URL}/api/quiz/questions?${params}`);
-
-  if (!response.ok) {
-    throw new Error('Failed to fetch quiz questions');
-  }
-
-  const data = await response.json();
-
-  // Check if we got valid data
-  const questions = data.questions || data;
+  const { data } = await api.get<{ questions?: unknown } | unknown[]>(API_ROUTES.quiz.questions, { params });
+  const questions = Array.isArray(data) ? data : data?.questions;
   if (!Array.isArray(questions)) {
     return [];
   }
 
-  // Transform to QuizQuestion format
   return questions.map((q: Record<string, unknown>): QuizQuestion => ({
     id: String(q.id || ''),
     text: String(q.text || q.question || ''),
@@ -67,16 +64,11 @@ async function fetchQuizQuestions(limit: number = 10, category?: string): Promis
   }));
 }
 
-/**
- * Determine question type from options
- */
 function determineQuestionType(options: unknown): QuizQuestion['type'] {
   if (!options) return 'text';
-  
   const optionArray = Array.isArray(options) ? options : Object.values(options as object);
-  
   if (optionArray.length === 2) {
-    const normalized = optionArray.map(o => String(o).toLowerCase());
+    const normalized = optionArray.map((o) => String(o).toLowerCase());
     if (
       (normalized.includes('true') && normalized.includes('false')) ||
       (normalized.includes('yes') && normalized.includes('no'))
@@ -84,18 +76,14 @@ function determineQuestionType(options: unknown): QuizQuestion['type'] {
       return 'boolean';
     }
   }
-  
   return 'single_choice';
 }
 
-/**
- * Get user's current points
- */
 async function fetchUserPoints(userId: string): Promise<UserPoints> {
-  const response = await fetch(`${API_BASE_URL}/api/quiz/points/${userId}`);
-  
-  if (!response.ok) {
-    // Return default if endpoint not available
+  try {
+    const { data } = await api.get<UserPoints>(API_ROUTES.quiz.points(userId));
+    return data;
+  } catch {
     return {
       userId,
       totalPoints: 0,
@@ -104,115 +92,59 @@ async function fetchUserPoints(userId: string): Promise<UserPoints> {
       pendingRedemption: 0,
     };
   }
-  
-  return response.json();
 }
 
-/**
- * Update user's points after quiz session
- */
 async function updateUserPoints(userId: string, pointsToAdd: number, sessionId: string): Promise<UserPoints> {
-  const response = await fetch(`${API_BASE_URL}/api/quiz/points`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      userId,
-      points: pointsToAdd,
-      sessionId,
-      source: 'quiz_session',
-    }),
+  const { data } = await api.put<UserPoints>(API_ROUTES.quiz.updatePoints, {
+    userId,
+    points: pointsToAdd,
+    sessionId,
+    source: 'quiz_session',
   });
-  
-  if (!response.ok) {
-    throw new Error('Failed to update points');
-  }
-  
-  return response.json();
+  return data;
 }
 
-/**
- * Save quiz session to database
- */
-async function saveQuizSession(session: Partial<QuizSession>): Promise<QuizSession> {
-  const response = await fetch(`${API_BASE_URL}/api/quiz/sessions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(session),
-  });
-  
-  if (!response.ok) {
-    throw new Error('Failed to save quiz session');
-  }
-  
-  return response.json();
+async function saveQuizSession(session: SaveQuizSessionRequest): Promise<SaveQuizSessionResponse> {
+  const { data } = await api.post<SaveQuizSessionResponse>(API_ROUTES.quiz.sessions, session);
+  return data;
 }
 
-/**
- * Generate a UUID v4 for idempotency keys.
- * Uses crypto.randomUUID where available, otherwise falls back to a
- * Math.random-based implementation.
- */
 function generateIdempotencyKey(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return globalThis.crypto.randomUUID();
   }
-  // Fallback for older RN runtimes
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
     const r = (Math.random() * 16) | 0;
     return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
   });
 }
 
-/**
- * Redeem points for cash or airtime
- */
 async function redeemReward(request: RewardRedemptionRequest): Promise<RewardRedemptionResult> {
   const idempotencyKey = request.idempotencyKey || generateIdempotencyKey();
-  const token = useAuthStore.getState().auth?.token;
-
-  const response = await fetch(`${API_BASE_URL}/api/quiz/redeem`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify({ ...request, idempotencyKey }),
+  const { data } = await api.post<RewardRedemptionResult>(API_ROUTES.quiz.redeem, {
+    ...request,
+    idempotencyKey,
   });
-  
-  if (!response.ok) {
-    const error = await response.json();
-    throw new Error(error.message || error.error || 'Failed to redeem reward');
-  }
-  
-  return response.json();
+  return data;
 }
 
-/**
- * Initiate cash disbursement via Mobile Money
- */
 async function initiateDisbursement(
   userId: string,
   amount: number,
   phoneNumber: string,
-  provider: 'MTN' | 'AIRTEL'
+  provider: 'MTN' | 'AIRTEL',
 ): Promise<{ success: boolean; reference: string; status: PaymentStatus }> {
-  const response = await fetch(`${API_BASE_URL}/api/quiz/disburse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const { data } = await api.post<{ success: boolean; reference: string; status: PaymentStatus }>(
+    API_ROUTES.quiz.disburse,
+    {
       userId,
       amount,
       phoneNumber,
       provider,
       reason: 'Quiz rewards redemption',
-    }),
-  });
-  
-  if (!response.ok) {
-    throw new Error('Failed to initiate disbursement');
-  }
-  
-  return response.json();
+    },
+  );
+  return data;
 }
 
 // ===========================================
@@ -278,16 +210,21 @@ export function useUpdatePoints(): UseMutationResult<
   });
 }
 
-/**
- * Hook to save quiz session
- */
-export function useSaveQuizSession(): UseMutationResult<QuizSession, Error, Partial<QuizSession>> {
+export function useSaveQuizSession(): UseMutationResult<
+  SaveQuizSessionResponse,
+  Error,
+  SaveQuizSessionRequest
+> {
   const queryClient = useQueryClient();
-  
+
   return useMutation({
     mutationFn: saveQuizSession,
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: quizQueryKeys.sessions(data.userId) });
+      queryClient.invalidateQueries({ queryKey: quizQueryKeys.userPoints(data.userId) });
+      queryClient.invalidateQueries({ queryKey: ['user'] });
+      queryClient.invalidateQueries({ queryKey: ['rewards'] });
+      queryClient.invalidateQueries({ queryKey: ['transactions'] });
     },
   });
 }

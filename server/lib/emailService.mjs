@@ -108,6 +108,52 @@ const generate2FAEmailTemplate = (code, userName, expiryMinutes = 10, magicLinkU
 </html>`;
 };
 
+const generateMomoVerificationEmailTemplate = (code, userName, maskedPhone, expiryMinutes = 3) => {
+  const safeName = escapeHtml(userName || 'there');
+  const safeCode = escapeHtml(code);
+  const safePhone = escapeHtml(maskedPhone || 'your Mobile Money number');
+  const safeSupport = escapeHtml(SUPPORT_EMAIL);
+  const safeExpiry = escapeHtml(expiryMinutes);
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Verify Your ${APP_NAME} Withdrawal Number</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f4f5; padding: 40px 20px;">
+    <tr><td align="center">
+      <table width="100%" cellpadding="0" cellspacing="0" style="max-width: 480px; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
+        <tr><td style="background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%); padding: 32px; text-align: center;">
+          <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 700;">Verify Withdrawal Number</h1>
+        </td></tr>
+        <tr><td style="padding: 32px;">
+          <p style="margin: 0 0 16px; color: #374151; font-size: 16px;">Hi ${safeName},</p>
+          <p style="margin: 0 0 24px; color: #6b7280; font-size: 14px; line-height: 1.5;">
+            Enter the code below to verify Mobile Money number <strong>${safePhone}</strong> before your first withdrawal on ${APP_NAME}.
+          </p>
+          <div style="background-color: #f3f4f6; border-radius: 8px; padding: 24px; text-align: center; margin-bottom: 24px;">
+            <span style="font-family: 'Courier New', monospace; font-size: 36px; font-weight: 700; letter-spacing: 8px; color: #6366f1;">${safeCode}</span>
+          </div>
+          <p style="margin: 0 0 8px; color: #6b7280; font-size: 13px;">This code expires in <strong>${safeExpiry} minutes</strong>.</p>
+          <p style="margin: 0 0 24px; color: #9ca3af; font-size: 13px;">If you didn't request a withdrawal, please ignore this email or contact support immediately.</p>
+          <div style="background-color: #fef3c7; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 0 4px 4px 0;">
+            <p style="margin: 0; color: #92400e; font-size: 13px;"><strong>Security Tip:</strong> Never share this code with anyone.</p>
+          </div>
+        </td></tr>
+        <tr><td style="background-color: #f9fafb; padding: 24px; text-align: center; border-top: 1px solid #e5e7eb;">
+          <p style="margin: 0 0 8px; color: #9ca3af; font-size: 12px;">&copy; ${new Date().getFullYear()} ${APP_NAME}. All rights reserved.</p>
+          <p style="margin: 0; color: #9ca3af; font-size: 12px;">Questions? Contact <a href="mailto:${safeSupport}" style="color: #6366f1;">${safeSupport}</a></p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+};
+
 const generatePasswordResetTemplate = (resetLink, userName, expiryMinutes = 30) => {
   const safeName = escapeHtml(userName || 'there');
   const safeLink = escapeHtml(resetLink);
@@ -183,6 +229,34 @@ export const send2FACode = async (to, code, userName = '', expiryMinutes = 10, m
   }
 };
 
+export const sendMomoVerificationCode = async (to, code, userName = '', maskedPhone = '', expiryMinutes = 3) => {
+  if (!transporter) {
+    if (!isProduction()) {
+      log.warn('Email transporter not configured — returning devCode in non-production');
+      return { success: false, error: 'Email service not configured', devCode: code };
+    }
+    log.error('Email transporter not configured in production — cannot send MoMo verification code');
+    return { success: false, error: 'Email service not configured' };
+  }
+
+  const targetPhone = maskedPhone || 'your Mobile Money number';
+  try {
+    const info = await transporter.sendMail({
+      from: `"${APP_NAME}" <${process.env.SMTP_FROM || process.env.SMTP_USER}>`,
+      to,
+      subject: `${code} — Verify your ${APP_NAME} Mobile Money withdrawal number`,
+      text: `Enter this code to verify Mobile Money number ${targetPhone} before your first withdrawal on ${APP_NAME}: ${code}\n\nThis code expires in ${expiryMinutes} minutes.\n\nIf you didn't request a withdrawal, please ignore this email or contact support.`,
+      html: generateMomoVerificationEmailTemplate(code, userName, maskedPhone, expiryMinutes),
+    });
+
+    log.info({ messageId: info.messageId }, 'MoMo verification email sent');
+    return { success: true, messageId: info.messageId };
+  } catch (error) {
+    log.error({ err: error.message }, 'Failed to send MoMo verification email');
+    return { success: false, error: error.message };
+  }
+};
+
 export const sendPasswordResetEmail = async (to, resetLink, userName = '') => {
   if (!transporter) {
     log.warn('Email transporter not configured — cannot send password reset email');
@@ -233,6 +307,7 @@ export const isEmailConfigured = () => transporter !== null;
 
 export default {
   send2FACode,
+  sendMomoVerificationCode,
   sendPasswordResetEmail,
   sendEmail,
   isEmailConfigured,

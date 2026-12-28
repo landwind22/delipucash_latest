@@ -47,6 +47,7 @@ import { useOfflineQueueProcessor } from '@/hooks/useOfflineQueueProcessor';
 import { useAdEventQueueProcessor } from '@/hooks/useAdEventQueueProcessor';
 import { useUploadQueueProcessor } from '@/hooks/useUploadQueueProcessor';
 import { telemetry } from '@/services/telemetryApi';
+import { initializeDeviceAttestation } from '@/services/deviceAttestation';
 
 // Suppress Reanimated false-positive warning (all .value reads are inside useAnimatedStyle)
 LogBox.ignoreLogs(['Reading from `value` during component render']);
@@ -253,10 +254,9 @@ function RootLayoutInner() {
     }
   }, [fontError]);
 
-  // Initialize auth state from SecureStore on app start
-  // Uses standalone initializeAuth() — no QueryClient needed
   useEffect(() => {
     initializeAuth();
+    initializeDeviceAttestation();
   }, []);
 
   // 2026 best-practice: Proactively refresh token when app resumes from background.

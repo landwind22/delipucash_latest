@@ -6,7 +6,7 @@ import { publishEvent } from '../lib/eventBus.mjs';
 import { createPaymentLogger, maskPhone } from '../lib/paymentLogger.mjs';
 import { createNotificationFromTemplateHelper } from './notificationController.mjs';
 import { checkAndUnlockAchievements } from '../lib/achievementChecker.mjs';
-import { send2FACode } from '../lib/emailService.mjs';
+import { sendMomoVerificationCode } from '../lib/emailService.mjs';
 import { isValidUuid } from '../lib/validation.ts';
 import {
   recordPointsCredit,
@@ -829,7 +829,13 @@ export const sendPhoneVerificationCode = async (req, res) => {
 
   let emailResult;
   try {
-    emailResult = await send2FACode(user.email, code, user.firstName || '', 3);
+    emailResult = await sendMomoVerificationCode(
+      user.email,
+      code,
+      user.firstName || '',
+      maskPhone(normalized.canonical),
+      3,
+    );
   } catch (err) {
     log.error('OTP email delivery threw', { userId, error: err.message });
     emailResult = { success: false };

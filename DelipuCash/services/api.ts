@@ -344,6 +344,18 @@ export const API_ROUTES = {
     click: (id: string) => `/api/ads/${id}/click`,
     impression: (id: string) => `/api/ads/${id}/impression`,
   },
+  attestation: {
+    challenge: "/api/attestation/challenge",
+    appleRegister: "/api/attestation/apple/register",
+  },
+  quiz: {
+    questions: "/api/quiz/questions",
+    points: (userId: string) => `/api/quiz/points/${userId}`,
+    updatePoints: "/api/quiz/points",
+    sessions: "/api/quiz/sessions",
+    redeem: "/api/quiz/redeem",
+    disburse: "/api/quiz/disburse",
+  },
 } as const;
 
 // ===========================================
@@ -1470,9 +1482,34 @@ export const formatDuration = (seconds: number | null): string => {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 };
 
-/**
- * Payment methods available for withdrawals
- */
+export const attestationApi = {
+  async getChallenge(): Promise<ApiResponse<{
+    success: boolean;
+    challenge: string;
+    nonce: string;
+    expiresInSeconds: number;
+  }>> {
+    return fetchJson(API_ROUTES.attestation.challenge, { method: 'GET' });
+  },
+
+  async registerAppleKey(payload: {
+    keyId: string;
+    attestationObject: string;
+    challenge: string;
+  }): Promise<ApiResponse<{
+    success: boolean;
+    keyId?: string;
+    environment?: string;
+    code?: string;
+    message?: string;
+  }>> {
+    return fetchJson(API_ROUTES.attestation.appleRegister, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};
+
 export const paymentMethods = [
   { id: "mtn", name: "MTN Mobile Money", icon: "phone-portrait", minWithdrawal: 1000, maxWithdrawal: 5000000, processingTime: "Instant" },
   { id: "airtel", name: "Airtel Money", icon: "phone-portrait", minWithdrawal: 1000, maxWithdrawal: 5000000, processingTime: "Instant" },
