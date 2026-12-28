@@ -2,7 +2,7 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native
 import { SplashScreen, Stack, usePathname, router } from 'expo-router';
 import { setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
-import { useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, LogBox, Platform, ErrorUtils } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -37,6 +37,10 @@ import { isTokenExpiringSoon } from '@/utils/auth/jwt';
 import { silentRefresh } from '@/services/tokenRefresh';
 import { useTheme } from '@/utils/theme';
 import { purchasesService } from '@/services/purchasesService';
+import { useSubscriptionListener } from '@/services/purchasesHooks';
+import { syncBilling } from '@/services/billingApi';
+import { billingQueryKeys } from '@/services/billingHooks';
+import { subscriptionPaymentKeys } from '@/services/subscriptionPaymentHooks';
 import { SSEProvider } from '@/providers/SSEProvider';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import { useOfflineQueueProcessor } from '@/hooks/useOfflineQueueProcessor';
@@ -115,6 +119,29 @@ function GlobalProcessors() {
   useOfflineQueueProcessor();
   useUploadQueueProcessor();
   useAdEventQueueProcessor();
+  return null;
+}
+
+function BillingLifecycleBridge({
+  onForegroundRetrySync,
+}: {
+  onForegroundRetrySync: () => void;
+}) {
+  useSubscriptionListener();
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        if (purchasesService.isReady()) {
+          purchasesService.showInAppMessages().catch(() => {});
+        }
+        onForegroundRetrySync();
+      }
+    });
+    return () => subscription.remove();
+  }, [onForegroundRetrySync]);
+
   return null;
 }
 
@@ -274,31 +301,84 @@ function RootLayoutInner() {
     }
   }, [auth, isReady]);
 
-  // Initialize RevenueCat Purchases SDK
-  useEffect(() => {
-    if (Platform.OS !== 'web') {
-      purchasesService.initialize().catch((err) =>
-        console.warn('Failed to initialize RevenueCat:', err)
-      );
-    }
+  const [rcReady, setRcReady] = useState(false);
+  const syncedBillingUserRef = useRef<string | null>(null);
+  const rcLoggedInUserRef = useRef<string | null>(null);
+  const syncAttemptsRef = useRef(0);
+  const lastSyncAttemptAtRef = useRef(0);
+
+  const attemptBillingSync = useCallback((userId: string) => {
+    if (syncedBillingUserRef.current === userId) return;
+    if (!useAuthStore.getState().auth?.token) return;
+    if (syncAttemptsRef.current >= 3) return;
+    const now = Date.now();
+    if (now - lastSyncAttemptAtRef.current < 30_000) return;
+
+    syncAttemptsRef.current += 1;
+    lastSyncAttemptAtRef.current = now;
+    syncBilling()
+      .then((res) => {
+        if (useAuthStore.getState().auth?.user?.id !== userId) return;
+        if (res?.success && res?.synced !== false) {
+          syncedBillingUserRef.current = userId;
+          syncAttemptsRef.current = 0;
+          queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+          queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+          queryClient.invalidateQueries({ queryKey: ['user'] });
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  // Sync RevenueCat user identity when auth state changes
-  // Login identifies user for cross-device subscription sync
-  // Logout resets to anonymous user
   useEffect(() => {
-    if (Platform.OS === 'web' || !purchasesService.isReady()) return;
+    if (Platform.OS === 'web') return;
+    let active = true;
+    purchasesService
+      .initialize()
+      .then((ready) => {
+        if (active) setRcReady(ready);
+      })
+      .catch((err) => {
+        console.warn('Failed to initialize RevenueCat:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-    if (auth?.user?.id) {
-      purchasesService.login(auth.user.id).catch((err) =>
-        console.warn('Failed to identify RevenueCat user:', err)
-      );
-    } else {
+  useEffect(() => {
+    if (Platform.OS === 'web' || !rcReady) return;
+
+    const userId = auth?.user?.id ?? null;
+    if (userId) {
+      if (rcLoggedInUserRef.current !== userId) {
+        syncAttemptsRef.current = 0;
+        lastSyncAttemptAtRef.current = 0;
+      }
+      rcLoggedInUserRef.current = userId;
+      purchasesService
+        .login(userId)
+        .then(() => {
+          attemptBillingSync(userId);
+        })
+        .catch((err) => console.warn('Failed to identify RevenueCat user:', err));
+    } else if (rcLoggedInUserRef.current) {
+      rcLoggedInUserRef.current = null;
+      syncedBillingUserRef.current = null;
+      syncAttemptsRef.current = 0;
+      lastSyncAttemptAtRef.current = 0;
       purchasesService.logout().catch((err) =>
         console.warn('Failed to logout RevenueCat user:', err)
       );
     }
-  }, [auth?.user?.id]);
+  }, [rcReady, auth?.user?.id, attemptBillingSync]);
+
+  const handleForegroundRetrySync = useCallback(() => {
+    const userId = useAuthStore.getState().auth?.user?.id ?? null;
+    if (rcReady && userId && syncedBillingUserRef.current !== userId) {
+      attemptBillingSync(userId);
+    }
+  }, [rcReady, attemptBillingSync]);
 
   // Initialize Ad Frequency Manager (loads persisted caps/session from AsyncStorage)
   useEffect(() => {
@@ -342,6 +422,7 @@ function RootLayoutInner() {
           <ThemeProvider value={navigationTheme}>
             <ToastProvider>
             <GlobalProcessors />
+            <BillingLifecycleBridge onForegroundRetrySync={handleForegroundRetrySync} />
             <Stack screenOptions={{ contentStyle: { backgroundColor: colors.background } }}>
               <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="(auth)" options={{ headerShown: false }} />
@@ -363,6 +444,9 @@ function RootLayoutInner() {
               <Stack.Screen name="file-upload" options={{ headerShown: false }} />
               <Stack.Screen name="create-survey" options={{ headerShown: false }} />
               <Stack.Screen name="survey-payment" options={{ headerShown: false }} />
+              <Stack.Screen name="subscription" options={{ headerShown: false }} />
+              <Stack.Screen name="video-subscription" options={{ headerShown: false }} />
+              <Stack.Screen name="admin-revenue" options={{ headerShown: false }} />
               <Stack.Screen name="notifications" options={{ headerShown: false }} />
               <Stack.Screen name="leaderboard" options={{ headerShown: false }} />
               <Stack.Screen name="referrals" options={{ headerShown: false }} />
