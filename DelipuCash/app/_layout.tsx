@@ -286,29 +286,52 @@ function RootLayoutInner() {
   // Read auth state for RevenueCat user sync + passive logout detection
   const auth = useAuthStore(s => s.auth);
 
-  // 2026 best-practice: Navigate to login when auth is passively cleared.
-  // Passive auth clears happen from 403 responses or failed token refresh —
-  // unlike explicit signOut() which calls router.replace() directly, these
-  // paths only call setAuth(null). This effect catches all cases by watching
-  // the auth state transition. Uses a ref to detect the non-null → null
-  // transition (not just "auth is null", which is also true on cold start
-  // before the user has ever signed in).
   const wasAuthenticatedRef = useRef(!!auth);
+  const pendingLogoutRedirectRef = useRef(false);
   useEffect(() => {
     const wasAuthenticated = wasAuthenticatedRef.current;
     const isNowAuthenticated = !!auth;
     wasAuthenticatedRef.current = isNowAuthenticated;
 
-    if (wasAuthenticated && !isNowAuthenticated && isReady) {
-      const timer = setTimeout(() => {
-        try {
-          router.replace('/(auth)/login');
-        } catch {
-        }
-      }, 50);
-      return () => clearTimeout(timer);
+    if (isNowAuthenticated) {
+      pendingLogoutRedirectRef.current = false;
+      return;
     }
-  }, [auth, isReady]);
+
+    if (wasAuthenticated) {
+      pendingLogoutRedirectRef.current = true;
+    }
+
+    if (!pendingLogoutRedirectRef.current || !fontsSettled || !isReady) {
+      return;
+    }
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+
+    const attemptRedirect = () => {
+      if (cancelled || !pendingLogoutRedirectRef.current || useAuthStore.getState().auth) {
+        if (useAuthStore.getState().auth) pendingLogoutRedirectRef.current = false;
+        return;
+      }
+      try {
+        router.replace('/(auth)/login');
+        pendingLogoutRedirectRef.current = false;
+      } catch {
+        attempts += 1;
+        if (attempts < 5 && !cancelled) {
+          timer = setTimeout(attemptRedirect, 100);
+        }
+      }
+    };
+
+    timer = setTimeout(attemptRedirect, 50);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [auth, isReady, fontsSettled]);
 
   const [rcReady, setRcReady] = useState(false);
   const syncedBillingUserRef = useRef<string | null>(null);

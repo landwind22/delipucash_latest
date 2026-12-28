@@ -15,6 +15,7 @@ import AdminRevenueScreen from '@/app/admin-revenue';
 import { QuickActions } from '@/components/home/QuickActions';
 import { RewardSettingsSheet } from '@/components/profile/RewardSettingsSheet';
 import { SubscriptionSettingsSheet } from '@/components/profile/SubscriptionSettingsSheet';
+import { RewardProgress } from '@/components/feed/GamificationComponents';
 
 const mockFetchBillingStatus = jest.fn(() =>
   Promise.resolve({
@@ -306,5 +307,32 @@ describe('Emulator regression fixes', () => {
     const subScroll = subSheet.UNSAFE_getByType(ScrollView);
     expect(subKav.props.behavior).toBeUndefined();
     expect(StyleSheet.flatten(subScroll.props.style)?.flexShrink).toBe(1);
+  });
+
+  it('shows enabled Redeem Now on RewardProgress when canRedeem is true between tiers and hides it otherwise', () => {
+    const onRedeem = jest.fn();
+    const midTier = renderWithClient(
+      <RewardProgress
+        currentPoints={2500}
+        nextTier={{ points: 5000, cashValue: 10000, label: 'UGX 10,000' }}
+        canRedeem
+        onRedeem={onRedeem}
+      />,
+    );
+    const button = midTier.getByRole('button', { name: 'Redeem reward' });
+    expect(button.props.accessibilityState).toMatchObject({ disabled: false });
+    fireEvent.press(button);
+    expect(onRedeem).toHaveBeenCalledTimes(1);
+
+    const ineligible = renderWithClient(
+      <RewardProgress
+        currentPoints={200}
+        nextTier={{ points: 500, cashValue: 1000, label: 'UGX 1,000' }}
+        canRedeem={false}
+        onRedeem={onRedeem}
+      />,
+    );
+    expect(ineligible.queryByRole('button', { name: 'Redeem reward' })).toBeNull();
+    expect(ineligible.getByText('300 pts to UGX 1,000')).toBeTruthy();
   });
 });

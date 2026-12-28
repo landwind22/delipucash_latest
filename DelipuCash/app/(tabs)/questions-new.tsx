@@ -118,6 +118,7 @@ import {
 import { useShouldShowAds } from "@/services/useShouldShowAds";
 import { useSearch } from "@/hooks/useSearch";
 import { useAuth } from "@/utils/auth/useAuth";
+import useUser from "@/utils/useUser";
 import { useReducedMotion } from "@/utils/accessibility";
 
 import { useQuestionUIStore, selectSelectedTab } from "@/store";
@@ -238,6 +239,7 @@ interface FeedHeaderProps {
   pointsPerQuestion: number;
   instantRewardAmount: number;
   rewardConfig?: RewardConfig;
+  spendablePoints: number;
   prefersReducedMotion: boolean;
 }
 
@@ -266,13 +268,13 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
   pointsPerQuestion,
   instantRewardAmount,
   rewardConfig,
+  spendablePoints,
   prefersReducedMotion,
 }) {
-  const currentPoints = userStats?.totalEarnings || 0;
   const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
   const tiers = getRedemptionOptions(effectiveConfig);
   const nextOption =
-    tiers.find((t) => t.points > currentPoints) ?? tiers[tiers.length - 1];
+    tiers.find((t) => t.points > spendablePoints) ?? tiers[tiers.length - 1];
   return (
     <View>
       {!isStatsLoading ? (
@@ -381,13 +383,13 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
       )}
 
       <RewardProgress
-        currentPoints={currentPoints}
+        currentPoints={spendablePoints}
         nextTier={{
           points: nextOption.points,
           cashValue: nextOption.cashValue,
           label: `UGX ${nextOption.cashValue.toLocaleString()}`,
         }}
-        canRedeem={currentPoints >= effectiveConfig.minWithdrawalPoints}
+        canRedeem={spendablePoints >= effectiveConfig.minWithdrawalPoints}
         onRedeem={() => router.push("/(tabs)/withdraw" as Href)}
       />
 
@@ -476,6 +478,8 @@ export default function QuestionsScreen(): React.ReactElement {
   const { colors } = useStatusBar();
   const layout = useResponsiveLayout();
   const { isReady: authReady, isAuthenticated } = useAuth();
+  const { data: appUser, refetch: refetchUser } = useUser();
+  const spendablePoints = appUser?.points ?? 0;
   const prefersReducedMotion = useReducedMotion();
 
   const horizontalPadding = useMemo(() => layout.select({
@@ -677,11 +681,11 @@ export default function QuestionsScreen(): React.ReactElement {
     setRefreshing(true);
     triggerHaptic("light");
     try {
-      await Promise.all([refetchFeed(), refetchUserStats()]);
+      await Promise.all([refetchFeed(), refetchUserStats(), refetchUser?.()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchFeed, refetchUserStats]);
+  }, [refetchFeed, refetchUserStats, refetchUser]);
 
   const handleTabChange = useCallback(
     (tabId: string) => {
@@ -927,6 +931,7 @@ export default function QuestionsScreen(): React.ReactElement {
         pointsPerQuestion={rewardConfig?.surveyCompletionPoints ?? 10}
         instantRewardAmount={rewardConfig?.defaultInstantRewardAmount ?? 500}
         rewardConfig={rewardConfig}
+        spendablePoints={spendablePoints}
         prefersReducedMotion={prefersReducedMotion}
       />
     ),
@@ -934,6 +939,7 @@ export default function QuestionsScreen(): React.ReactElement {
       isStatsLoading,
       isFeedLoading,
       userStats,
+      spendablePoints,
       feedStats,
       selectedTab,
       leaderboard,
