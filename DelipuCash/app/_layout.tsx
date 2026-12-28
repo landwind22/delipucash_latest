@@ -3,7 +3,7 @@ import { SplashScreen, Stack, usePathname, router } from 'expo-router';
 import { setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, LogBox, Platform, ErrorUtils } from 'react-native';
+import { AppState, LogBox, Platform, ErrorUtils, View } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
@@ -236,6 +236,15 @@ function RootLayoutInner() {
     ...MaterialIcons.font,
     ...Feather.font,
   });
+  const [fontTimedOut, setFontTimedOut] = useState(false);
+
+  useEffect(() => {
+    if (fontsLoaded || fontError) return;
+    const timer = setTimeout(() => setFontTimedOut(true), 3000);
+    return () => clearTimeout(timer);
+  }, [fontsLoaded, fontError]);
+
+  const fontsSettled = fontsLoaded || Boolean(fontError) || fontTimedOut;
 
   // Log font loading errors but don't block the app — system fonts are the fallback
   useEffect(() => {
@@ -405,10 +414,14 @@ function RootLayoutInner() {
   // This prevents flash-of-unstyled-text and ExpoAsset download errors
   // by keeping the splash visible until all assets are available.
   useEffect(() => {
-    if (isReady && (fontsLoaded || fontError)) {
+    if (isReady && fontsSettled) {
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [isReady, fontsLoaded, fontError]);
+  }, [isReady, fontsSettled]);
+
+  if (!fontsSettled) {
+    return <View style={{ flex: 1, backgroundColor: '#0f0f23' }} />;
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

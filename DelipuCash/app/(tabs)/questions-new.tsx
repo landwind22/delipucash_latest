@@ -99,9 +99,8 @@ import {
   AdPlacementWrapper,
 } from "@/components/ads";
 
-// Hooks & Services — consolidated: removed duplicate hooks.ts prefetch calls
 import { useUnreadNotificationCount } from "@/services/notificationHooks";
-import { useRewardConfig } from "@/services/configHooks";
+import { DEFAULT_CONFIG, getRedemptionOptions, useRewardConfig, type RewardConfig } from "@/services/configHooks";
 import {
   useInfiniteQuestionsFeed,
   useQuestionsLeaderboard,
@@ -238,6 +237,7 @@ interface FeedHeaderProps {
   onOpenCreateWizard: () => void;
   pointsPerQuestion: number;
   instantRewardAmount: number;
+  rewardConfig?: RewardConfig;
   prefersReducedMotion: boolean;
 }
 
@@ -265,8 +265,14 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
   onOpenCreateWizard,
   pointsPerQuestion,
   instantRewardAmount,
+  rewardConfig,
   prefersReducedMotion,
 }) {
+  const currentPoints = userStats?.totalEarnings || 0;
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const tiers = getRedemptionOptions(effectiveConfig);
+  const nextOption =
+    tiers.find((t) => t.points > currentPoints) ?? tiers[tiers.length - 1];
   return (
     <View>
       {!isStatsLoading ? (
@@ -374,11 +380,14 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         />
       )}
 
-      {/* Reward Progress — wired to real stats */}
       <RewardProgress
-        currentPoints={userStats?.totalEarnings || 0}
-        nextTier={{ points: 2500, cashValue: 25000, label: "25,000 UGX" }}
-        canRedeem={(userStats?.totalEarnings || 0) >= 500}
+        currentPoints={currentPoints}
+        nextTier={{
+          points: nextOption.points,
+          cashValue: nextOption.cashValue,
+          label: `UGX ${nextOption.cashValue.toLocaleString()}`,
+        }}
+        canRedeem={currentPoints >= effectiveConfig.minWithdrawalPoints}
         onRedeem={() => router.push("/(tabs)/withdraw" as Href)}
       />
 
@@ -917,6 +926,7 @@ export default function QuestionsScreen(): React.ReactElement {
         onOpenCreateWizard={handleOpenCreateWizard}
         pointsPerQuestion={rewardConfig?.surveyCompletionPoints ?? 10}
         instantRewardAmount={rewardConfig?.defaultInstantRewardAmount ?? 500}
+        rewardConfig={rewardConfig}
         prefersReducedMotion={prefersReducedMotion}
       />
     ),
@@ -942,8 +952,7 @@ export default function QuestionsScreen(): React.ReactElement {
       handleClearSearch,
       handleOpenCreateWizard,
       colors,
-      rewardConfig?.surveyCompletionPoints,
-      rewardConfig?.defaultInstantRewardAmount,
+      rewardConfig,
       prefersReducedMotion,
     ]
   );
