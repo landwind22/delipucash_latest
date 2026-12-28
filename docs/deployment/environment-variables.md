@@ -1,215 +1,107 @@
 # Environment Variables
 
-Complete reference for all environment variables used across the DelipuCash backend and frontend.
+Reference for environment variables and CI secrets across the DelipuCash backend, mobile app, and GitHub Actions workflows. Never commit real secret values.
 
-## Table of Contents
+## Backend Variables (`server/.env` or Vercel Production)
 
-- [Backend Variables](#backend-variables)
-- [Frontend Variables](#frontend-variables)
-- [Where to Set Variables](#where-to-set-variables)
-- [Local Development](#local-development)
+### Database (Neon PostgreSQL 17)
 
-## Backend Variables
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `DATABASE_URL` | Yes | Pooled PostgreSQL connection string (PgBouncer) for runtime queries |
+| `DIRECT_DATABASE_URL` | Yes | Direct PostgreSQL connection string (required for `prisma migrate deploy`) |
+| `PG_POOL_MAX` | No | Max `pg.Pool` connections per serverless instance (default: `5`) |
 
-**File:** `server/.env` (local) or Vercel Dashboard (production)
-
-### Database
-
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `DATABASE_URL` | Yes | `postgresql://user:pass@host:5432/db?pgbouncer=true` | PostgreSQL connection string (pooled) |
-| `DIRECT_DATABASE_URL` | Yes | `postgresql://user:pass@host:5432/db` | Direct connection (for migrations) |
-
-> The pooled URL (`DATABASE_URL`) routes through PgBouncer for connection pooling. The direct URL (`DIRECT_DATABASE_URL`) bypasses pooling and is required for `prisma migrate deploy`.
-
-### Server
+### Server & Auth
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `PORT` | No | `3000` | HTTP server port |
-| `NODE_ENV` | No | `development` | Environment (`development`, `production`) |
-| `FRONTEND_URL` | Yes | `https://your-frontend.vercel.app` | CORS allowed origin |
-
-### Authentication
-
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `JWT_SECRET` | Yes | `your-256-bit-secret` | Secret key for signing JWTs |
-| `JWT_EXPIRES_IN` | No | `7d` | Access token expiry duration |
+| `PORT` | No | `3000` | Local HTTP server port |
+| `NODE_ENV` | No | `development` | `development`, `test`, or `production` |
+| `SERVER_URL` | Prod | `https://delipucash-latest.vercel.app` | Canonical backend base URL |
+| `FRONTEND_URL`, `NETLIFY_URL` | No | — | Additional allowed CORS origins (`server/config/corsOptions.ts`) |
+| `JWT_SECRET` | Yes | — | Signing secret (must be at least `32` characters in production) |
+| `ACCESS_TOKEN_EXPIRES_IN` | No | `15m` | Access JWT lifetime |
+| `REFRESH_TOKEN_DAYS` | No | `30` | Refresh token lifetime in days |
+| `CRON_SECRET` | Prod | — | Auth secret for `/api/internal/jobs/reconcile-sweep` cron |
+| `ENABLE_OPENAPI_SPEC` | No | `false` | When `true`, exposes `/api/openapi.json` without admin auth in production |
+| `LOG_LEVEL` | No | — | Pino level (`fatal`–`silent`) |
+| `SENTRY_DSN` | Prod | — | Sentry error reporting DSN |
+| `OTEL_SERVICE_NAME` | No | `delipucash-server` | OpenTelemetry service name |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | No | — | Optional OTLP trace exporter endpoint and headers |
 
 ### Email (SMTP)
 
-| Variable | Required | Example | Description |
+| Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `EMAIL_USER` | Yes | `noreply@delipucash.com` | SMTP sender email |
-| `EMAIL_PASS` | Yes | `app-password-here` | SMTP password or app password |
-
-Used for: password reset emails, 2FA OTP codes, notification emails.
+| `SMTP_HOST` | Yes | — | SMTP server hostname |
+| `SMTP_PORT` | No | `587` | SMTP server port |
+| `SMTP_SECURE` | No | — | TLS mode override for SMTP |
+| `SMTP_USER` | Yes | — | SMTP username / sender account |
+| `SMTP_PASS` | Yes | — | SMTP password or app password |
+| `SUPPORT_EMAIL` | No | — | Support recipient address |
 
 ### Cloudflare R2 Storage
 
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `CLOUDFLARE_ACCOUNT_ID` | Yes | `abc123...` | Cloudflare account ID |
-| `R2_ACCESS_KEY_ID` | Yes | `r2-key-id` | R2 S3-compatible access key |
-| `R2_SECRET_ACCESS_KEY` | Yes | `r2-secret` | R2 S3-compatible secret key |
-| `R2_BUCKET_NAME` | Yes | `delipucash-media` | R2 bucket name |
-| `R2_PUBLIC_URL` | Yes | `https://cdn.delipucash.com` | Public URL for R2 bucket (custom domain or `r2.dev` URL) |
-
-### Payment Providers — PayPal (Legacy)
-
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `PAYPAL_CLIENT_ID` | No | `client-id` | PayPal client ID (legacy, not actively used) |
-| `PAYPAL_CLIENT_SECRET` | No | `client-secret` | PayPal client secret |
-
-### MTN Mobile Money
-
-Config module: `server/lib/mtnConfig.mjs`
-
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `MTN_USER_ID` | Yes | `624637e4-7569-...` | MTN API User UUID (created via provisioning) |
-| `MTN_API_KEY` | Yes | `2b01818f9f6c40dc...` | MTN API Key (Basic Auth password) |
-| `MTN_PRIMARY_KEY` | Yes | `0b28ba83f5d5...` | Collection subscription key (`Ocp-Apim-Subscription-Key`) |
-| `MTN_DISBURSEMENT_KEY` | No | `fff5ced1a366...` | Disbursement subscription key (falls back to `MTN_PRIMARY_KEY`) |
-| `X_TARGET_ENVIRONMENT` | No | `sandbox` | Target environment: `sandbox` (default) or `production` |
-| `MTN_BASE_URL` | No | `https://proxy.momoapi.mtn.com` | Override base URL (auto-detected from `X_TARGET_ENVIRONMENT`) |
-| `MTN_CALLBACK_URL` | Prod | `https://yourdomain.com/api/payments/callback` | HTTPS callback URL for async payment notifications (production only — callbacks don't work in sandbox) |
-
-> **Sandbox note:** In sandbox, currency is automatically converted from UGX to EUR. Set `X_TARGET_ENVIRONMENT=sandbox` (default) and use the sandbox base URL.
-
-### Airtel Money
-
-Config module: `server/lib/airtelConfig.mjs`
-
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `AIRTEL_CLIENT_ID` | Yes | `1408e94b-587d-...` | OAuth client ID |
-| `AIRTEL_CLIENT_SECRET` | Yes | `**********` | OAuth client secret |
-| `AIRTEL_PIN` | Yes | `1234` | Airtel merchant PIN |
-| `AIRTEL_CALLBACK_URL` | No | `https://yourdomain.com/api/payments/callback` | Callback URL for async notifications |
-| `AIRTEL_COUNTRY` | No | `UG` | Country code (default: `UG`) |
-| `AIRTEL_CURRENCY` | No | `UGX` | Currency code (default: `UGX`) |
-| `AIRTEL_MSISDN_FORMAT` | No | `E164_NO_PLUS` | Phone format: `E164_NO_PLUS` (default, `2567XXXXXXXX`) or `LOCAL` (`7XXXXXXXX`) |
-| `AIRTEL_BASE_URL` | No | `https://openapi.airtel.africa` | Override base URL (auto-detected: sandbox → `openapiuat.airtel.africa`, prod → `openapi.airtel.africa`) |
-
-### Callback Security
-
-| Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `CALLBACK_SECRET` | Prod | `a3f8c1...` (64 hex chars) | HMAC-SHA256 key for verifying MTN/Airtel webhook callbacks. Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
-
-> **Security:** In production, always set `CALLBACK_SECRET`. Without it, callback signature verification is skipped (a warning is logged). The callback endpoint uses HMAC-SHA256 with replay protection (5-minute window) instead of JWT auth.
-
-### Real-time (SSE / LISTEN-NOTIFY)
-
-Flag module: `server/lib/realtimeFlag.mjs`
-
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `REALTIME_SSE_ENABLED` | No | `false` | Master switch for SSE + PostgreSQL `LISTEN/NOTIFY`. Leave **off** on Vercel serverless — enabling it opens a dedicated direct DB connection per instance and forces 25s client reconnects. Set `true` only on a dedicated long-running instance. |
+| `CLOUDFLARE_ACCOUNT_ID` | Yes | — | Cloudflare account ID |
+| `R2_ACCESS_KEY_ID` | Yes | — | R2 S3-compatible access key |
+| `R2_SECRET_ACCESS_KEY` | Yes | — | R2 S3-compatible secret key |
+| `R2_BUCKET_NAME` | Yes | — | R2 bucket name |
+| `R2_PUBLIC_URL` | No | `''` | Optional public CDN / `r2.dev` base URL |
 
-> The mobile client uses Expo Push + polling, so real-time SSE is off by default. See [Serverless Hardening](../backend/serverless-hardening.md) and [Real-time](../backend/realtime.md).
+### Payments, Billing & Attestation
 
-### Shared State (Upstash Redis)
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `MTN_USER_ID`, `MTN_API_KEY`, `MTN_PRIMARY_KEY`, `MTN_DISBURSEMENT_KEY` | Yes (MTN) | MTN MoMo API credentials |
+| `X_TARGET_ENVIRONMENT`, `X_CALLBACK_URL`, `MTN_BASE_URL` | Prod | MTN target env (`sandbox`/`production`) and callback URL |
+| `AIRTEL_CLIENT_ID`, `AIRTEL_CLIENT_SECRET`, `AIRTEL_PIN`, `AIRTEL_CALLBACK_URL` | Yes (Airtel) | Airtel Money API credentials and callback URL |
+| `AIRTEL_BASE_URL`, `AIRTEL_COUNTRY`, `AIRTEL_CURRENCY`, `AIRTEL_MSISDN_FORMAT` | No | Optional Airtel endpoint, locale, and MSISDN format overrides |
+| `CALLBACK_SECRET` | Prod | HMAC-SHA256 secret for verifying MoMo webhook callbacks |
+| `GOOGLE_PLAY_PACKAGE_NAME`, `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`, `GOOGLE_PLAY_PUBSUB_AUDIENCE`, `GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL` | Prod (Billing) | Google Play Developer API / RTDN verification configuration |
+| `GOOGLE_APPLICATION_CREDENTIALS_JSON` | No | Optional Google credentials JSON fallback |
+| `REVENUECAT_SECRET_API_KEY`, `REVENUECAT_WEBHOOK_AUTH_TOKEN`, `REVENUECAT_WEBHOOK_SECRET` | Prod (Billing) | RevenueCat API and webhook verification credentials |
+| `PLAY_INTEGRITY_PACKAGE_NAME`, `ANDROID_SHA256_FINGERPRINT` | Prod | Android attestation and App Links verification |
+| `APPLE_TEAM_ID`, `APPLE_APP_ATTEST_ENV`, `APPLE_BUNDLE_ID` | Prod (iOS) | Apple App Attest and Universal Links configuration |
+| `ALLOW_UNVERIFIED_IOS_PAYOUTS` | No | Temporary override flag for unverified iOS payout attestation |
 
-Wrapper module: `server/lib/redis.mjs`
+### AI Survey Builder, Payout Queue & Shared State
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `NVIDIA_API_KEY`, `NVIDIA_MODEL`, `NVIDIA_BASE_URL` | Optional | Primary OpenAI-compatible LLM provider (`moonshotai/kimi-k2.6`) |
+| `GROQ_API_KEY`, `GROQ_MODEL`, `GROQ_BASE_URL` | Optional | Fallback LLM provider (`llama-3.3-70b-versatile`) |
+| `PAYOUT_QUEUE_MODE` | No | `'inline'` or `'qstash'` async payout execution mode |
+| `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | Optional (Queue) | Upstash QStash async payout queue credentials and signing keys |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Recommended (prod) | Fail-open shared state for circuit breakers, token locks, and nonces |
+| `REALTIME_SSE_ENABLED` | No (default `false`) | Leave `false` on Vercel serverless; see [ADR-0003](../architecture/decisions/0003-serverless-hardening-upstash-redis-and-sse-gating.md) |
+
+## Frontend Variables (`DelipuCash/.env` or `eas.json`)
 
 | Variable | Required | Example | Description |
-|----------|----------|---------|-------------|
-| `UPSTASH_REDIS_REST_URL` | Recommended (prod) | `https://xxx.upstash.io` | Upstash Redis REST endpoint. Enables cluster-wide circuit-breaker state, MTN/Airtel token cache + refresh locks, and Play Integrity nonce replay-protection. |
-| `UPSTASH_REDIS_REST_TOKEN` | Recommended (prod) | `AX...` | Paired auth token. Provision both via the Vercel Upstash Marketplace integration. |
-
-> **Fail-open:** if unset (or Redis is unreachable), the server falls back to per-instance in-memory state — payments are never blocked, nonce protection degrades to per-instance. Setting both upgrades to shared coordination with no code change.
-
-## Frontend Variables
-
-**File:** `DelipuCash/.env` (local) or EAS Secrets (production builds)
-
-| Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `EXPO_PUBLIC_API_URL` | Yes | `https://delipucash-latest.vercel.app` | Backend API base URL |
+| `EXPO_PUBLIC_ENABLE_DIRECT_MOMO` | No | `false` | Enables direct MoMo UI paths when configured |
+| `EXPO_PUBLIC_REVENUECAT_ANDROID_KEY`, `EXPO_PUBLIC_REVENUECAT_IOS_KEY` | Prod (Billing) | — | RevenueCat public SDK keys for Android and iOS |
+| `EXPO_PUBLIC_TAWK_PROPERTY_ID`, `EXPO_PUBLIC_TAWK_WIDGET_ID` | No | — | Live chat support widget configuration |
 
-> Only variables prefixed with `EXPO_PUBLIC_` are available in the client bundle. Never expose secrets in `EXPO_PUBLIC_*` variables.
+Only variables prefixed with `EXPO_PUBLIC_` are bundled into the mobile app. Never place secrets in `EXPO_PUBLIC_*`.
 
-### Build-Time Only
+## CI / GitHub Actions Secrets (`landwind22/delipucash_latest`)
 
-These are set in `eas.json` and only affect the build process:
+| Secret | Workflow | Status / Purpose |
+|--------|----------|------------------|
+| `DIRECT_DATABASE_URL` | `Deploy Server` | Active (`mode=direct`): direct Neon PostgreSQL URL for `prisma migrate deploy` |
+| `DATABASE_URL` | `Deploy Server` | Active (`mode=direct`): pooled Neon PostgreSQL URL |
+| `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | `Deploy Server` | Optional (`mode=vercel`): pulls env from Vercel instead of using direct DB secrets |
+| `GITGUARDIAN_API_KEY` | `Secret Scan` | Optional: enabled only when repo variable `ENABLE_GGSHIELD=true` |
 
-| Variable | Profile | Value | Description |
-|----------|---------|-------|-------------|
-| `NODE_ENV` | development | `development` | Enables dev tools |
-| `NODE_ENV` | preview, production | `production` | Optimized builds |
-| `GRADLE_OPTS` | production | `-Xmx4096m -XX:MaxMetaspaceSize=512m` | Android Gradle heap size |
-
-## Where to Set Variables
-
-### Backend (Vercel)
-
-1. Go to the [Vercel Dashboard](https://vercel.com)
-2. Select the `delipucash-latest` project
-3. Navigate to **Settings** → **Environment Variables**
-4. Add each variable for the appropriate environment (Production, Preview, Development)
+## Managing Variables
 
 ```bash
-# Or via Vercel CLI
-vercel env add DATABASE_URL production
+vercel env ls --environment=production
+vercel env add <NAME> production
+gh secret list --repo landwind22/delipucash_latest
 ```
-
-### Frontend (EAS)
-
-For secrets that shouldn't be in `eas.json`:
-
-```bash
-# Create an EAS secret
-eas secret:create --name EXPO_PUBLIC_API_URL --value "https://delipucash-latest.vercel.app" --scope project
-```
-
-For non-sensitive values, use the `env` block in `eas.json`:
-
-```json
-{
-  "build": {
-    "production": {
-      "env": {
-        "EXPO_PUBLIC_API_URL": "https://delipucash-latest.vercel.app"
-      }
-    }
-  }
-}
-```
-
-## Local Development
-
-### Backend
-
-Create `server/.env` from the template:
-
-```bash
-cp server/.env.example server/.env
-```
-
-Then fill in all required values. See [Backend Setup](../backend/README.md) for detailed instructions.
-
-### Frontend
-
-Create `DelipuCash/.env`:
-
-```env
-EXPO_PUBLIC_API_URL=http://localhost:3000
-```
-
-For connecting to the production API during local development:
-
-```env
-EXPO_PUBLIC_API_URL=https://delipucash-latest.vercel.app
-```
-
-### Security Notes
-
-- Never commit `.env` files — they are in `.gitignore`
-- Use `server/.env.example` as the template (committed, no real secrets)
-- Rotate `JWT_SECRET` periodically in production
-- Use app-specific passwords for SMTP (not your account password)
-- R2 keys should have minimal permissions (read/write to the specific bucket only)

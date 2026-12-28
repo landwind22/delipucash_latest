@@ -1,6 +1,6 @@
 # Backend — Vercel Deployment
 
-The Express.js backend deploys as a single Vercel Serverless Function, with Prisma ORM connecting to a Supabase-hosted PostgreSQL database.
+The Express.js backend deploys as a single Vercel Serverless Function, with Prisma ORM connecting to a Neon-hosted PostgreSQL database. See [ADR-0002](../architecture/decisions/0002-neon-postgres-and-vercel-cli-server-deployment.md).
 
 ## Table of Contents
 
@@ -116,24 +116,37 @@ The Prisma Client uses a singleton pattern to avoid re-initialization on warm in
 ```javascript
 const globalForPrisma = globalThis;
 const existing = globalForPrisma.__delipucashPrisma;
-const bundle = existing || createPrismaInstance(); // pg.Pool + PrismaPg adapter
+const bundle = existing || createPrismaInstance();
 if (!existing) {
   globalForPrisma.__delipucashPrisma = bundle;
 }
 const prisma = bundle.client;
-export async function disconnectPrisma() { /* disconnects client and ends pool */ }
+export async function disconnectPrisma() {
+  try {
+    await bundle.client.$disconnect();
+  } finally {
+    await bundle.pool.end().catch(() => {});
+  }
+}
 export default prisma;
 ```
 
 ## Database Migrations
 
-### Deploying Migrations
+### Automated Migrations (`Deploy Server`)
 
-Migrations are **not** applied during `vercel-build` — run them out-of-band (manually, or from a
-dedicated deploy step) against the production database:
+`.github/workflows/deploy-server.yml` runs on `main` pushes touching `server/**` or the workflow (and on `workflow_dispatch`):
+
+- Always executes `npm ci` and `npx prisma validate`.
+- Selects `mode=vercel` when `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` secrets are set, `mode=direct` when `DIRECT_DATABASE_URL` or `DATABASE_URL` secrets are set (active on `landwind22/delipucash_latest`), or `mode=none` (warns and skips remote migrations).
+- Runs `npx prisma migrate deploy` followed by `npx prisma migrate status`.
+
+### Deploying Migrations Manually
+
+Migrations are **not** applied during `vercel-build` — run them out-of-band against the production database:
 
 ```bash
-cd server && DATABASE_URL="postgresql://..." npx prisma migrate deploy
+cd server && DIRECT_DATABASE_URL="postgresql://..." npx prisma migrate deploy
 ```
 
 ### Creating New Migrations
@@ -160,9 +173,9 @@ Vercel Serverless Functions have a maximum execution time (60s configured). This
 
 | Constraint | Handling |
 |-----------|----------|
-| 60s function timeout | Client reconnects automatically via `Last-Event-ID` |
-| No persistent connections | SSE stream closes at timeout; client resumes |
-| Heartbeat interval | 25 seconds (fits within Vercel's proxy timeout) |
+| 60s function timeout | Intentional `CONNECTION_TTL_MS = 25s` close with `event: reconnect`; client resumes via `Last-Event-ID` |
+| No persistent connections | SSE stream closes cleanly at 25s; client resumes |
+| Heartbeat interval | 15 seconds (`SSE_HEARTBEAT_MS`, emits `:heartbeat <timestamp>`) |
 | Fallback | JSON poll endpoint at `/api/sse/poll` for environments where SSE is unreliable |
 
 The SSE implementation stores events in the `SSEEvent` database table, enabling resumption after disconnection.
