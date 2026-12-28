@@ -54,7 +54,7 @@ DelipuCash-Latest/
 
 ### Prerequisites
 
-- Node.js 18+ or Bun 1.x
+- Node.js 24+ (backend) and Bun 1.3+ (mobile)
 - PostgreSQL database (Supabase recommended)
 - Expo CLI
 - iOS Simulator / Android Emulator / Physical device
@@ -66,23 +66,23 @@ DelipuCash-Latest/
 cd server
 
 # Install dependencies
-bun install
+npm install
 
 # Configure environment variables
 cp .env.example .env
 # Edit .env with your database credentials
 
 # Generate Prisma client
-bunx prisma generate
+npx prisma generate
 
 # Push database schema
-bunx prisma db push
+npx prisma db push
 
 # Seed database (creates admin user)
 node prisma/seed.mjs
 
 # Start development server
-VERCEL=0 bun run dev
+VERCEL=0 npm run dev
 ```
 
 ### Frontend Setup
@@ -172,7 +172,7 @@ npx expo run:android
 ### Backend
 ```bash
 cd server
-bun run test
+npm test
 ```
 
 ### Frontend
@@ -183,10 +183,10 @@ bun run test
 
 ## 🚀 Deployment
 
-### Backend (Vercel)
+### Backend (Vercel CLI)
+Run from the repository root (root `.vercelignore` scopes the upload to `server/`; do not run inside `server/`):
 ```bash
-cd server
-vercel --prod
+vercel deploy --prod --yes
 ```
 
 ### Frontend (EAS Build)

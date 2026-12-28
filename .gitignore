@@ -17,3 +17,5 @@ dist/
 results.sarif
 trufflehog-results.json
 ggshield-results.json
+
+.vercel/

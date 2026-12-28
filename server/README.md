@@ -4,7 +4,7 @@ A robust Node.js/Express backend API for the DelipuCash mobile application, feat
 
 ## 🚀 Tech Stack
 
-- **Runtime:** Node.js 18+ / Bun
+- **Runtime:** Node.js 24+ (`>=24.0.0 <27.0.0`)
 - **Framework:** Express.js
 - **Database:** PostgreSQL (Supabase)
 - **ORM:** Prisma 7.x with Prisma Accelerate
@@ -13,7 +13,7 @@ A robust Node.js/Express backend API for the DelipuCash mobile application, feat
 
 ## 📋 Prerequisites
 
-- Node.js 18.x or higher (or Bun 1.x)
+- Node.js 24.x or higher (matching `engines` in `package.json`)
 - PostgreSQL database (Supabase recommended)
 - Prisma Accelerate account (for caching)
 - Environment variables configured
@@ -24,8 +24,6 @@ A robust Node.js/Express backend API for the DelipuCash mobile application, feat
 
 ```bash
 cd server
-bun install
-# or
 npm install
 ```
 
@@ -61,13 +59,13 @@ FRONTEND_URL="http://localhost:8081"
 Generate Prisma client:
 
 ```bash
-bunx prisma generate
+npx prisma generate
 ```
 
 Push schema to database:
 
 ```bash
-bunx prisma db push
+npx prisma db push
 ```
 
 Seed the database with default admin user:
@@ -83,10 +81,6 @@ node prisma/seed.mjs
 ### 4. Start Development Server
 
 ```bash
-# Using Bun
-VERCEL=0 bun run dev
-
-# Using npm
 VERCEL=0 npm run dev
 ```
 
@@ -115,7 +109,7 @@ server/
 │   ├── mtnConfig.mjs        # MTN MoMo: token, phone format, headers, amount conversion
 │   └── airtelConfig.mjs     # Airtel Money: token, phone format, headers, status classification
 ├── config/
-│   ├── corsOptions.mjs      # CORS configuration
+│   ├── corsOptions.ts       # CORS allowlist configuration
 │   └── db.mjs               # Database configuration
 ├── utils/
 │   ├── verifyUser.mjs       # JWT verification middleware
@@ -135,6 +129,7 @@ server/
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/health` | API health check |
+| GET | `/api/health/ready` | Readiness check (database connectivity & latency) |
 | GET | `/api/health/ping` | Simple ping |
 
 ### Authentication
@@ -221,45 +216,39 @@ Key models in the Prisma schema:
 
 ## 🚀 Deployment
 
-### Vercel Deployment
+### Vercel Deployment (CLI)
 
-1. **Connect Repository:**
-   - Link your GitHub repository to Vercel
-   - Set the root directory to `server`
+The Vercel project sets **Root Directory** to `server` and the repository root `.vercelignore` excludes `DelipuCash/`, APKs, docs, tests, and local env files.
 
-2. **Configure Environment Variables:**
-   Add all required environment variables in Vercel dashboard.
-
-3. **Deploy:**
+1. **Preview included files (from repository root):**
    ```bash
-   vercel --prod
+   vercel deploy --dry
    ```
 
-### Manual Deployment
+2. **Deploy to production (from repository root — do NOT run inside `server/`):**
+   ```bash
+   vercel deploy --prod --yes
+   ```
 
-```bash
-chmod +x deploy.sh
-./deploy.sh
-```
+3. **Apply pending database migrations (out-of-band):**
+   ```bash
+   cd server
+   npx prisma migrate deploy
+   ```
 
 ## 🔧 Available Scripts
 
 ```bash
-# Development
-bun run dev          # Start development server with nodemon
-
-# Production
-bun run start        # Start production server
-bun run build        # Generate Prisma client
-
-# Database
-bun run db:push      # Push schema to database
-bun run db:studio    # Open Prisma Studio
-bun run db:reset     # Reset database
-bun run db:seed      # Seed database
-
-# Testing
-bun run test         # Run tests
+npm run dev
+npm run start
+npm run build
+npm run db:push
+npm run db:studio
+npm run db:reset
+npm run db:seed
+npm run lint
+npm run typecheck
+npm test
 ```
 
 ## 🔒 Security Features
@@ -282,11 +271,8 @@ bun run test         # Run tests
 ### Prisma Client Issues
 
 ```bash
-# Regenerate Prisma client
-bunx prisma generate
-
-# Reset and resync database
-bunx prisma db push --force-reset
+npx prisma generate
+npx prisma db push --force-reset
 ```
 
 ### Admin User Creation
