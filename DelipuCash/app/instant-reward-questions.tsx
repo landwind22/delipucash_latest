@@ -6,7 +6,7 @@ import {
     UploadRewardQuestionModal,
 } from "@/components";
 import { formatCurrency } from "@/services";
-import { useRedeem, extractErrorMessage } from "@/services/redemptionHooks";
+import { useRedeem, parseRedemptionError } from "@/services/redemptionHooks";
 import { useInstantRewardQuestions, useInstantRewardQuestionAttempts } from "@/services/hooks";
 import type { UserAttemptRecord } from "@/services/hooks";
 import { useInstantRewardStore, REWARD_CONSTANTS } from "@/store";
@@ -16,7 +16,8 @@ import { useAuth } from "@/utils/auth/useAuth";
 import { canManageRewards } from "@/utils/permissions";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import { useToast } from "@/components/ui/Toast";
-import { RewardSessionSummary, RedemptionModal, SessionClosedModal } from "@/components/quiz";
+import { useChainedModal } from "@/hooks/useChainedModal";
+import { RewardSessionSummary, RedemptionModal, SessionClosedModal, type RedemptionModalResult } from "@/components/quiz";
 import { InstantRewardListSkeleton } from "@/components/question/QuestionSkeletons";
 import {
     BORDER_WIDTH,
@@ -336,6 +337,14 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
   const [showSessionClosed, setShowSessionClosed] = useState(false);
   const [sessionClosedReason, setSessionClosedReason] = useState<'EXPIRED' | 'SLOTS_FULL' | 'COMPLETED'>('SLOTS_FULL');
   const [showRedemptionModal, setShowRedemptionModal] = useState(false);
+  const {
+    scheduleAfterClose: scheduleAfterSummaryClose,
+    handleModalDismiss: handleSummaryDismiss,
+  } = useChainedModal();
+  const {
+    scheduleAfterClose: scheduleAfterClosedClose,
+    handleModalDismiss: handleClosedDismiss,
+  } = useChainedModal();
   const [quickRedeemProvider, setQuickRedeemProvider] = useState<'MTN' | 'AIRTEL' | undefined>(undefined);
   const [quickRedeemPhone, setQuickRedeemPhone] = useState<string | undefined>(undefined);
   const [quickRedeemType, setQuickRedeemType] = useState<'CASH' | 'AIRTIME' | undefined>(undefined);
@@ -607,28 +616,34 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
 
   // ── Modal callbacks ──
   const handleRedeemCash = useCallback(() => {
-    setQuickRedeemType(undefined);
+    setQuickRedeemType('CASH');
     setQuickRedeemProvider(undefined);
     setQuickRedeemPhone(undefined);
-    setShowSessionSummary(false);
-    setShowRedemptionModal(true);
-  }, []);
+    scheduleAfterSummaryClose(
+      () => setShowSessionSummary(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterSummaryClose]);
 
   const handleRedeemAirtime = useCallback(() => {
-    setQuickRedeemType(undefined);
+    setQuickRedeemType('AIRTIME');
     setQuickRedeemProvider(undefined);
     setQuickRedeemPhone(undefined);
-    setShowSessionSummary(false);
-    setShowRedemptionModal(true);
-  }, []);
+    scheduleAfterSummaryClose(
+      () => setShowSessionSummary(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterSummaryClose]);
 
   const handleQuickRedeem = useCallback((provider: 'MTN' | 'AIRTEL', phoneNumber: string) => {
     setQuickRedeemType('CASH');
     setQuickRedeemProvider(provider);
     setQuickRedeemPhone(phoneNumber);
-    setShowSessionSummary(false);
-    setShowRedemptionModal(true);
-  }, []);
+    scheduleAfterSummaryClose(
+      () => setShowSessionSummary(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterSummaryClose]);
 
   // Continue after session summary: refetch, navigate to first open question or
   // show fallback toast if all spots filled (Duolingo "all caught up" pattern)
@@ -681,7 +696,7 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
     type: 'CASH' | 'AIRTIME',
     provider: 'MTN' | 'AIRTEL',
     phoneNumber: string
-  ): Promise<{ success: boolean; message?: string; transactionRef?: string }> => {
+  ): Promise<RedemptionModalResult> => {
     initiateRedemption({
       points: pointsToRedeem,
       cashValue,
@@ -705,9 +720,16 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
             });
           },
           onError: (err) => {
-            const errorMsg = extractErrorMessage(err);
-            completeRedemption('', false, errorMsg);
-            resolve({ success: false, message: errorMsg });
+            const parsed = parseRedemptionError(err);
+            completeRedemption('', false, parsed.message);
+            resolve({
+              success: false,
+              message: parsed.message,
+              errorCode: parsed.code,
+              requiresVerification: parsed.requiresVerification,
+              maskedPhone: parsed.maskedPhone,
+              status: parsed.status,
+            });
           },
         },
       );
@@ -740,14 +762,27 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
     }
   }, [refetch, attemptHistory, startSession, showToast]);
 
-  const handleSessionClosedRedeem = useCallback(() => {
+  const handleSessionClosedRedeemCash = useCallback(() => {
     triggerHaptic('medium');
-    setShowSessionClosed(false);
-    setQuickRedeemType(undefined);
+    setQuickRedeemType('CASH');
     setQuickRedeemProvider(undefined);
     setQuickRedeemPhone(undefined);
-    setShowRedemptionModal(true);
-  }, []);
+    scheduleAfterClosedClose(
+      () => setShowSessionClosed(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterClosedClose]);
+
+  const handleSessionClosedRedeemAirtime = useCallback(() => {
+    triggerHaptic('medium');
+    setQuickRedeemType('AIRTIME');
+    setQuickRedeemProvider(undefined);
+    setQuickRedeemPhone(undefined);
+    scheduleAfterClosedClose(
+      () => setShowSessionClosed(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterClosedClose]);
 
   const handleSessionClosedExit = useCallback(() => {
     triggerHaptic('light');
@@ -972,7 +1007,9 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
         canRedeem={canRedeemRewards}
         onContinue={handleSessionClosedContinue}
         onExit={handleSessionClosedExit}
-        onRedeem={handleSessionClosedRedeem}
+        onRedeemCash={handleSessionClosedRedeemCash}
+        onRedeemAirtime={handleSessionClosedRedeemAirtime}
+        onDismiss={handleClosedDismiss}
         remainingQuestions={unansweredQuestions.length}
       />
 
@@ -984,12 +1021,14 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
         incorrectAnswers={sessionSummary.incorrectAnswers}
         totalEarned={sessionSummary.totalEarned}
         sessionEarnings={sessionSummary.totalEarned}
+        sessionPoints={sessionSummary.totalPointsEarned}
         totalBalance={walletBalance}
         canRedeemRewards={canRedeemRewards}
         onRedeemCash={handleRedeemCash}
         onRedeemAirtime={handleRedeemAirtime}
         onContinue={handleSessionContinue}
         onClose={handleSessionClose}
+        onDismiss={handleSummaryDismiss}
         maxStreak={sessionSummary.maxStreak}
         bonusPoints={sessionSummary.bonusPoints}
         averageTime={averageTimeSeconds}

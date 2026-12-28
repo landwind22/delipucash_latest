@@ -22,6 +22,7 @@ import {
   TouchableOpacity,
   TextInput,
   Modal,
+  Pressable,
   ActivityIndicator,
   Keyboard,
   KeyboardAvoidingView,
@@ -30,6 +31,7 @@ import {
   AccessibilityInfo,
   useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -79,15 +81,33 @@ import {
   pointsToCash,
   getRedemptionOptions,
 } from '@/store/InstantRewardStore';
-import { useRewardConfig } from '@/services/configHooks';
+import { DEFAULT_CONFIG, useRewardConfig } from '@/services/configHooks';
 import { triggerHaptic } from '@/utils/quiz-utils';
 import { usePaymentFlowStore } from '@/store/PaymentFlowStore';
+import {
+  detectUgandaProvider,
+  getPayoutDisclosureCopy,
+  maskUgandaPhone,
+  normalizeUgandaPhone,
+  stripUgandaPrefixForInput,
+  validateUgandaPhoneForProvider,
+} from '@/utils/ugandaPhone';
+import { PhoneVerificationOtpPanel } from './PhoneVerificationOtpPanel';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+export interface RedemptionModalResult {
+  success: boolean;
+  message?: string;
+  transactionRef?: string;
+  errorCode?: string;
+  requiresVerification?: boolean;
+  maskedPhone?: string;
+  status?: number;
+}
+
 export interface RedemptionModalProps {
   visible: boolean;
-  /** Raw points available for redemption */
   availableAmount: number;
   onClose: () => void;
   onRedeem: (
@@ -96,15 +116,11 @@ export interface RedemptionModalProps {
     type: RewardRedemptionType,
     provider: PaymentProvider,
     phoneNumber: string,
-  ) => Promise<{ success: boolean; message?: string; transactionRef?: string }>;
+  ) => Promise<RedemptionModalResult>;
   isLoading?: boolean;
-  /** Pre-fill type and skip to CONFIRM for quick-redeem flow */
   initialType?: RewardRedemptionType;
-  /** Pre-fill provider for quick-redeem */
   initialProvider?: PaymentProvider;
-  /** Pre-fill phone for quick-redeem */
   initialPhone?: string;
-  /** User's profile phone number — pre-filled into phone input, editable */
   userPhone?: string;
 }
 
@@ -113,6 +129,7 @@ type RedemptionStep =
   | 'SELECT_AMOUNT'
   | 'ENTER_DETAILS'
   | 'CONFIRM'
+  | 'VERIFY_PHONE'
   | 'PROCESSING'
   | 'SUCCESS'
   | 'ERROR';
@@ -296,21 +313,6 @@ const MiniConfetti: React.FC<{ particleColors: string[] }> = ({ particleColors }
   </View>
 );
 
-// ─── Provider Detection ─────────────────────────────────────────────────────
-
-/** Detect MTN or Airtel from Ugandan phone prefix (07x, 256xx, +256xx) */
-function detectProviderFromPhone(phone: string): PaymentProvider | null {
-  const cleaned = phone.replace(/[^0-9]/g, '');
-  let local = cleaned;
-  if (local.startsWith('256') && local.length >= 12) {
-    local = '0' + local.slice(3);
-  }
-  if (local.length < 3 || !local.startsWith('0')) return null;
-  if (/^(07[678]|039)/.test(local)) return 'MTN';
-  if (/^07[05]/.test(local)) return 'AIRTEL';
-  return null;
-}
-
 // ─── Main Component ──────────────────────────────────────────────────────────
 
 export const RedemptionModal: React.FC<RedemptionModalProps> = ({
@@ -325,22 +327,22 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   userPhone,
 }) => {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
   const { height: screenHeight } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
 
-  // Cross-flow phone pre-fill from PaymentFlowStore (M7)
   const setLastUsedDetails = usePaymentFlowStore((s) => s.setLastUsedDetails);
 
-  // State
   const [step, setStep] = useState<RedemptionStep>('SELECT_TYPE');
   const [selectedType, setSelectedType] = useState<RewardRedemptionType | null>(null);
   const [selectedAmount, setSelectedAmount] = useState<number>(0);
   const [selectedProvider, setSelectedProvider] = useState<PaymentProvider>('MTN');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [verificationMaskedPhone, setVerificationMaskedPhone] = useState<string | undefined>(undefined);
   const [transactionRef, setTransactionRef] = useState<string | null>(null);
 
-  // Track whether the phone was pre-filled from profile (for UI hint)
   const [isPhonePrefilled, setIsPhonePrefilled] = useState(false);
 
   const scrollRef = useRef<ScrollView>(null);
@@ -348,6 +350,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   const scrollFrameRef = useRef<number | null>(null);
   const pendingRouteRef = useRef<Href | null>(null);
   const navFrameRef = useRef<number | null>(null);
+  const wasVisibleRef = useRef(false);
 
   const flushPendingNavigation = useCallback(() => {
     if (navFrameRef.current !== null) {
@@ -404,53 +407,64 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   }, [visible, step, reduceMotion]);
 
   useEffect(() => {
-    if (visible) {
-      if (navFrameRef.current !== null) {
-        cancelAnimationFrame(navFrameRef.current);
-        navFrameRef.current = null;
-      }
-      pendingRouteRef.current = null;
-      setError(null);
-      setTransactionRef(null);
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!justOpened) return;
 
-      if (initialType && initialProvider && initialPhone) {
-        // Quick-redeem flow: pre-fill and start at amount selection
+    if (navFrameRef.current !== null) {
+      cancelAnimationFrame(navFrameRef.current);
+      navFrameRef.current = null;
+    }
+    pendingRouteRef.current = null;
+    setError(null);
+    setErrorCode(null);
+    setVerificationMaskedPhone(undefined);
+    setTransactionRef(null);
+
+    const { lastUsedPhone: storedPhone, lastUsedProvider: storedProvider } = usePaymentFlowStore.getState();
+    const normalizedUserPhone = userPhone ? stripUgandaPrefixForInput(userPhone) : '';
+    const normalizedStoredPhone = storedPhone ? stripUgandaPrefixForInput(storedPhone) : '';
+
+    if (initialType && initialProvider && initialPhone) {
+      setSelectedType(initialType);
+      setSelectedProvider(initialProvider);
+      setPhoneNumber(stripUgandaPrefixForInput(initialPhone));
+      setIsPhonePrefilled(false);
+      setSelectedAmount(0);
+      setStep('SELECT_AMOUNT');
+    } else {
+      const prefillPhone = normalizedUserPhone || normalizedStoredPhone || '';
+      setPhoneNumber(prefillPhone);
+      setIsPhonePrefilled(Boolean(prefillPhone));
+      setSelectedAmount(0);
+
+      if (prefillPhone) {
+        const detected = detectUgandaProvider(prefillPhone);
+        if (detected) setSelectedProvider(detected);
+      } else if (storedProvider) {
+        setSelectedProvider(storedProvider);
+      }
+
+      if (initialType) {
         setSelectedType(initialType);
-        setSelectedProvider(initialProvider);
-        setPhoneNumber(initialPhone);
-        setIsPhonePrefilled(false);
-        setSelectedAmount(0);
         setStep('SELECT_AMOUNT');
       } else {
-        setStep('SELECT_TYPE');
         setSelectedType(null);
-        setSelectedAmount(0);
-
-        // Pre-fill phone: profile > PaymentFlowStore > empty
-        const { lastUsedPhone: storedPhone, lastUsedProvider: storedProvider } = usePaymentFlowStore.getState();
-        const prefillPhone = userPhone || storedPhone || '';
-        setPhoneNumber(prefillPhone);
-        setIsPhonePrefilled(!!prefillPhone);
-
-        // Auto-detect provider from pre-filled phone, or use last-used provider
-        if (prefillPhone) {
-          const detected = detectProviderFromPhone(prefillPhone);
-          if (detected) setSelectedProvider(detected);
-        } else if (storedProvider) {
-          setSelectedProvider(storedProvider);
-        }
+        setStep('SELECT_TYPE');
       }
     }
   }, [visible, initialType, initialProvider, initialPhone, userPhone]);
 
   const { data: rewardConfig } = useRewardConfig();
-  const availablePoints = availableAmount; // availableAmount is the raw points count
-  const availableCashValue = rewardConfig
-    ? pointsToCash(availablePoints, rewardConfig)
-    : 0;
-  const redemptionOptions = rewardConfig
-    ? getRedemptionOptions(rewardConfig).filter((opt) => opt.points <= availablePoints)
-    : [];
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const availablePoints = availableAmount;
+  const availableCashValue = pointsToCash(availablePoints, effectiveConfig);
+  const redemptionOptions = getRedemptionOptions(effectiveConfig).filter(
+    (opt) => opt.points <= availablePoints,
+  );
+  const activeCopy = getPayoutDisclosureCopy(selectedType ?? 'CASH', selectedProvider);
+  const mobileMoneyCopy = getPayoutDisclosureCopy('CASH');
+  const airtimeCopy = getPayoutDisclosureCopy('AIRTIME');
 
   const errorRef = useRef(error);
   useEffect(() => { errorRef.current = error; }, [error]);
@@ -491,69 +505,104 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   }, [initialPhone, phoneNumber]);
 
   const handleConfirm = useCallback(async () => {
-    // Double-tap guard: prevent re-entry while processing
     if (isLoading || step === 'PROCESSING') return;
 
     if (!selectedType || !selectedAmount || !phoneNumber) {
       setError('Please fill in all details');
       return;
     }
-    const cleanPhone = phoneNumber.replace(/\D/g, '');
-    if (cleanPhone.length < 9 || cleanPhone.length > 12) {
-      setError('Please enter a valid phone number');
+
+    const validation = validateUgandaPhoneForProvider(phoneNumber, selectedProvider);
+    if (!validation.valid || !validation.normalized) {
+      setError(validation.error || 'Please enter a valid Uganda phone number');
+      setErrorCode(validation.detectedProvider && validation.detectedProvider !== selectedProvider ? 'PROVIDER_PHONE_MISMATCH' : 'INVALID_PHONE');
+      setStep('ENTER_DETAILS');
       return;
     }
 
+    const normalizedLocal = validation.normalized.local;
     triggerHaptic('medium');
     setStep('PROCESSING');
     setError(null);
+    setErrorCode(null);
 
     try {
-      const cashValue = pointsToCash(selectedAmount, rewardConfig ?? undefined);
-      const result = await onRedeem(selectedAmount, cashValue, selectedType, selectedProvider, cleanPhone);
+      const cashValue = pointsToCash(selectedAmount, effectiveConfig);
+      const result = await onRedeem(selectedAmount, cashValue, selectedType, selectedProvider, normalizedLocal);
       if (result.success) {
         triggerHaptic('success');
-        // Persist phone/provider for cross-flow pre-fill on next redemption
-        setLastUsedDetails(cleanPhone, selectedProvider);
+        setLastUsedDetails(normalizedLocal, selectedProvider);
         setTransactionRef(result.transactionRef ?? null);
         setStep('SUCCESS');
         AccessibilityInfo.announceForAccessibility(
           `Redemption successful. ${formatCurrency(cashValue)} sent.`,
         );
+      } else if (
+        result.requiresVerification ||
+        result.errorCode === 'PHONE_NOT_VERIFIED' ||
+        result.status === 412
+      ) {
+        triggerHaptic('light');
+        setVerificationMaskedPhone(result.maskedPhone);
+        setStep('VERIFY_PHONE');
+        AccessibilityInfo.announceForAccessibility(
+          'Phone verification required before your first withdrawal to this number.',
+        );
       } else {
         triggerHaptic('error');
+        setErrorCode(result.errorCode ?? null);
         setError(result.message || 'Redemption failed. Please try again.');
         setStep('ERROR');
       }
     } catch (err) {
       triggerHaptic('error');
+      setErrorCode(null);
       setError(err instanceof Error ? err.message : 'An error occurred');
       setStep('ERROR');
     }
-  }, [isLoading, step, selectedType, selectedAmount, phoneNumber, selectedProvider, rewardConfig, onRedeem, setLastUsedDetails]);
+  }, [isLoading, step, selectedType, selectedAmount, phoneNumber, selectedProvider, effectiveConfig, onRedeem, setLastUsedDetails]);
+
+  const isNonRetryableError =
+    step === 'ERROR' &&
+    (errorCode === 'INTEGRITY_FAILED' ||
+      errorCode === 'VELOCITY_24H' ||
+      errorCode === 'VELOCITY_BURST');
 
   const handleBack = useCallback(() => {
+    if (isNonRetryableError) return;
     triggerHaptic('light');
     switch (step) {
       case 'SELECT_AMOUNT':
         setStep('SELECT_TYPE');
         break;
       case 'ENTER_DETAILS':
-      case 'CONFIRM':
         setStep('SELECT_AMOUNT');
         break;
-      case 'ERROR':
+      case 'CONFIRM':
         setStep('ENTER_DETAILS');
         break;
+      case 'VERIFY_PHONE':
+        setStep('CONFIRM');
+        break;
+      case 'ERROR':
+        if (errorCode === 'PROVIDER_PHONE_MISMATCH' || errorCode === 'INVALID_PHONE') {
+          setStep('ENTER_DETAILS');
+        } else {
+          setStep('CONFIRM');
+        }
+        break;
     }
-  }, [step]);
+  }, [step, errorCode, isNonRetryableError]);
 
   const handleClose = useCallback(() => {
+    if (step === 'PROCESSING') return;
     triggerHaptic('light');
     onClose();
-  }, [onClose]);
+  }, [onClose, step]);
 
-  const showBackButton = ['SELECT_AMOUNT', 'ENTER_DETAILS', 'CONFIRM', 'ERROR'].includes(step);
+  const showBackButton =
+    ['SELECT_AMOUNT', 'ENTER_DETAILS', 'CONFIRM', 'VERIFY_PHONE', 'ERROR'].includes(step) &&
+    !isNonRetryableError;
 
   // ── Step Renderers ─────────────────────────────────────────────────────────
 
@@ -582,9 +631,9 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
             <Banknote size={28} color={colors.success} strokeWidth={1.5} />
           </View>
           <View style={styles.typeInfo}>
-            <Text style={[styles.typeLabel, { color: colors.text }]}>Mobile Money</Text>
+            <Text style={[styles.typeLabel, { color: colors.text }]}>{mobileMoneyCopy.title}</Text>
             <Text style={[styles.typeDesc, { color: colors.textMuted }]}>
-              Withdraw directly to your MTN or Airtel account
+              {mobileMoneyCopy.shortDesc}
             </Text>
           </View>
           <ChevronRight size={ICON_SIZE.md} color={colors.textMuted} strokeWidth={1.5} />
@@ -601,15 +650,15 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
           onPress={() => handleSelectType('AIRTIME')}
           activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel="Airtime — get instant phone top-up"
+          accessibilityLabel="Airtime — sent to your Mobile Money wallet for instant airtime purchase"
         >
           <View style={[styles.typeIconWrap, { backgroundColor: withAlpha(colors.info, 0.15) }]}>
             <Smartphone size={28} color={colors.info} strokeWidth={1.5} />
           </View>
           <View style={styles.typeInfo}>
-            <Text style={[styles.typeLabel, { color: colors.text }]}>Airtime</Text>
+            <Text style={[styles.typeLabel, { color: colors.text }]}>{airtimeCopy.title}</Text>
             <Text style={[styles.typeDesc, { color: colors.textMuted }]}>
-              Instant phone credit top-up
+              {airtimeCopy.shortDesc}
             </Text>
           </View>
           <ChevronRight size={ICON_SIZE.md} color={colors.textMuted} strokeWidth={1.5} />
@@ -678,7 +727,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
           >
             <AlertCircle size={ICON_SIZE.lg} color={colors.warning} strokeWidth={1.5} />
             <Text style={[styles.noOptionsText, { color: colors.text }]}>
-              You need {(rewardConfig?.minWithdrawalPoints ?? REWARD_CONSTANTS.MIN_REDEMPTION_POINTS) - availablePoints} more points to redeem
+              You need {Math.max(0, (effectiveConfig.minWithdrawalPoints ?? REWARD_CONSTANTS.MIN_REDEMPTION_POINTS) - availablePoints)} more points to redeem
             </Text>
             <Text style={[styles.noOptionsHint, { color: colors.textMuted }]}>
               Answer more questions to earn rewards!
@@ -695,14 +744,18 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
     </Animated.View>
   );
 
-  const renderEnterDetails = () => (
-    <Animated.View entering={FadeInDown.duration(300)} style={styles.stepContent}>
+  const renderEnterDetails = () => {
+    const phoneValidation = phoneNumber.length >= 9
+      ? validateUgandaPhoneForProvider(phoneNumber, selectedProvider)
+      : null;
+
+    return (
+    <Animated.View entering={reduceMotion ? undefined : FadeInDown.duration(300)} style={styles.stepContent}>
       <Text style={[styles.stepTitle, { color: colors.text }]}>Payment Details</Text>
       <Text style={[styles.stepSubtitle, { color: colors.textMuted }]}>
-        {selectedType === 'CASH' ? 'Mobile Money' : 'Airtime'} — {formatCurrency(pointsToCash(selectedAmount, rewardConfig ?? undefined))}
+        {activeCopy.receiptLabel} — {formatCurrency(pointsToCash(selectedAmount, effectiveConfig))}
       </Text>
 
-      {/* Provider pills */}
       <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Network Provider</Text>
       <View style={styles.providerRow}>
         {(['MTN', 'AIRTEL'] as PaymentProvider[]).map((provider) => {
@@ -721,6 +774,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
               onPress={() => {
                 triggerHaptic('selection');
                 setSelectedProvider(provider);
+                setError(null);
               }}
               activeOpacity={0.7}
               accessibilityRole="radio"
@@ -741,11 +795,9 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         })}
       </View>
 
-      {/* Phone input */}
       <Text style={[styles.fieldLabel, { color: colors.textMuted }]}>Phone Number</Text>
 
-      {/* Pre-fill indicator */}
-      {isPhonePrefilled && phoneNumber === userPhone && (
+      {isPhonePrefilled && phoneNumber.length > 0 && (
         <View
           style={[styles.prefillHint, { backgroundColor: withAlpha(colors.success, 0.08) }]}
           accessibilityRole="text"
@@ -762,9 +814,11 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         style={[
           styles.phoneContainer,
           {
-            borderColor: phoneNumber.length >= 9
+            borderColor: phoneValidation?.valid
               ? withAlpha(colors.success, 0.5)
-              : colors.border,
+              : phoneValidation && !phoneValidation.valid
+                ? withAlpha(colors.error, 0.5)
+                : colors.border,
             backgroundColor: colors.card,
           },
         ]}
@@ -778,10 +832,11 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
           placeholderTextColor={colors.textMuted}
           value={phoneNumber}
           onChangeText={(text) => {
-            setPhoneNumber(text);
+            const normalizedInput = stripUgandaPrefixForInput(text);
+            setPhoneNumber(normalizedInput);
             setIsPhonePrefilled(false);
-            // Auto-detect provider as user types
-            const detected = detectProviderFromPhone(text);
+            setError(null);
+            const detected = detectUgandaProvider(normalizedInput);
             if (detected) setSelectedProvider(detected);
           }}
           onFocus={() => {
@@ -806,14 +861,14 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
             }
           }}
           keyboardType="phone-pad"
-          maxLength={12}
+          maxLength={15}
           autoComplete="tel"
           textContentType="telephoneNumber"
           accessibilityLabel="Phone number"
           accessibilityHint={
             isPhonePrefilled
               ? 'Pre-filled from your profile. Tap to edit.'
-              : 'Enter your mobile money or airtime phone number'
+              : 'Enter your 9-digit Uganda mobile money phone number'
           }
         />
         {phoneNumber.length > 0 && (
@@ -821,6 +876,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
             onPress={() => {
               setPhoneNumber('');
               setIsPhonePrefilled(false);
+              setError(null);
               triggerHaptic('light');
             }}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
@@ -832,54 +888,62 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         )}
       </View>
 
-      {error && (
+      {(error || (phoneValidation && !phoneValidation.valid)) && (
         <View
           style={[styles.inlineError, { backgroundColor: withAlpha(colors.error, 0.1) }]}
           accessibilityRole="alert"
         >
           <AlertCircle size={ICON_SIZE.sm} color={colors.error} strokeWidth={1.5} />
-          <Text style={[styles.inlineErrorText, { color: colors.error }]}>{error}</Text>
+          <Text style={[styles.inlineErrorText, { color: colors.error }]}>
+            {error || phoneValidation?.error}
+          </Text>
         </View>
       )}
 
       <PrimaryButton
         title="Review & Confirm"
         onPress={() => {
-          if (!phoneNumber || phoneNumber.length < 9) {
-            setError('Please enter a valid phone number');
+          const check = validateUgandaPhoneForProvider(phoneNumber, selectedProvider);
+          if (!check.valid) {
+            setError(check.error || 'Please enter a valid phone number');
             return;
           }
           setError(null);
           triggerHaptic('selection');
           setStep('CONFIRM');
         }}
-        disabled={!phoneNumber || phoneNumber.length < 9}
+        disabled={!validateUgandaPhoneForProvider(phoneNumber, selectedProvider).valid}
       />
     </Animated.View>
-  );
+    );
+  };
 
-  const renderConfirm = () => (
-    <Animated.View entering={FadeInDown.duration(300)} style={styles.stepContent}>
+  const renderConfirm = () => {
+    const normalized = normalizeUgandaPhone(phoneNumber);
+    const formattedPhone = normalized ? normalized.display : phoneNumber;
+    const cashAmount = pointsToCash(selectedAmount, effectiveConfig);
+
+    return (
+    <Animated.View entering={reduceMotion ? undefined : FadeInDown.duration(300)} style={styles.stepContent}>
       <Text style={[styles.stepTitle, { color: colors.text }]}>Review & Confirm</Text>
 
-      {/* Receipt card */}
       <View
         style={[styles.receiptCard, { backgroundColor: colors.card, borderColor: colors.border }]}
         accessible
         accessibilityRole="summary"
-        accessibilityLabel={`Redeeming ${formatCurrency(pointsToCash(selectedAmount, rewardConfig ?? undefined))} via ${selectedType === 'CASH' ? 'mobile money' : 'airtime'} to ${selectedProvider} ${phoneNumber}`}
+        accessibilityLabel={`Redeeming ${formatCurrency(cashAmount)} via ${activeCopy.receiptLabel} to ${selectedProvider} ${formattedPhone}`}
       >
         <View style={styles.receiptRow}>
           <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>Payout Type</Text>
           <Text style={[styles.receiptValue, { color: colors.text }]}>
-            {selectedType === 'CASH' ? 'Mobile Money' : 'Airtime'}
+            {activeCopy.receiptLabel}
           </Text>
         </View>
         <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
         <View style={styles.receiptRow}>
           <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>Amount</Text>
           <Text style={[styles.receiptValue, { color: colors.success }]}>
-            {formatCurrency(pointsToCash(selectedAmount, rewardConfig ?? undefined))}
+            {formatCurrency(cashAmount)}
           </Text>
         </View>
         <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
@@ -890,16 +954,24 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
         <View style={styles.receiptRow}>
           <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>Provider</Text>
-          <Text style={[styles.receiptValue, { color: colors.text }]}>{selectedProvider}</Text>
+          <TouchableOpacity
+            onPress={() => {
+              triggerHaptic('light');
+              setStep('ENTER_DETAILS');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={`Edit provider ${selectedProvider}`}
+          >
+            <Text style={[styles.receiptValue, { color: colors.primary }]}>{selectedProvider} · Edit</Text>
+          </TouchableOpacity>
         </View>
         <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
         <View style={styles.receiptRow}>
           <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>Phone</Text>
-          <Text style={[styles.receiptValue, { color: colors.text }]}>{phoneNumber}</Text>
+          <Text style={[styles.receiptValue, { color: colors.text }]}>{formattedPhone}</Text>
         </View>
       </View>
 
-      {/* Security notice */}
       <View
         style={[
           styles.securityNotice,
@@ -908,7 +980,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
       >
         <Shield size={ICON_SIZE.md} color={colors.info} strokeWidth={1.5} />
         <Text style={[styles.securityText, { color: colors.textMuted }]}>
-          Your transaction is encrypted and secure
+          {activeCopy.confirmNotice}
         </Text>
       </View>
 
@@ -918,11 +990,29 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         loading={isLoading}
       />
     </Animated.View>
-  );
+    );
+  };
+
+  const renderVerifyPhone = () => {
+    const normalized = normalizeUgandaPhone(phoneNumber);
+    const canonicalPhone = normalized?.canonical ?? phoneNumber;
+
+    return (
+      <PhoneVerificationOtpPanel
+        phoneNumber={canonicalPhone}
+        maskedPhone={verificationMaskedPhone || maskUgandaPhone(canonicalPhone)}
+        onVerified={() => {
+          void handleConfirm();
+        }}
+        onBack={() => setStep('CONFIRM')}
+        autoSendOnMount
+      />
+    );
+  };
 
   const renderProcessing = () => (
     <Animated.View
-      entering={FadeIn.duration(300)}
+      entering={reduceMotion ? undefined : FadeIn.duration(300)}
       style={[styles.stepContent, styles.centerContent]}
     >
       <ActivityIndicator size="large" color={colors.primary} />
@@ -930,40 +1020,38 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         Processing Redemption...
       </Text>
       <Text style={[styles.statusSubtext, { color: colors.textMuted }]}>
-        Sending {selectedType === 'CASH' ? 'money' : 'airtime'} to your {selectedProvider} number
+        {activeCopy.processingText}
       </Text>
     </Animated.View>
   );
 
   const renderSuccess = () => {
-    const cashAmount = pointsToCash(selectedAmount, rewardConfig ?? undefined);
-    const maskedPhone = phoneNumber.length >= 4
-      ? `***${phoneNumber.slice(-4)}`
-      : phoneNumber;
+    const cashAmount = pointsToCash(selectedAmount, effectiveConfig);
+    const maskedPhone = maskUgandaPhone(phoneNumber);
 
     return (
       <Animated.View
-        entering={FadeIn.duration(300)}
+        entering={reduceMotion ? undefined : FadeIn.duration(300)}
         style={[styles.stepContent, styles.centerContent]}
         accessibilityRole="alert"
         accessibilityLiveRegion="assertive"
       >
-        {/* Confetti + check icon */}
         <View style={[styles.statusCircle, { backgroundColor: withAlpha(colors.success, 0.12) }]}>
-          <MiniConfetti
-            particleColors={[colors.success, colors.primary, colors.warning, '#A78BFA', '#38BDF8']}
-          />
+          {!reduceMotion && (
+            <MiniConfetti
+              particleColors={[colors.success, colors.primary, colors.warning, '#A78BFA', '#38BDF8']}
+            />
+          )}
           <CircleCheck size={56} color={colors.success} strokeWidth={1.5} />
         </View>
 
         <Text style={[styles.statusTitle, { color: colors.success }]}>Redemption Successful!</Text>
 
-        {/* Amount hero */}
         <Text style={[styles.successAmount, { color: colors.text }]}>
           {formatCurrency(cashAmount)}
         </Text>
         <Text style={[styles.statusSubtext, { color: colors.textMuted }]}>
-          {selectedType === 'CASH' ? 'Sent to Mobile Money' : 'Airtime top-up sent'}
+          {activeCopy.successSubtitle}
         </Text>
 
         {/* Mini receipt card */}
@@ -1044,24 +1132,40 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
     );
   };
 
-  const renderError = () => (
-    <Animated.View
-      entering={FadeIn.duration(300)}
-      style={[styles.stepContent, styles.centerContent]}
-      accessibilityRole="alert"
-      accessibilityLiveRegion="assertive"
-    >
-      <View style={[styles.statusCircle, { backgroundColor: withAlpha(colors.error, 0.12) }]}>
-        <CircleX size={56} color={colors.error} strokeWidth={1.5} />
-      </View>
-      <Text style={[styles.statusTitle, { color: colors.error }]}>Redemption Failed</Text>
-      <Text style={[styles.statusSubtext, { color: colors.text }]}>{error}</Text>
-      <View style={styles.errorActions}>
-        <PrimaryButton title="Try Again" onPress={handleBack} variant="primary" />
-        <PrimaryButton title="Close" onPress={handleClose} variant="secondary" />
-      </View>
-    </Animated.View>
-  );
+  const renderError = () => {
+    const isIntegrityFailure = errorCode === 'INTEGRITY_FAILED';
+    const isVelocityLimit = errorCode === 'VELOCITY_24H' || errorCode === 'VELOCITY_BURST';
+    const errorTitle = isIntegrityFailure
+      ? 'Verified App Required'
+      : isVelocityLimit
+        ? 'Withdrawal Limit Reached'
+        : 'Redemption Failed';
+
+    return (
+      <Animated.View
+        entering={reduceMotion ? undefined : FadeIn.duration(300)}
+        style={[styles.stepContent, styles.centerContent]}
+        accessibilityRole="alert"
+        accessibilityLiveRegion="assertive"
+      >
+        <View style={[styles.statusCircle, { backgroundColor: withAlpha(colors.error, 0.12) }]}>
+          <CircleX size={56} color={colors.error} strokeWidth={1.5} />
+        </View>
+        <Text style={[styles.statusTitle, { color: colors.error }]}>{errorTitle}</Text>
+        <Text style={[styles.statusSubtext, { color: colors.text }]}>{error}</Text>
+        <View style={styles.errorActions}>
+          {!isIntegrityFailure && !isVelocityLimit && (
+            <PrimaryButton title="Try Again" onPress={handleBack} variant="primary" />
+          )}
+          <PrimaryButton
+            title="Close"
+            onPress={handleClose}
+            variant={isIntegrityFailure || isVelocityLimit ? 'primary' : 'secondary'}
+          />
+        </View>
+      </Animated.View>
+    );
+  };
 
   const renderStepContent = () => {
     switch (step) {
@@ -1073,6 +1177,8 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         return renderEnterDetails();
       case 'CONFIRM':
         return renderConfirm();
+      case 'VERIFY_PHONE':
+        return renderVerifyPhone();
       case 'PROCESSING':
         return renderProcessing();
       case 'SUCCESS':
@@ -1083,6 +1189,8 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         return null;
     }
   };
+
+  const scrimColor = isDark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(0, 0, 0, 0.34)';
 
   return (
     <Modal
@@ -1100,73 +1208,81 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         tint={isDark ? 'dark' : 'light'}
         style={styles.overlay}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.keyboardView}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}
-        >
-          <Animated.View
-            entering={SlideInDown.springify().damping(18).stiffness(120)}
-            style={[
-              styles.sheet,
-              { backgroundColor: colors.background, maxHeight: screenHeight * 0.9 },
-            ]}
+        <View style={[styles.scrim, { backgroundColor: scrimColor }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={handleClose}
+            disabled={step === 'PROCESSING'}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss redemption modal"
+          />
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={styles.keyboardView}
+            keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}
           >
-            {/* Drag indicator */}
-            <View style={[styles.dragIndicator, { backgroundColor: colors.border }]} />
+            <Animated.View
+              entering={reduceMotion ? undefined : SlideInDown.springify().damping(18).stiffness(120)}
+              style={[
+                styles.sheet,
+                { backgroundColor: colors.background, maxHeight: screenHeight * 0.9 },
+              ]}
+            >
+              <View style={[styles.dragIndicator, { backgroundColor: colors.border }]} />
 
-            {/* Header */}
-            <View style={[styles.header, { borderBottomColor: colors.border }]}>
-              {showBackButton ? (
+              <View style={[styles.header, { borderBottomColor: colors.border }]}>
+                {showBackButton ? (
+                  <TouchableOpacity
+                    style={[styles.headerBtn, { backgroundColor: colors.secondary }]}
+                    onPress={handleBack}
+                    accessibilityRole="button"
+                    accessibilityLabel="Go back"
+                  >
+                    <ChevronLeft size={ICON_SIZE.lg} color={colors.text} strokeWidth={1.5} />
+                  </TouchableOpacity>
+                ) : (
+                  <View style={styles.headerBtnPlaceholder} />
+                )}
+
+                <Text style={[styles.headerTitle, { color: colors.text }]}>Redeem Rewards</Text>
+
                 <TouchableOpacity
                   style={[styles.headerBtn, { backgroundColor: colors.secondary }]}
-                  onPress={handleBack}
+                  onPress={handleClose}
+                  disabled={step === 'PROCESSING'}
                   accessibilityRole="button"
-                  accessibilityLabel="Go back"
+                  accessibilityLabel="Close redemption"
                 >
-                  <ChevronLeft size={ICON_SIZE.lg} color={colors.text} strokeWidth={1.5} />
+                  <X size={ICON_SIZE.lg} color={colors.text} strokeWidth={1.5} />
                 </TouchableOpacity>
-              ) : (
-                <View style={styles.headerBtnPlaceholder} />
-              )}
+              </View>
 
-              <Text style={[styles.headerTitle, { color: colors.text }]}>Redeem Rewards</Text>
+              <StepIndicator currentStep={step} />
 
-              <TouchableOpacity
-                style={[styles.headerBtn, { backgroundColor: colors.secondary }]}
-                onPress={handleClose}
-                accessibilityRole="button"
-                accessibilityLabel="Close redemption"
+              <ScrollView
+                ref={scrollRef}
+                style={styles.content}
+                contentContainerStyle={[
+                  styles.contentContainer,
+                  { paddingBottom: Math.max(insets.bottom, SPACING.lg) + SPACING.md },
+                ]}
+                showsVerticalScrollIndicator
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="interactive"
               >
-                <X size={ICON_SIZE.lg} color={colors.text} strokeWidth={1.5} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Step indicator */}
-            <StepIndicator currentStep={step} />
-
-            {/* Content */}
-            <ScrollView
-              ref={scrollRef}
-              style={styles.content}
-              contentContainerStyle={styles.contentContainer}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="interactive"
-            >
-              {renderStepContent()}
-            </ScrollView>
-          </Animated.View>
-        </KeyboardAvoidingView>
+                {renderStepContent()}
+              </ScrollView>
+            </Animated.View>
+          </KeyboardAvoidingView>
+        </View>
       </BlurView>
     </Modal>
   );
 };
 
-// ─── Styles ──────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end' },
+  overlay: { flex: 1 },
+  scrim: { flex: 1, justifyContent: 'flex-end' },
   keyboardView: { flex: 1, justifyContent: 'flex-end' },
   sheet: {
     borderTopLeftRadius: RADIUS['2xl'],

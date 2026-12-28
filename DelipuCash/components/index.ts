@@ -220,7 +220,6 @@ export {
   OptionButton,
   TextInputAnswer,
   AnswerFeedback,
-  SessionSummaryCard,
 } from './quiz';
 
 // Home Screen Components - 2025/2026 Modern Dashboard

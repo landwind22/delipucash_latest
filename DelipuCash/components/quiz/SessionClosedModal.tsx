@@ -16,11 +16,11 @@ import {
   StyleSheet,
   ScrollView,
   Modal,
+  Pressable,
   useWindowDimensions,
 } from 'react-native';
 import Animated, {
   FadeIn,
-  FadeInDown,
   SlideInDown,
 } from 'react-native-reanimated';
 import { BlurView } from 'expo-blur';
@@ -44,6 +44,7 @@ import {
 import { useReducedMotion } from '@/utils/accessibility';
 import { formatCurrency } from '@/services';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { getPayoutDisclosureCopy } from '@/utils/ugandaPhone';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -59,6 +60,9 @@ export interface SessionClosedModalProps {
   onContinue?: () => void;
   onExit?: () => void;
   onRedeem?: () => void;
+  onRedeemCash?: () => void;
+  onRedeemAirtime?: () => void;
+  onDismiss?: () => void;
   lastQuestionReward?: number;
   remainingQuestions?: number;
 }
@@ -76,10 +80,13 @@ export const SessionClosedModal: React.FC<SessionClosedModalProps> = ({
   onContinue,
   onExit,
   onRedeem,
+  onRedeemCash,
+  onRedeemAirtime,
+  onDismiss,
   lastQuestionReward = 0,
   remainingQuestions = 0,
 }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -143,228 +150,265 @@ export const SessionClosedModal: React.FC<SessionClosedModalProps> = ({
     onRedeem?.();
   }, [onRedeem]);
 
+  const handleRedeemCash = useCallback(() => {
+    triggerHaptic('medium');
+    onRedeemCash?.();
+  }, [onRedeemCash]);
+
+  const handleRedeemAirtime = useCallback(() => {
+    triggerHaptic('medium');
+    onRedeemAirtime?.();
+  }, [onRedeemAirtime]);
+
+  const airtimeCopy = useMemo(() => getPayoutDisclosureCopy('AIRTIME'), []);
+  const hasSplitRedeem = Boolean(onRedeemCash && onRedeemAirtime);
+  const scrimColor = isDark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(0, 0, 0, 0.34)';
+
   return (
-    <Modal visible={visible} transparent animationType={reduceMotion ? "none" : "fade"} statusBarTranslucent navigationBarTranslucent>
-      <BlurView intensity={70} style={StyleSheet.absoluteFill}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType={reduceMotion ? 'none' : 'fade'}
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={handleExit}
+      onDismiss={onDismiss}
+      accessibilityViewIsModal
+    >
+      <BlurView intensity={isDark ? 50 : 70} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill}>
         <View
           style={[
             styles.backdrop,
             {
-              backgroundColor: withAlpha(colors.background, 0.4),
+              backgroundColor: scrimColor,
               paddingTop: insets.top,
-              paddingBottom: insets.bottom,
             },
           ]}
         >
-          <Animated.View
-            entering={reduceMotion ? undefined : SlideInDown.duration(400)}
+          <Pressable
             style={StyleSheet.absoluteFill}
+            onPress={handleExit}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss session closed modal"
+          />
+          <Animated.View
+            entering={reduceMotion ? undefined : SlideInDown.duration(350)}
+            style={[
+              styles.modal,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+                maxHeight: height * 0.88,
+              },
+            ]}
           >
+            <View style={styles.handle}>
+              <View
+                style={[
+                  styles.handleBar,
+                  { backgroundColor: colors.border },
+                ]}
+              />
+            </View>
+
             <ScrollView
-              contentContainerStyle={{
-                flexGrow: 1,
-                justifyContent: 'flex-end',
-              }}
-              scrollEnabled={false}
-              showsVerticalScrollIndicator={false}
+              showsVerticalScrollIndicator
+              bounces={false}
+              contentContainerStyle={styles.scrollContent}
             >
               <Animated.View
-                entering={FadeInDown.duration(500).delay(100)}
+                entering={reduceMotion ? undefined : FadeIn.duration(300).delay(120)}
                 style={[
-                  styles.modal,
-                  {
-                    backgroundColor: colors.card,
-                    borderColor: colors.border,
-                    maxHeight: height * 0.85,
-                  },
+                  styles.header,
+                  { backgroundColor: headerInfo.bgColor },
                 ]}
               >
-                {/* Draggable handle */}
-                <View style={styles.handle}>
-                  <View
-                    style={[
-                      styles.handleBar,
-                      { backgroundColor: colors.border },
-                    ]}
+                <View
+                  style={[
+                    styles.iconCircle,
+                    { backgroundColor: withAlpha(headerInfo.color, 0.15) },
+                  ]}
+                >
+                  <Icon
+                    size={ICON_SIZE.lg}
+                    color={headerInfo.color}
+                    strokeWidth={1.5}
                   />
                 </View>
 
-                {/* Header with Icon */}
-                <Animated.View
-                  entering={FadeIn.duration(400).delay(200)}
+                <Text style={[styles.headerTitle, { color: colors.text }]}>
+                  {headerInfo.title}
+                </Text>
+                <Text style={[styles.headerSubtitle, { color: colors.textMuted }]}>
+                  {headerInfo.subtitle}
+                </Text>
+              </Animated.View>
+
+              <Animated.View
+                entering={reduceMotion ? undefined : FadeIn.duration(300).delay(200)}
+                style={styles.statsContainer}
+              >
+                <View
                   style={[
-                    styles.header,
-                    { backgroundColor: headerInfo.bgColor },
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.iconCircle,
-                      { backgroundColor: withAlpha(headerInfo.color, 0.15) },
-                    ]}
-                  >
-                    <Icon
-                      size={ICON_SIZE.lg}
-                      color={headerInfo.color}
-                      strokeWidth={1.5}
-                    />
-                  </View>
-
-                  <Text style={[styles.headerTitle, { color: colors.text }]}>
-                    {headerInfo.title}
-                  </Text>
-                  <Text style={[styles.headerSubtitle, { color: colors.textMuted }]}>
-                    {headerInfo.subtitle}
-                  </Text>
-                </Animated.View>
-
-                {/* Session Stats */}
-                <Animated.View
-                  entering={FadeIn.duration(400).delay(300)}
-                  style={styles.statsContainer}
-                >
-                  <View
-                    style={[
-                      styles.statCard,
-                      {
-                        backgroundColor: withAlpha(colors.primary, 0.08),
-                        borderColor: colors.border,
-                      },
-                    ]}
-                  >
-                    <View style={styles.statRow}>
-                      <Text style={[styles.statLabel, { color: colors.textMuted }]}>
-                        Questions Answered
-                      </Text>
-                      <Text style={[styles.statValue, { color: colors.text }]}>
-                        {questionsAnswered}
-                      </Text>
-                    </View>
-
-                    <View style={styles.statDivider} />
-
-                    <View style={styles.statRow}>
-                      <Text style={[styles.statLabel, { color: colors.textMuted }]}>
-                        Correct Answers
-                      </Text>
-                      <View style={styles.accuracyBadge}>
-                        <Text style={[styles.statValue, { color: colors.success }]}>
-                          {correctAnswers}
-                        </Text>
-                        <Text style={[styles.accuracyPercent, { color: colors.success }]}>
-                          {accuracy}%
-                        </Text>
-                      </View>
-                    </View>
-                  </View>
-
-                  {/* Earnings Card */}
-                  <View
-                    style={[
-                      styles.earningsCard,
-                      {
-                        backgroundColor: withAlpha(colors.primary, 0.08),
-                        borderColor: colors.primary,
-                      },
-                    ]}
-                  >
-                    <View style={styles.earningsHeader}>
-                      <View
-                        style={[
-                          styles.earnIcon,
-                          { backgroundColor: withAlpha(colors.primary, 0.15) },
-                        ]}
-                      >
-                        <Zap
-                          size={ICON_SIZE.md}
-                          color={colors.primary}
-                          strokeWidth={1.5}
-                        />
-                      </View>
-                      <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
-                        Session Earnings
-                      </Text>
-                    </View>
-
-                    <Text
-                      style={[styles.earningsAmount, { color: colors.primary }]}
-                      accessibilityRole="header"
-                      accessibilityLabel={`Earned ${formatCurrency(totalEarned)}`}
-                    >
-                      {formatCurrency(totalEarned)}
-                    </Text>
-
-                    <View
-                      style={[
-                        styles.balancePill,
-                        { backgroundColor: withAlpha(colors.primary, 0.08) },
-                      ]}
-                    >
-                      <Text style={[styles.balanceLabel, { color: colors.textMuted }]}>
-                        Wallet Balance
-                      </Text>
-                      <Text style={[styles.balanceAmount, { color: colors.primary }]}>
-                        {formatCurrency(totalBalance)}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Remaining Questions Info */}
-                  {remainingQuestions > 0 && (
-                    <View
-                      style={[
-                        styles.infoCard,
-                        {
-                          backgroundColor: withAlpha(colors.info, 0.08),
-                          borderColor: colors.info,
-                        },
-                      ]}
-                    >
-                      <AlertCircle
-                        size={ICON_SIZE.sm}
-                        color={colors.info}
-                        strokeWidth={1.5}
-                      />
-                      <Text style={[styles.infoText, { color: colors.info }]}>
-                        {remainingQuestions} more question{remainingQuestions > 1 ? 's' : ''} available
-                      </Text>
-                    </View>
-                  )}
-                </Animated.View>
-
-                {/* Actions */}
-                <Animated.View
-                  entering={FadeIn.duration(400).delay(400)}
-                  style={[
-                    styles.actions,
+                    styles.statCard,
                     {
-                      paddingBottom: insets.bottom + SPACING.lg,
+                      backgroundColor: withAlpha(colors.primary, 0.08),
+                      borderColor: colors.border,
                     },
                   ]}
                 >
-                  {canRedeem && totalBalance > 0 && (
-                    <PrimaryButton
-                      title={`Redeem ${formatCurrency(totalBalance)}`}
-                      onPress={handleRedeem}
-                    />
-                  )}
+                  <View style={styles.statRow}>
+                    <Text style={[styles.statLabel, { color: colors.textMuted }]}>
+                      Questions Answered
+                    </Text>
+                    <Text style={[styles.statValue, { color: colors.text }]}>
+                      {questionsAnswered}
+                    </Text>
+                  </View>
 
-                  {remainingQuestions > 0 && (
-                    <PrimaryButton
-                      title={`Continue (${remainingQuestions} more)`}
-                      onPress={handleContinue}
-                      variant="secondary"
-                    />
-                  )}
+                  <View style={styles.statDivider} />
 
-                  <PrimaryButton
-                    title="Exit"
-                    onPress={handleExit}
-                    variant="ghost"
-                  />
-                </Animated.View>
+                  <View style={styles.statRow}>
+                    <Text style={[styles.statLabel, { color: colors.textMuted }]}>
+                      Correct Answers
+                    </Text>
+                    <View style={styles.accuracyBadge}>
+                      <Text style={[styles.statValue, { color: colors.success }]}>
+                        {correctAnswers}
+                      </Text>
+                      <Text style={[styles.accuracyPercent, { color: colors.success }]}>
+                        {accuracy}%
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View
+                  style={[
+                    styles.earningsCard,
+                    {
+                      backgroundColor: withAlpha(colors.primary, 0.08),
+                      borderColor: colors.primary,
+                    },
+                  ]}
+                >
+                  <View style={styles.earningsHeader}>
+                    <View
+                      style={[
+                        styles.earnIcon,
+                        { backgroundColor: withAlpha(colors.primary, 0.15) },
+                      ]}
+                    >
+                      <Zap
+                        size={ICON_SIZE.md}
+                        color={colors.primary}
+                        strokeWidth={1.5}
+                      />
+                    </View>
+                    <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
+                      Session Earnings
+                    </Text>
+                  </View>
+
+                  <Text
+                    style={[styles.earningsAmount, { color: colors.primary }]}
+                    accessibilityRole="header"
+                    accessibilityLabel={`Earned ${formatCurrency(totalEarned)}`}
+                  >
+                    {formatCurrency(totalEarned)}
+                  </Text>
+
+                  <View
+                    style={[
+                      styles.balancePill,
+                      { backgroundColor: withAlpha(colors.primary, 0.08) },
+                    ]}
+                  >
+                    <Text style={[styles.balanceLabel, { color: colors.textMuted }]}>
+                      Wallet Balance
+                    </Text>
+                    <Text style={[styles.balanceAmount, { color: colors.primary }]}>
+                      {formatCurrency(totalBalance)}
+                    </Text>
+                  </View>
+                </View>
+
+                {remainingQuestions > 0 && (
+                  <View
+                    style={[
+                      styles.infoCard,
+                      {
+                        backgroundColor: withAlpha(colors.info, 0.08),
+                        borderColor: colors.info,
+                      },
+                    ]}
+                  >
+                    <AlertCircle
+                      size={ICON_SIZE.sm}
+                      color={colors.info}
+                      strokeWidth={1.5}
+                    />
+                    <Text style={[styles.infoText, { color: colors.info }]}>
+                      {remainingQuestions} more question{remainingQuestions > 1 ? 's' : ''} available
+                    </Text>
+                  </View>
+                )}
               </Animated.View>
             </ScrollView>
+
+            <Animated.View
+              entering={reduceMotion ? undefined : FadeIn.duration(300).delay(260)}
+              style={[
+                styles.actions,
+                {
+                  borderTopColor: colors.border,
+                  backgroundColor: colors.card,
+                  paddingBottom: Math.max(insets.bottom, SPACING.md) + SPACING.xs,
+                },
+              ]}
+            >
+              {canRedeem && totalBalance > 0 && (
+                hasSplitRedeem ? (
+                  <>
+                    <View style={styles.redeemSplitRow}>
+                      <PrimaryButton
+                        title="Mobile Money"
+                        onPress={handleRedeemCash}
+                        style={styles.redeemSplitBtn}
+                      />
+                      <PrimaryButton
+                        title="Airtime"
+                        onPress={handleRedeemAirtime}
+                        variant="secondary"
+                        style={styles.redeemSplitBtn}
+                      />
+                    </View>
+                    <Text style={[styles.airtimeHint, { color: colors.textMuted }]}>
+                      {airtimeCopy.shortDesc}
+                    </Text>
+                  </>
+                ) : (
+                  <PrimaryButton
+                    title={`Redeem ${formatCurrency(totalBalance)}`}
+                    onPress={handleRedeem}
+                  />
+                )
+              )}
+
+              {remainingQuestions > 0 && (
+                <PrimaryButton
+                  title={`Continue (${remainingQuestions} more)`}
+                  onPress={handleContinue}
+                  variant="secondary"
+                />
+              )}
+
+              <PrimaryButton
+                title="Exit"
+                onPress={handleExit}
+                variant="ghost"
+              />
+            </Animated.View>
           </Animated.View>
         </View>
       </BlurView>
@@ -547,8 +591,28 @@ const styles = StyleSheet.create({
 
   actions: {
     paddingHorizontal: SPACING.lg,
-    paddingTop: SPACING.lg,
-    gap: SPACING.md,
+    paddingTop: SPACING.md,
+    borderTopWidth: BORDER_WIDTH.thin,
+    gap: SPACING.sm,
+  },
+
+  scrollContent: {
+    paddingBottom: SPACING.md,
+  },
+
+  redeemSplitRow: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
+  },
+
+  redeemSplitBtn: {
+    flex: 1,
+  },
+
+  airtimeHint: {
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    textAlign: 'center',
   },
 });
 

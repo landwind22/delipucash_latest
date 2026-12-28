@@ -18,28 +18,121 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { rewardsApi } from './api';
 import { queryKeys } from './hooks';
 import { transactionQueryKeys } from './transactionHooks';
-import { configKeys, pointsToUgx, type RewardConfig } from './configHooks';
+import { configKeys, DEFAULT_CONFIG, pointsToUgx, type RewardConfig } from './configHooks';
+import { getDeviceAttestationHeaders } from './deviceAttestation';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { useSSEStore } from '@/store/SSEStore';
 
-// ─── Error Extraction Utility (Issue #7) ─────────────────────────────────────
+export class RedemptionApiError extends Error {
+  status?: number;
+  code?: string;
+  requiresVerification?: boolean;
+  maskedPhone?: string;
 
-/**
- * Extract a user-friendly error message from backend responses.
- * Checks both `message` and `error` fields, falling back gracefully.
- */
+  constructor(
+    message: string,
+    meta?: {
+      status?: number;
+      code?: string;
+      requiresVerification?: boolean;
+      maskedPhone?: string;
+    },
+  ) {
+    super(message);
+    this.name = 'RedemptionApiError';
+    this.status = meta?.status;
+    this.code = meta?.code;
+    this.requiresVerification = meta?.requiresVerification;
+    this.maskedPhone = meta?.maskedPhone;
+  }
+}
+
+export interface ParsedRedemptionError {
+  title: string;
+  message: string;
+  code?: string;
+  status?: number;
+  requiresVerification: boolean;
+  maskedPhone?: string;
+  recoverableToDetails: boolean;
+}
+
 export function extractErrorMessage(err: unknown): string {
-  // Standard Error objects (most common in mutation onError)
   if (err instanceof Error) return err.message;
-  // API response objects with `message` (user-friendly) or `error` (machine-readable)
   if (err && typeof err === 'object') {
     const obj = err as Record<string, unknown>;
     if (typeof obj.message === 'string' && obj.message) return obj.message;
     if (typeof obj.error === 'string' && obj.error) return obj.error;
   }
-  // Raw string errors (e.g. throw "something")
   if (typeof err === 'string' && err) return err;
   return 'Something went wrong. Please try again.';
+}
+
+export function parseRedemptionError(err: unknown): ParsedRedemptionError {
+  const apiErr = err instanceof RedemptionApiError ? err : null;
+  const code = apiErr?.code;
+  const status = apiErr?.status;
+  const requiresVerification =
+    Boolean(apiErr?.requiresVerification) ||
+    code === 'PHONE_NOT_VERIFIED' ||
+    status === 412;
+
+  if (requiresVerification) {
+    return {
+      title: 'Verify Your Number',
+      message:
+        apiErr?.message ||
+        'Verify this Mobile Money number with a 6-digit email code before your first withdrawal.',
+      code: code || 'PHONE_NOT_VERIFIED',
+      status: status ?? 412,
+      requiresVerification: true,
+      maskedPhone: apiErr?.maskedPhone,
+      recoverableToDetails: false,
+    };
+  }
+
+  if (code === 'INTEGRITY_FAILED' || status === 403) {
+    return {
+      title: 'Verified App Required',
+      message:
+        'Withdrawals require the official DelipuCash app from Google Play or the App Store for payout security. Please update or reinstall from the official store and try again.',
+      code: code || 'INTEGRITY_FAILED',
+      status: status ?? 403,
+      requiresVerification: false,
+      recoverableToDetails: false,
+    };
+  }
+
+  if (code === 'VELOCITY_24H' || code === 'VELOCITY_BURST' || status === 429) {
+    return {
+      title: 'Withdrawal Limit Reached',
+      message: extractErrorMessage(err),
+      code: code || 'VELOCITY_LIMIT',
+      status: status ?? 429,
+      requiresVerification: false,
+      recoverableToDetails: false,
+    };
+  }
+
+  if (code === 'PROVIDER_PHONE_MISMATCH' || code === 'INVALID_PHONE') {
+    return {
+      title: 'Check Phone Number',
+      message: extractErrorMessage(err),
+      code,
+      status,
+      requiresVerification: false,
+      recoverableToDetails: true,
+    };
+  }
+
+  return {
+    title: 'Redemption Failed',
+    message: extractErrorMessage(err),
+    code,
+    status,
+    requiresVerification: false,
+    recoverableToDetails: false,
+  };
 }
 
 // ─── Idempotency Key Generation ──────────────────────────────────────────────
@@ -95,9 +188,10 @@ export function useRedeem() {
     mutationKey: ['rewards', 'redeem'],
 
     mutationFn: async (data) => {
-      // Reuse caller-supplied key on retry; generate fresh only on first attempt
       const key = data.idempotencyKey || idempotencyKeyRef.current || generateRedemptionKey();
       idempotencyKeyRef.current = key;
+
+      const attestationHeaders = await getDeviceAttestationHeaders();
 
       const response = await rewardsApi.redeem({
         pointsToRedeem: data.pointsToRedeem,
@@ -106,11 +200,23 @@ export function useRedeem() {
         phoneNumber: data.phoneNumber,
         type: data.type,
         idempotencyKey: key,
+        extraHeaders: attestationHeaders,
       });
 
       if (!response.success) {
-        // Extract the best error message from the response payload
-        throw new Error(extractErrorMessage(response.data || response));
+        const payload = (response.data && typeof response.data === 'object'
+          ? response.data
+          : undefined) as Record<string, unknown> | undefined;
+        const code = typeof payload?.error === 'string' ? payload.error : undefined;
+        if (code === 'IDEMPOTENCY_PREVIOUSLY_FAILED') {
+          idempotencyKeyRef.current = null;
+        }
+        throw new RedemptionApiError(extractErrorMessage(payload || response), {
+          status: response.status,
+          code,
+          requiresVerification: Boolean(payload?.requiresVerification),
+          maskedPhone: typeof payload?.phoneNumber === 'string' ? payload.phoneNumber : undefined,
+        });
       }
 
       return response.data as RedeemResult;
@@ -124,11 +230,14 @@ export function useRedeem() {
       // Snapshot the previous user data for rollback
       const previousUser = queryClient.getQueryData(queryKeys.user);
 
-      // Optimistically deduct points from TanStack user cache
       queryClient.setQueryData(queryKeys.user, (old: any) => {
         if (!old) return old;
         const newPoints = Math.max(0, (old.points ?? 0) - variables.pointsToRedeem);
-        return { ...old, points: newPoints };
+        return {
+          ...old,
+          points: newPoints,
+          ...(old.walletBalance != null ? { walletBalance: newPoints } : {}),
+        };
       });
 
       // Optimistically update Zustand wallet (stored in UGX)
@@ -154,11 +263,12 @@ export function useRedeem() {
       // Clear idempotency key on success (next redemption gets a fresh key)
       idempotencyKeyRef.current = null;
 
-      // Sync Zustand store from server-confirmed values
       if (data?.pointsDeducted != null) {
         const currentUser = queryClient.getQueryData(queryKeys.user) as any;
-        const rewardConfig = queryClient.getQueryData(configKeys.rewards()) as RewardConfig | undefined;
-        if (currentUser?.points != null && rewardConfig) {
+        const rewardConfig =
+          (queryClient.getQueryData(configKeys.rewards()) as RewardConfig | undefined) ??
+          DEFAULT_CONFIG;
+        if (currentUser?.points != null) {
           useInstantRewardStore.getState().syncWalletFromServer(
             pointsToUgx(Math.max(0, currentUser.points), rewardConfig),
           );
@@ -189,4 +299,28 @@ export function useRedeem() {
   }, []);
 
   return { ...mutation, resetIdempotencyKey, idempotencyKeyRef };
+}
+
+export function useSendPhoneVerificationCode() {
+  return useMutation({
+    mutationFn: async (phoneNumber: string) => {
+      const response = await rewardsApi.sendPhoneVerificationCode(phoneNumber);
+      if (!response.success) {
+        throw new Error(extractErrorMessage(response.data || response));
+      }
+      return response.data;
+    },
+  });
+}
+
+export function useVerifyPhoneCode() {
+  return useMutation({
+    mutationFn: async ({ phoneNumber, code }: { phoneNumber: string; code: string }) => {
+      const response = await rewardsApi.verifyPhoneCode(phoneNumber, code);
+      if (!response.success) {
+        throw new Error(extractErrorMessage(response.data || response));
+      }
+      return response.data;
+    },
+  });
 }

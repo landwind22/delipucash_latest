@@ -40,11 +40,13 @@ import {
   XCircle,
   Trophy,
   Zap,
-  Phone,
   Banknote,
   Smartphone,
 } from 'lucide-react-native';
 import { PrimaryButton } from '@/components';
+import { RedemptionModal, type RedemptionModalResult } from '@/components/quiz/RedemptionModal';
+import { useRedeem, parseRedemptionError } from '@/services/redemptionHooks';
+import { getPayoutDisclosureCopy } from '@/utils/ugandaPhone';
 import {
   useTheme,
   ThemeColors,
@@ -69,13 +71,11 @@ import {
   useQuizQuestions,
   useUserPoints,
   useUpdatePoints,
-  useRedeemReward,
   MIN_REDEMPTION_POINTS,
   pointsToCash,
   canRedeem,
-  getRedemptionOptions,
 } from '@/services/quizApi';
-import { useRewardConfig, pointsToUgx } from '@/services/configHooks';
+import { DEFAULT_CONFIG, useRewardConfig, pointsToUgx } from '@/services/configHooks';
 import useUser from '@/utils/useUser';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { lockPortrait } from '@/hooks/useScreenOrientation';
@@ -304,16 +304,20 @@ export default function QuizSessionScreen({
   // Lock to portrait — quiz layouts are designed exclusively for portrait orientation
   useEffect(() => { lockPortrait(); }, []);
 
-  const { data: userData, refetch: refetchUser } = useUser();
+  const { data: userData } = useUser();
   const userId = userData?.id || '';
   const { data: rewardConfig } = useRewardConfig();
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
   const syncWalletFromServer = useInstantRewardStore((s) => s.syncWalletFromServer);
+  const initiateRedemption = useInstantRewardStore((s) => s.initiateRedemption);
+  const completeRedemption = useInstantRewardStore((s) => s.completeRedemption);
+  const cancelRedemption = useInstantRewardStore((s) => s.cancelRedemption);
 
   // Queries
   const { data: questions, isLoading, error, refetch } = useQuizQuestions(questionsLimit, category);
   const { data: userPoints } = useUserPoints(userId);
   const updatePoints = useUpdatePoints();
-  const redeemRewardMutation = useRedeemReward();
+  const redeemMutation = useRedeem();
 
   // ── QuizStore: state via useShallow (session, answers, streak, points — persisted) ──
   const {
@@ -363,12 +367,9 @@ export default function QuizSessionScreen({
     type: 'success'
   });
 
-  // Redemption (component-local — UI modals)
-  const [selectedRedemptionType, setSelectedRedemptionType] = useState<RewardRedemptionType>('CASH');
-  const [selectedProvider, setSelectedProvider] = useState<'MTN' | 'AIRTEL'>('MTN');
-  const [phoneNumber, setPhoneNumber] = useState(userData?.phone || '');
-  const [selectedRedemptionAmount, setSelectedRedemptionAmount] = useState(0);
-  const [isRedeeming, setIsRedeeming] = useState(false);
+  const [showRedemptionModal, setShowRedemptionModal] = useState(false);
+  const [redemptionInitialType, setRedemptionInitialType] = useState<RewardRedemptionType | undefined>(undefined);
+  const [sessionPointsSynced, setSessionPointsSynced] = useState(false);
 
   // Animation
   const slideAnim = useRef(new Animated.Value(0)).current;
@@ -559,13 +560,19 @@ export default function QuizSessionScreen({
       stopTimer();
       storeGoToNextQuestion(); // triggers SESSION_SUMMARY when at last question
 
-      // Update points in database
       if (userId && totalPoints > 0) {
-        updatePoints.mutate({
-          userId,
-          pointsToAdd: totalPoints,
-          sessionId: `session_${Date.now()}`,
-        });
+        updatePoints.mutate(
+          {
+            userId,
+            pointsToAdd: totalPoints,
+            sessionId: `session_${Date.now()}`,
+          },
+          {
+            onSuccess: () => {
+              setSessionPointsSynced(true);
+            },
+          },
+        );
       }
       return;
     }
@@ -658,81 +665,80 @@ export default function QuizSessionScreen({
   // Redemption Handling
   // ===========================================
 
-  const handleRedeemReward = async () => {
-    // Validate inputs
-    if (!userId || selectedRedemptionAmount <= 0) {
-      showToast('Please select a valid amount', 'error');
-      return;
-    }
+  const handleOpenRedemption = useCallback((type: RewardRedemptionType) => {
+    triggerHaptic('selection');
+    setRedemptionInitialType(type);
+    setShowRedemptionModal(true);
+  }, []);
 
-    if (!phoneNumber || phoneNumber.length < 10) {
-      showToast('Please enter a valid phone number', 'error');
-      return;
-    }
+  const handleCloseRedemption = useCallback(() => {
+    setShowRedemptionModal(false);
+    redeemMutation.resetIdempotencyKey();
+    cancelRedemption();
+  }, [cancelRedemption, redeemMutation]);
 
-    // Check if already processing to prevent double clicks
-    if (isRedeeming || redeemRewardMutation.isPending) {
-      return;
-    }
-
-    // Calculate available points (including session earnings)
-    const availablePoints = (userPoints?.availablePoints || 0) + sessionSummary.totalEarned;
-    if (selectedRedemptionAmount > availablePoints) {
-      showToast('Insufficient points for this redemption', 'error');
-      return;
-    }
-
-    try {
-      setIsRedeeming(true);
-      triggerHaptic('medium');
-
-      // Use redeemRewardMutation which handles payment + point deduction atomically
-      const result = await redeemRewardMutation.mutateAsync({
-        userId,
-        points: selectedRedemptionAmount,
-        redemptionType: selectedRedemptionType,
-        phoneNumber,
-        provider: selectedProvider,
+  const handleRedeem = useCallback(
+    async (
+      pointsToRedeem: number,
+      cashValue: number,
+      type: 'CASH' | 'AIRTIME',
+      provider: 'MTN' | 'AIRTEL',
+      phone: string,
+    ): Promise<RedemptionModalResult> => {
+      initiateRedemption({
+        points: pointsToRedeem,
+        cashValue,
+        type,
+        provider,
+        phoneNumber: phone,
       });
 
-      if (result.success) {
-        // Update store points to reflect deduction (use server value or fall back to request amount)
-        const pointsUsed = result.pointsDeducted ?? selectedRedemptionAmount;
-        useQuizStore.getState().deductPoints(pointsUsed);
-        
-        // Sync user profile + Zustand wallet from server ground truth
-        try {
-          const freshUser = await refetchUser();
-          if (freshUser?.data?.points != null && rewardConfig) {
-            syncWalletFromServer(pointsToUgx(freshUser.data.points, rewardConfig));
-          }
-        } catch {
-          // Background invalidation from useRedeemReward will catch up
-        }
-
-        const cashAmount = result.cashValue ?? 0;
-        showToast(
-          cashAmount > 0
-            ? `Success! ${cashAmount.toLocaleString()} UGX sent to your ${selectedProvider} number`
-            : result.message || 'Redemption successful!',
-          'success'
+      return new Promise((resolve) => {
+        redeemMutation.mutate(
+          { pointsToRedeem, cashValue, provider, phoneNumber: phone, type },
+          {
+            onSuccess: (data) => {
+              redeemMutation.resetIdempotencyKey();
+              const ref = data.transactionRef ?? '';
+              const pointsUsed = data.pointsDeducted ?? pointsToRedeem;
+              useQuizStore.getState().deductPoints(pointsUsed);
+              completeRedemption(ref, true);
+              if (userData?.points != null) {
+                syncWalletFromServer(pointsToUgx(Math.max(0, userData.points - pointsUsed), effectiveConfig));
+              }
+              resolve({
+                success: true,
+                transactionRef: ref,
+                message:
+                  data.message ??
+                  `${formatCurrency(cashValue)} sent to your ${provider} Mobile Money wallet!`,
+              });
+            },
+            onError: (err) => {
+              const parsed = parseRedemptionError(err);
+              completeRedemption('', false, parsed.message);
+              resolve({
+                success: false,
+                message: parsed.message,
+                errorCode: parsed.code,
+                requiresVerification: parsed.requiresVerification,
+                maskedPhone: parsed.maskedPhone,
+                status: parsed.status,
+              });
+            },
+          },
         );
-        triggerHaptic('success');
-
-        // Reset redemption selection
-        setSelectedRedemptionAmount(0);
-      } else {
-        showToast(result.message || 'Payment failed. Please try again.', 'error');
-        triggerHaptic('error');
-      }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to process reward';
-      showToast(errorMessage, 'error');
-      triggerHaptic('error');
-    } finally {
-      setIsRedeeming(false);
-    }
-  };
+      });
+    },
+    [
+      initiateRedemption,
+      completeRedemption,
+      redeemMutation,
+      userData?.points,
+      syncWalletFromServer,
+      effectiveConfig,
+    ],
+  );
 
   // ===========================================
   // Session Summary
@@ -758,9 +764,9 @@ export default function QuizSessionScreen({
       averageTime: Math.round(avgTime),
       maxStreak,
       bonusPoints,
-      totalEarned: totalPointsEarned + bonusPoints,
+      totalEarned: totalPointsEarned,
       previousPoints: initialUserPoints,
-      newTotalPoints: initialUserPoints + totalPointsEarned + bonusPoints,
+      newTotalPoints: initialUserPoints + totalPointsEarned,
     };
   }, [answers, maxStreak, totalQuestions, initialUserPoints]);
 
@@ -814,8 +820,14 @@ export default function QuizSessionScreen({
   // ===========================================
 
   if (sessionState === 'SESSION_SUMMARY' || sessionState === 'REWARDS_SELECTION') {
-    const availablePoints = (userPoints?.availablePoints || 0) + sessionSummary.totalEarned;
-    const redemptionOptions = getRedemptionOptions(availablePoints, rewardConfig);
+    const serverPoints = sessionPointsSynced
+      ? (userPoints?.availablePoints ?? userData?.points ?? 0)
+      : (userData?.points ?? userPoints?.availablePoints ?? 0);
+    const displayPoints = serverPoints;
+    const minRequiredPoints = effectiveConfig.minWithdrawalPoints ?? MIN_REDEMPTION_POINTS;
+    const progressPct = minRequiredPoints > 0 ? Math.min(100, Math.round((displayPoints / minRequiredPoints) * 100)) : 0;
+    const mobileMoneyCopy = getPayoutDisclosureCopy('CASH');
+    const airtimeCopy = getPayoutDisclosureCopy('AIRTIME');
 
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -912,13 +924,12 @@ export default function QuizSessionScreen({
                 Available Balance
               </Text>
               <Text style={[styles.pointsValue, { color: colors.text }]}>
-                {availablePoints} pts ≈ {formatCurrency(pointsToCash(availablePoints, rewardConfig))}
+                {displayPoints} pts ≈ {formatCurrency(pointsToCash(displayPoints, effectiveConfig))}
               </Text>
             </View>
           </View>
 
-          {/* Redemption Section */}
-          {canRedeem(availablePoints, rewardConfig) && (
+          {canRedeem(serverPoints, effectiveConfig) ? (
             <View style={[styles.redemptionCard, { backgroundColor: colors.card }]}>
               <View style={styles.redemptionHeader}>
                 <Gift size={24} color={colors.primary} strokeWidth={1.5} />
@@ -927,151 +938,98 @@ export default function QuizSessionScreen({
                 </Text>
               </View>
               <Text style={[styles.redemptionSubtitle, { color: colors.textMuted }]}>
-                Minimum {rewardConfig?.minWithdrawalPoints ?? MIN_REDEMPTION_POINTS} points required
+                Minimum {minRequiredPoints} points required · Disbursed via MTN MoMo or Airtel Money
               </Text>
 
-              {/* Redemption Type Selection */}
               <View style={styles.redemptionTypes}>
                 <TouchableOpacity
                   style={[
                     styles.redemptionTypeButton,
-                    selectedRedemptionType === 'CASH' && styles.redemptionTypeActive,
-                    { 
-                      borderColor: selectedRedemptionType === 'CASH' ? colors.primary : colors.border,
-                      backgroundColor: selectedRedemptionType === 'CASH' 
-                        ? withAlpha(colors.primary, 0.1) 
-                        : colors.background,
+                    {
+                      borderColor: withAlpha(colors.success, 0.35),
+                      backgroundColor: withAlpha(colors.success, 0.08),
                     },
                   ]}
-                  onPress={() => setSelectedRedemptionType('CASH')}
+                  onPress={() => handleOpenRedemption('CASH')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Redeem as Mobile Money"
                 >
-                  <Banknote size={20} color={selectedRedemptionType === 'CASH' ? colors.primary : colors.text} />
-                  <Text style={[
-                    styles.redemptionTypeText,
-                    { color: selectedRedemptionType === 'CASH' ? colors.primary : colors.text },
-                  ]}>
-                    Cash
-                  </Text>
+                  <Banknote size={20} color={colors.success} />
+                  <View style={styles.redeemChoiceCopy}>
+                    <Text style={[styles.redemptionTypeText, { color: colors.text }]}>
+                      {mobileMoneyCopy.title}
+                    </Text>
+                    <Text style={[styles.redemptionTypeSub, { color: colors.textMuted }]}>
+                      {mobileMoneyCopy.shortDesc}
+                    </Text>
+                  </View>
+                  <ChevronRight size={18} color={colors.textMuted} />
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[
                     styles.redemptionTypeButton,
-                    selectedRedemptionType === 'AIRTIME' && styles.redemptionTypeActive,
-                    { 
-                      borderColor: selectedRedemptionType === 'AIRTIME' ? colors.primary : colors.border,
-                      backgroundColor: selectedRedemptionType === 'AIRTIME' 
-                        ? withAlpha(colors.primary, 0.1) 
-                        : colors.background,
+                    {
+                      borderColor: withAlpha(colors.info, 0.35),
+                      backgroundColor: withAlpha(colors.info, 0.08),
                     },
                   ]}
-                  onPress={() => setSelectedRedemptionType('AIRTIME')}
+                  onPress={() => handleOpenRedemption('AIRTIME')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Redeem as Airtime via Mobile Money"
                 >
-                  <Smartphone size={20} color={selectedRedemptionType === 'AIRTIME' ? colors.primary : colors.text} />
-                  <Text style={[
-                    styles.redemptionTypeText,
-                    { color: selectedRedemptionType === 'AIRTIME' ? colors.primary : colors.text },
-                  ]}>
-                    Airtime
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Amount Options */}
-              <View style={styles.amountOptions}>
-                {redemptionOptions.map((option) => (
-                  <TouchableOpacity
-                    key={option.points}
-                    style={[
-                      styles.amountOption,
-                      selectedRedemptionAmount === option.points && styles.amountOptionActive,
-                      { 
-                        borderColor: selectedRedemptionAmount === option.points 
-                          ? colors.primary 
-                          : colors.border,
-                        backgroundColor: selectedRedemptionAmount === option.points 
-                          ? withAlpha(colors.primary, 0.1) 
-                          : colors.background,
-                      },
-                    ]}
-                    onPress={() => {
-                      triggerHaptic('selection');
-                      setSelectedRedemptionAmount(option.points);
-                    }}
-                  >
-                    <Text style={[
-                      styles.amountOptionPoints,
-                      { color: selectedRedemptionAmount === option.points ? colors.primary : colors.text },
-                    ]}>
-                      {option.points} pts
+                  <Smartphone size={20} color={colors.info} />
+                  <View style={styles.redeemChoiceCopy}>
+                    <Text style={[styles.redemptionTypeText, { color: colors.text }]}>
+                      {airtimeCopy.title}
                     </Text>
-                    <Text style={[styles.amountOptionCash, { color: colors.textMuted }]}>
-                      {formatCurrency(option.cashValue)}
+                    <Text style={[styles.redemptionTypeSub, { color: colors.textMuted }]}>
+                      {airtimeCopy.shortDesc}
                     </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              {/* Provider Selection */}
-              <View style={styles.providerSelection}>
-                <TouchableOpacity
-                  style={[
-                    styles.providerButton,
-                    selectedProvider === 'MTN' && { backgroundColor: '#FFCC00' },
-                  ]}
-                  onPress={() => setSelectedProvider('MTN')}
-                >
-                  <Text style={[
-                    styles.providerText,
-                    { color: selectedProvider === 'MTN' ? '#000' : colors.text },
-                  ]}>
-                    MTN
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.providerButton,
-                    selectedProvider === 'AIRTEL' && { backgroundColor: '#FF0000' },
-                  ]}
-                  onPress={() => setSelectedProvider('AIRTEL')}
-                >
-                  <Text style={[
-                    styles.providerText,
-                    { color: selectedProvider === 'AIRTEL' ? '#FFF' : colors.text },
-                  ]}>
-                    Airtel
-                  </Text>
+                  </View>
+                  <ChevronRight size={18} color={colors.textMuted} />
                 </TouchableOpacity>
               </View>
-
-              {/* Phone Input */}
-              <View style={[styles.phoneInput, { borderColor: colors.border }]}>
-                <Phone size={18} color={colors.textMuted} />
-                <TextInput
-                  style={[styles.phoneInputText, { color: colors.text }]}
-                  placeholder="Enter phone number"
-                  placeholderTextColor={colors.textMuted}
-                  value={phoneNumber}
-                  onChangeText={setPhoneNumber}
-                  keyboardType="phone-pad"
+            </View>
+          ) : (
+            <View
+              style={[styles.redemptionCard, { backgroundColor: colors.card }]}
+              accessible
+              accessibilityRole="progressbar"
+              accessibilityLabel={`${serverPoints} of ${minRequiredPoints} redeemable points`}
+              accessibilityValue={{ min: 0, max: minRequiredPoints, now: serverPoints }}
+            >
+              <View style={styles.redemptionHeader}>
+                <Gift size={22} color={colors.warning} strokeWidth={1.5} />
+                <Text style={[styles.redemptionTitle, { color: colors.text }]}>
+                  Keep Earning to Redeem
+                </Text>
+              </View>
+              <Text style={[styles.redemptionSubtitle, { color: colors.textMuted }]}>
+                {Math.max(0, minRequiredPoints - displayPoints)} more pts to unlock Mobile Money & Airtime payouts
+              </Text>
+              <View style={[styles.unlockTrack, { backgroundColor: withAlpha(colors.warning, 0.16) }]}>
+                <View
+                  style={[
+                    styles.unlockFill,
+                    {
+                      width: `${progressPct}%`,
+                      backgroundColor: colors.warning,
+                    },
+                  ]}
                 />
               </View>
-
-              <PrimaryButton
-                title={`Redeem ${selectedRedemptionAmount > 0 ? formatCurrency(pointsToCash(selectedRedemptionAmount, rewardConfig)) : ''}`}
-                onPress={handleRedeemReward}
-                disabled={selectedRedemptionAmount === 0 || !phoneNumber || isRedeeming}
-                loading={isRedeeming}
-                style={{ marginTop: SPACING.md }}
-              />
+              <Text style={[styles.redemptionSubtitle, { color: colors.text }]}>
+                {displayPoints} / {minRequiredPoints} pts
+              </Text>
             </View>
           )}
 
-          {/* Action Buttons */}
           <View style={styles.actionButtons}>
             <PrimaryButton
               title="Play Again"
               onPress={() => {
+                setSessionPointsSynced(false);
                 storeResetSession();
                 refetch();
               }}
@@ -1085,6 +1043,15 @@ export default function QuizSessionScreen({
             />
           </View>
         </ScrollView>
+
+        <RedemptionModal
+          visible={showRedemptionModal}
+          availableAmount={serverPoints}
+          onClose={handleCloseRedemption}
+          onRedeem={handleRedeem}
+          initialType={redemptionInitialType}
+          userPhone={userData?.phone || undefined}
+        />
 
         <NotificationToast {...toast} colors={colors} />
       </View>
@@ -1555,75 +1522,37 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.sm,
   },
   redemptionTypes: {
-    flexDirection: 'row',
-    gap: SPACING.md,
+    gap: SPACING.sm,
   },
   redemptionTypeButton: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: SPACING.sm,
+    gap: SPACING.md,
     padding: SPACING.md,
     borderRadius: RADIUS.md,
     borderWidth: BORDER_WIDTH.thin,
+    minHeight: 56,
   },
-  redemptionTypeActive: {},
+  redeemChoiceCopy: {
+    flex: 1,
+    gap: 2,
+  },
   redemptionTypeText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    fontSize: TYPOGRAPHY.fontSize.base,
   },
-  amountOptions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: SPACING.sm,
-  },
-  amountOption: {
-    alignItems: 'center',
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-    borderRadius: RADIUS.md,
-    borderWidth: BORDER_WIDTH.thin,
-  },
-  amountOptionActive: {},
-  amountOptionPoints: {
-    fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.sm,
-  },
-  amountOptionCash: {
-    fontFamily: TYPOGRAPHY.fontFamily.medium,
+  redemptionTypeSub: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
   },
-  providerSelection: {
-    flexDirection: 'row',
-    gap: SPACING.md,
+  unlockTrack: {
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
   },
-  providerButton: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: SPACING.md,
-    borderRadius: RADIUS.md,
-    borderWidth: BORDER_WIDTH.thin,
-    borderColor: 'transparent',
-  },
-  providerText: {
-    fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.md,
-  },
-  phoneInput: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    borderWidth: BORDER_WIDTH.thin,
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
-  },
-  phoneInputText: {
-    flex: 1,
-    fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.base,
-    paddingVertical: SPACING.sm,
+  unlockFill: {
+    height: '100%',
+    borderRadius: 4,
   },
   actionButtons: {
     flexDirection: 'row',
