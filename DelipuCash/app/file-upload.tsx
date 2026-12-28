@@ -9,7 +9,10 @@ import {
   SectionHeader,
 } from "@/components";
 import { useBulkCreateQuestions } from "@/services/hooks";
-import { UserRole } from "@/types";
+import { useRewardConfig, pointsToUgx } from "@/services/configHooks";
+import { canBulkUploadQuestions } from "@/utils/permissions";
+import { useReducedMotion } from "@/utils/accessibility";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import {
   COMPONENT_SIZE,
   ICON_SIZE,
@@ -35,9 +38,10 @@ import {
   Download,
   Info,
 } from "lucide-react-native";
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useMemo, useRef } from "react";
 import {
   Alert,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -81,11 +85,14 @@ interface ParsedQuestion {
   explanation?: string;
   timeLimit?: number; // seconds
   pointValue?: number;
+  hasExplicitReward?: boolean;
 }
 
 // ============================================================================
 // SAMPLE TEMPLATES
 // ============================================================================
+
+const MAX_BULK_QUESTIONS = 100;
 
 /**
  * Sample JSON template for question upload
@@ -115,13 +122,13 @@ const SAMPLE_JSON_TEMPLATE = {
       timeLimit: 60
     },
     {
-      text: "Which of these are programming languages?",
-      options: ["Python", "Excel", "JavaScript", "PowerPoint"],
-      correctAnswer: ["Python", "JavaScript"],
-      type: "multiple_choice",
+      text: "Which programming language runs natively in web browsers?",
+      options: ["Python", "JavaScript", "C++", "SQL"],
+      correctAnswer: "JavaScript",
+      type: "single_choice",
       category: "Technology",
       difficulty: "easy",
-      explanation: "Python and JavaScript are programming languages, while Excel and PowerPoint are applications.",
+      explanation: "JavaScript is executed natively by all modern web browsers.",
       pointValue: 20,
       timeLimit: 90
     },
@@ -136,8 +143,9 @@ const SAMPLE_JSON_TEMPLATE = {
       timeLimit: 90
     },
     {
-      text: "Explain the concept of machine learning in your own words.",
+      text: "Name the branch of AI focused on systems learning from data.",
       options: [],
+      correctAnswer: "Machine learning|ML",
       type: "text",
       category: "Technology",
       difficulty: "hard",
@@ -147,9 +155,9 @@ const SAMPLE_JSON_TEMPLATE = {
   ],
   metadata: {
     version: "1.0",
-    description: "Sample quiz questions template for DelipuCash",
+    description: "Sample reward questions template for DelipuCash",
     createdAt: new Date().toISOString(),
-    supportedTypes: ["single_choice", "multiple_choice", "boolean", "text"]
+    supportedTypes: ["single_choice", "boolean", "text"]
   }
 };
 
@@ -222,21 +230,36 @@ function validateQuestion(q: ParsedQuestion): { valid: boolean; errors: string[]
     ? q.options
     : Object.values(q.options || {});
 
-  if (q.type !== 'text' && options.length < 2) {
+  const isText = q.type === 'text';
+
+  if (!isText && options.length < 2) {
     errors.push('At least 2 options are required for choice questions');
   }
 
-  if (q.type !== 'text' && !q.correctAnswer) {
+  if (!isText) {
+    if (options.some(o => !String(o ?? '').trim())) {
+      errors.push('Choice options cannot be blank');
+    }
+    const normalizedOptions = options.map(o => String(o).toLowerCase().trim());
+    if (new Set(normalizedOptions).size !== normalizedOptions.length) {
+      errors.push('Choice options must be unique');
+    }
+  }
+
+  if (!q.correctAnswer || (Array.isArray(q.correctAnswer) && q.correctAnswer.filter(Boolean).length === 0)) {
     errors.push('Correct answer is required');
   }
 
-  if (q.correctAnswer) {
+  if (q.correctAnswer && !isText) {
     const correctAnswers = Array.isArray(q.correctAnswer)
       ? q.correctAnswer
       : [q.correctAnswer];
+    if (correctAnswers.length > 1) {
+      errors.push('Only one correct answer is supported per choice question');
+    }
     const optionValues = options.map(o => String(o).toLowerCase().trim());
     const optionKeys = !Array.isArray(q.options)
-      ? Object.keys(q.options || {})
+      ? Object.keys(q.options || {}).map(k => k.toLowerCase())
       : options.map((_, i) => String.fromCharCode(97 + i));
 
     for (const answer of correctAnswers) {
@@ -250,8 +273,15 @@ function validateQuestion(q: ParsedQuestion): { valid: boolean; errors: string[]
     }
   }
 
-  if (q.rewardAmount !== undefined && (isNaN(Number(q.rewardAmount)) || Number(q.rewardAmount) < 0)) {
-    errors.push('Reward amount must be a positive number');
+  if (q.rewardAmount !== undefined) {
+    const amt = Number(q.rewardAmount);
+    if (!Number.isInteger(amt) || amt < 1 || amt > 1_000_000) {
+      errors.push('Reward amount must be a whole number between 1 and 1,000,000 UGX');
+    }
+  } else if (q.pointValue !== undefined) {
+    if (!Number.isInteger(q.pointValue) || q.pointValue < 1 || q.pointValue > 100_000) {
+      errors.push('Point value must be a whole number between 1 and 100,000');
+    }
   }
 
   return { valid: errors.length === 0, errors };
@@ -397,9 +427,33 @@ function detectFileTypeFromName(fileName: string): 'json' | 'csv' | 'excel' {
 
 export default function FileUploadScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
+  const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
   const { data: user, loading: userLoading } = useUser();
+  const {
+    data: rewardConfig,
+    isPlaceholderData: isRewardConfigPlaceholder,
+    isError: isRewardConfigError,
+    refetch: refetchRewardConfig,
+  } = useRewardConfig();
   const bulkCreateMutation = useBulkCreateQuestions();
+  const isPublishingRef = useRef(false);
+  const batchIdRef = useRef(0);
+
+  const effectiveRewardConfig = useMemo(
+    () =>
+      rewardConfig ?? {
+        surveyCompletionPoints: 10,
+        pointsToCashNumerator: 2000,
+        pointsToCashDenominator: 50,
+        minWithdrawalPoints: 50,
+        defaultRegularRewardAmount: 200,
+        defaultInstantRewardAmount: 500,
+        referralBonusPoints: 60,
+      },
+    [rewardConfig],
+  );
 
   const [uploadedFile, setUploadedFile] = useState<UploadedFile | null>(null);
   const [parsedQuestions, setParsedQuestions] = useState<ParsedQuestion[]>([]);
@@ -408,8 +462,52 @@ export default function FileUploadScreen(): React.ReactElement {
   const [isDownloading, setIsDownloading] = useState(false);
   const [showTemplateSection, setShowTemplateSection] = useState(false);
 
-  // Admin access check
-  const isAdmin = user?.role === UserRole.ADMIN || user?.role === UserRole.MODERATOR;
+  const hasUsableRewardConfig =
+    Boolean(rewardConfig) && !isRewardConfigPlaceholder && !isRewardConfigError;
+
+  const resolvedQuestions = useMemo(
+    () =>
+      parsedQuestions.map((q) => {
+        if (
+          hasUsableRewardConfig &&
+          !q.hasExplicitReward &&
+          q.pointValue !== undefined &&
+          Number.isInteger(q.pointValue) &&
+          q.pointValue > 0
+        ) {
+          return { ...q, rewardAmount: pointsToUgx(q.pointValue, effectiveRewardConfig) };
+        }
+        return q;
+      }),
+    [parsedQuestions, effectiveRewardConfig, hasUsableRewardConfig],
+  );
+
+  const hasPointBasedQuestions = useMemo(
+    () => parsedQuestions.some((q) => !q.hasExplicitReward && q.pointValue !== undefined),
+    [parsedQuestions],
+  );
+
+  const invalidConvertedCount = useMemo(() => {
+    if (!hasUsableRewardConfig) return 0;
+    return resolvedQuestions.filter(
+      (q) =>
+        !q.hasExplicitReward &&
+        q.pointValue !== undefined &&
+        (q.rewardAmount === undefined ||
+          !Number.isInteger(q.rewardAmount) ||
+          q.rewardAmount < 1 ||
+          q.rewardAmount > 1_000_000),
+    ).length;
+  }, [resolvedQuestions, hasUsableRewardConfig]);
+
+  const isBatchBusy = isProcessing || bulkCreateMutation.isPending;
+
+  const isPublishDisabled =
+    isBatchBusy ||
+    (hasPointBasedQuestions && !hasUsableRewardConfig) ||
+    invalidConvertedCount > 0;
+
+  const isAdmin = canBulkUploadQuestions(user?.role);
 
   /**
    * Download sample template file
@@ -480,8 +578,7 @@ export default function FileUploadScreen(): React.ReactElement {
    * Handles BOM, different line endings, and various delimiters
    * Returns validated questions with parse warnings
    */
-  const parseSpreadsheetContent = useCallback((content: string, _isExcel: boolean): { questions: ParsedQuestion[]; warnings: string[] } => {
-    // Pre-process content: strip BOM and normalize line endings
+  const parseSpreadsheetContent = useCallback((content: string): { questions: ParsedQuestion[]; warnings: string[] } => {
     const cleanContent = preprocessContent(content);
     const lines = cleanContent.split('\n').filter(line => line.trim());
     const warnings: string[] = [];
@@ -500,12 +597,12 @@ export default function FileUploadScreen(): React.ReactElement {
     const headers = parseLine(lines[0]).map(h => h.toLowerCase().replace(/['"]/g, '').trim());
     const questions: ParsedQuestion[] = [];
 
-    // Find column indices
     const textIndex = headers.findIndex(h => h === 'text' || h === 'question');
     const optionsIndex = headers.indexOf('options');
     const correctIndex = headers.findIndex(h => h === 'correctanswer' || h === 'answer' || h === 'correct_answer');
     const categoryIndex = headers.indexOf('category');
-    const rewardIndex = headers.findIndex(h => h === 'rewardamount' || h === 'reward' || h === 'points' || h === 'pointvalue');
+    const rewardAmountIndex = headers.findIndex(h => h === 'rewardamount' || h === 'reward');
+    const pointsIndex = headers.findIndex(h => h === 'points' || h === 'pointvalue');
     const typeIndex = headers.indexOf('type');
     const difficultyIndex = headers.indexOf('difficulty');
     const explanationIndex = headers.indexOf('explanation');
@@ -515,7 +612,6 @@ export default function FileUploadScreen(): React.ReactElement {
       const values = parseLine(lines[i]);
 
       if (textIndex !== -1 && values[textIndex]) {
-        // Parse options (pipe-separated or JSON array)
         let options: string[] = [];
         if (optionsIndex !== -1 && values[optionsIndex]) {
           const optVal = values[optionsIndex].replace(/^["']|["']$/g, '');
@@ -535,12 +631,20 @@ export default function FileUploadScreen(): React.ReactElement {
           ? (values[typeIndex] as QuestionType)
           : detectQuestionType(options, correctAnswer);
 
+        const rawRewardUgx = rewardAmountIndex !== -1 ? values[rewardAmountIndex]?.trim() : '';
+        const rawPoints = pointsIndex !== -1 ? values[pointsIndex]?.trim() : '';
+        const hasExplicitReward = Boolean(rawRewardUgx);
+        const parsedPoints = rawPoints ? Number(rawPoints) : undefined;
+        const rewardAmount = hasExplicitReward ? Number(rawRewardUgx) : undefined;
+
         const question: ParsedQuestion = {
           text: values[textIndex].replace(/^["']|["']$/g, ''),
           options,
           correctAnswer,
           category: categoryIndex !== -1 ? values[categoryIndex]?.replace(/^["']|["']$/g, '') : undefined,
-          rewardAmount: rewardIndex !== -1 && values[rewardIndex] ? Number(values[rewardIndex]) : undefined,
+          rewardAmount,
+          pointValue: parsedPoints,
+          hasExplicitReward,
           type: questionType,
           difficulty: difficultyIndex !== -1 ? (values[difficultyIndex] as 'easy' | 'medium' | 'hard') : 'medium',
           explanation: explanationIndex !== -1 ? values[explanationIndex]?.replace(/^["']|["']$/g, '') : undefined,
@@ -563,16 +667,10 @@ export default function FileUploadScreen(): React.ReactElement {
     try {
       setUploadError(null);
 
-      // Define MIME types for each file format
       const mimeTypes: Record<string, string[]> = {
         json: ['application/json'],
         csv: ['text/csv', 'text/comma-separated-values'],
-        excel: [
-          'application/vnd.ms-excel',
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'text/tab-separated-values',
-          'text/csv', // Excel can export as CSV
-        ],
+        excel: ['text/tab-separated-values', 'text/csv', 'text/plain'],
       };
 
       const result = await DocumentPicker.getDocumentAsync({
@@ -585,6 +683,15 @@ export default function FileUploadScreen(): React.ReactElement {
       }
 
       const file = result.assets[0];
+      const ext = file.name.toLowerCase().split('.').pop() || '';
+      if (ext === 'xlsx' || ext === 'xls' || ext === 'xlsb') {
+        setUploadError(
+          'Binary Excel files (.xlsx, .xls, .xlsb) are not supported directly. Please export as CSV or TSV and try again.'
+        );
+        setUploadedFile(null);
+        setParsedQuestions([]);
+        return;
+      }
 
       // Detect actual file type from extension (more reliable than MIME type)
       const detectedType = detectFileTypeFromName(file.name);
@@ -599,8 +706,19 @@ export default function FileUploadScreen(): React.ReactElement {
       // Parse the file
       setIsProcessing(true);
       try {
-        const response = await fetch(file.uri);
-        const rawContent = await response.text();
+        const rawContent = Platform.OS === 'web'
+          ? await (await fetch(file.uri)).text()
+          : await FileSystem.readAsStringAsync(file.uri, { encoding: 'utf8' });
+
+        // Reject ZIP/binary Excel payloads renamed with a text extension
+        if (rawContent.startsWith('PK\x03\x04')) {
+          setUploadError(
+            'This file appears to be a binary Excel archive (.xlsx). Please export it as CSV or TSV and upload again.'
+          );
+          setParsedQuestions([]);
+          setIsProcessing(false);
+          return;
+        }
 
         // Pre-process content: strip BOM and normalize line endings
         const content = preprocessContent(rawContent);
@@ -622,50 +740,61 @@ export default function FileUploadScreen(): React.ReactElement {
             const correctAnswer = q.correctAnswer || q.answer;
             const questionType = (q.type as QuestionType) || detectQuestionType(options, correctAnswer);
 
+            const hasExplicitReward = q.rewardAmount !== undefined && q.rewardAmount !== null && q.rewardAmount !== '';
+            const rawPoints = q.pointValue !== undefined && q.pointValue !== null && q.pointValue !== '' ? Number(q.pointValue) : undefined;
+            const resolvedReward = hasExplicitReward ? Number(q.rewardAmount) : undefined;
+
             return {
               text: String(q.text || q.question || ''),
               options,
               correctAnswer: correctAnswer as string | string[],
               category: q.category as string | undefined,
-              rewardAmount: q.rewardAmount ? Number(q.rewardAmount) : q.pointValue ? Number(q.pointValue) : undefined,
+              rewardAmount: resolvedReward,
               type: questionType,
               difficulty: (q.difficulty as 'easy' | 'medium' | 'hard') || 'medium',
               explanation: q.explanation as string | undefined,
               timeLimit: q.timeLimit ? Number(q.timeLimit) : 90,
-              pointValue: q.pointValue ? Number(q.pointValue) : q.rewardAmount ? Number(q.rewardAmount) : 10,
+              pointValue: rawPoints,
+              hasExplicitReward,
             };
           });
 
-          // Validate all questions and filter out invalid ones
-          const validQuestions = questions.filter(q => {
-            const validation = validateQuestion(q);
-            if (!validation.valid) {
-              console.warn(`[FileUpload] Invalid question: "${q.text?.slice(0, 30)}..." - ${validation.errors.join(', ')}`);
-            }
-            return validation.valid;
-          });
+          const validQuestions = questions.filter(q => validateQuestion(q).valid);
+          const cappedQuestions = validQuestions.slice(0, MAX_BULK_QUESTIONS);
+          batchIdRef.current += 1;
+          setParsedQuestions(cappedQuestions);
 
-          setParsedQuestions(validQuestions);
-
+          const messages: string[] = [];
           if (validQuestions.length < questions.length) {
-            setUploadError(`${questions.length - validQuestions.length} question(s) had validation errors and were skipped`);
+            messages.push(`${questions.length - validQuestions.length} question(s) had validation errors and were skipped.`);
+          }
+          if (validQuestions.length > MAX_BULK_QUESTIONS) {
+            messages.push(`Only the first ${MAX_BULK_QUESTIONS} valid questions can be uploaded per batch (found ${validQuestions.length}).`);
+          }
+          if (messages.length > 0) {
+            setUploadError(messages.join('\n'));
           }
         } else {
-          // Parse CSV or Excel/TSV using the unified function
-          const { questions, warnings } = parseSpreadsheetContent(content, detectedType === 'excel');
-          setParsedQuestions(questions);
+          // Parse CSV or TSV using the unified function
+          const { questions, warnings } = parseSpreadsheetContent(content);
+          const cappedQuestions = questions.slice(0, MAX_BULK_QUESTIONS);
+          batchIdRef.current += 1;
+          setParsedQuestions(cappedQuestions);
 
-          // Show warnings if any
+          const messages: string[] = [];
           if (warnings.length > 0) {
             const warningMsg = warnings.length > 3
               ? `${warnings.slice(0, 3).join('\n')}\n...and ${warnings.length - 3} more`
               : warnings.join('\n');
-            setUploadError(`${warnings.length} row(s) had validation errors:\n${warningMsg}`);
-            console.warn('[FileUpload] Parse warnings:', warnings);
+            messages.push(`${warnings.length} row(s) had validation errors:\n${warningMsg}`);
           }
-
+          if (questions.length > MAX_BULK_QUESTIONS) {
+            messages.push(`Only the first ${MAX_BULK_QUESTIONS} valid questions can be uploaded per batch (found ${questions.length}).`);
+          }
           if (questions.length === 0 && warnings.length > 0) {
             setUploadError(`No valid questions found. Please check your file format.\n\nFirst issue: ${warnings[0]}`);
+          } else if (messages.length > 0) {
+            setUploadError(messages.join('\n'));
           }
         }
       } catch (parseError) {
@@ -682,7 +811,10 @@ export default function FileUploadScreen(): React.ReactElement {
   };
 
   const handlePublish = async () => {
-    if (parsedQuestions.length === 0) {
+    if (isPublishingRef.current || bulkCreateMutation.isPending) return;
+    if (hasPointBasedQuestions && !hasUsableRewardConfig) return;
+    if (invalidConvertedCount > 0) return;
+    if (resolvedQuestions.length === 0) {
       Alert.alert("Error", "No questions to publish. Please upload a valid file.");
       return;
     }
@@ -692,23 +824,71 @@ export default function FileUploadScreen(): React.ReactElement {
       return;
     }
 
+    const submittedBatchId = batchIdRef.current;
+    const submittedLength = parsedQuestions.length;
+    isPublishingRef.current = true;
     try {
       const result = await bulkCreateMutation.mutateAsync({
-        questions: parsedQuestions,
+        questions: resolvedQuestions,
         userId: user.id,
       });
 
-      Alert.alert(
-        "Success",
-        `${result.created} questions uploaded successfully!${result.failed > 0 ? ` (${result.failed} failed)` : ''}`,
-        [{ text: "OK", onPress: () => router.back() }]
-      );
+      const isCurrentBatch = batchIdRef.current === submittedBatchId;
+      if (result.failed > 0) {
+        const returnedErrors = result.errors ?? [];
+        if (isCurrentBatch) {
+          const failedIndices = new Set<number>();
+          for (const msg of returnedErrors) {
+            const match = /^Row (\d+):/.exec(msg);
+            if (match) {
+              const idx = Number(match[1]) - 1;
+              if (idx >= 0 && idx < submittedLength) failedIndices.add(idx);
+            }
+          }
+          if (failedIndices.size === result.failed) {
+            setParsedQuestions((prev) => prev.filter((_, i) => failedIndices.has(i)));
+          } else {
+            setParsedQuestions([]);
+          }
+        }
+        const preview = returnedErrors.slice(0, 5);
+        const remainder = returnedErrors.length - preview.length;
+        const summaryLines = [
+          `${result.created} uploaded, ${result.failed} failed.`,
+          ...preview,
+          ...(remainder > 0 ? [`...and ${remainder} more`] : []),
+        ];
+        if (isCurrentBatch) {
+          setUploadError(summaryLines.join('\n'));
+        }
+        Alert.alert(
+          'Partial Upload',
+          summaryLines.join('\n'),
+          [
+            { text: 'Stay & Review', style: 'cancel' },
+            { text: 'Done', onPress: () => router.back() },
+          ]
+        );
+      } else {
+        if (isCurrentBatch) {
+          setParsedQuestions([]);
+        }
+        Alert.alert(
+          "Success",
+          `${result.created} questions uploaded successfully!`,
+          [{ text: "OK", onPress: () => router.back() }]
+        );
+      }
     } catch (error) {
       Alert.alert("Error", error instanceof Error ? error.message : "Failed to upload questions");
+    } finally {
+      isPublishingRef.current = false;
     }
   };
 
   const clearFile = () => {
+    if (isBatchBusy) return;
+    batchIdRef.current += 1;
     setUploadedFile(null);
     setParsedQuestions([]);
     setUploadError(null);
@@ -720,12 +900,58 @@ export default function FileUploadScreen(): React.ReactElement {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
-  // Redirect non-admins (after all hooks)
-  if (!userLoading && !isAdmin) {
-    Alert.alert("Access Denied", "Only administrators can upload questions via file.", [
-      { text: "OK", onPress: () => router.back() }
-    ]);
-    return <View style={[styles.container, { backgroundColor: colors.background }]} />;
+  if (userLoading) {
+    return (
+      <View
+        style={[
+          styles.container,
+          { backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
+        ]}
+      >
+        <StatusBar style={statusBarStyle} />
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: colors.background,
+            alignItems: 'center',
+            justifyContent: 'center',
+            paddingHorizontal: SPACING['2xl'],
+          },
+        ]}
+      >
+        <StatusBar style={statusBarStyle} />
+        <Text
+          style={{
+            fontSize: TYPOGRAPHY.fontSize.xl,
+            fontFamily: TYPOGRAPHY.fontFamily.bold,
+            color: colors.text,
+            marginBottom: SPACING.sm,
+          }}
+        >
+          Access Denied
+        </Text>
+        <Text
+          style={{
+            fontSize: TYPOGRAPHY.fontSize.base,
+            fontFamily: TYPOGRAPHY.fontFamily.regular,
+            color: colors.textMuted,
+            textAlign: 'center',
+            marginBottom: SPACING.lg,
+          }}
+        >
+          Only administrators and moderators can upload questions via file.
+        </Text>
+        <PrimaryButton title="Go Back" onPress={() => router.back()} />
+      </View>
+    );
   }
 
   return (
@@ -739,6 +965,7 @@ export default function FileUploadScreen(): React.ReactElement {
             paddingTop: insets.top + SPACING.lg,
             paddingBottom: insets.bottom + SPACING['2xl'],
           },
+          isTablet && { maxWidth: contentMaxWidth, width: '100%', alignSelf: 'center' },
         ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -764,7 +991,7 @@ export default function FileUploadScreen(): React.ReactElement {
           />
 
           {/* File Type Selection - 3 options */}
-          <Animated.View entering={FadeInDown.duration(400).delay(100)}>
+          <Animated.View entering={reduceMotion ? undefined : FadeInDown.duration(400).delay(100)}>
             <View style={styles.fileTypeGrid}>
               {/* JSON */}
               <TouchableOpacity
@@ -776,11 +1003,11 @@ export default function FileUploadScreen(): React.ReactElement {
                   }
                 ]}
                 onPress={() => handleFilePick('json')}
-                disabled={isProcessing}
+                disabled={isBatchBusy}
                 accessibilityRole="button"
                 accessibilityLabel="Upload JSON file"
                 accessibilityHint="Select a JSON file containing questions to upload"
-                accessibilityState={{ disabled: isProcessing }}
+                accessibilityState={{ disabled: isBatchBusy }}
               >
                 <View style={[styles.fileIconBg, { backgroundColor: withAlpha(colors.warning, 0.1) }]}>
                   <FileJson size={28} color={colors.warning} strokeWidth={1.5} />
@@ -801,11 +1028,11 @@ export default function FileUploadScreen(): React.ReactElement {
                   }
                 ]}
                 onPress={() => handleFilePick('csv')}
-                disabled={isProcessing}
+                disabled={isBatchBusy}
                 accessibilityRole="button"
                 accessibilityLabel="Upload CSV file"
                 accessibilityHint="Select a CSV spreadsheet file containing questions to upload"
-                accessibilityState={{ disabled: isProcessing }}
+                accessibilityState={{ disabled: isBatchBusy }}
               >
                 <View style={[styles.fileIconBg, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
                   <FileSpreadsheet size={28} color={colors.success} strokeWidth={1.5} />
@@ -826,25 +1053,25 @@ export default function FileUploadScreen(): React.ReactElement {
                   }
                 ]}
                 onPress={() => handleFilePick('excel')}
-                disabled={isProcessing}
+                disabled={isBatchBusy}
                 accessibilityRole="button"
-                accessibilityLabel="Upload Excel file"
-                accessibilityHint="Select an Excel spreadsheet file containing questions to upload"
-                accessibilityState={{ disabled: isProcessing }}
+                accessibilityLabel="Upload TSV file"
+                accessibilityHint="Select a tab-separated spreadsheet file containing questions to upload"
+                accessibilityState={{ disabled: isBatchBusy }}
               >
                 <View style={[styles.fileIconBg, { backgroundColor: withAlpha('#217346', 0.1) }]}>
                   <FileSpreadsheet size={28} color="#217346" strokeWidth={1.5} />
                 </View>
-                <Text style={[styles.fileTypeTitle, { color: colors.text }]}>Excel</Text>
+                <Text style={[styles.fileTypeTitle, { color: colors.text }]}>TSV / Sheet</Text>
                 <Text style={[styles.fileTypeDesc, { color: colors.textMuted }]}>
-                  .xlsx, .xls, .tsv
+                  Tab-separated (.tsv)
                 </Text>
               </TouchableOpacity>
             </View>
           </Animated.View>
 
           {/* Download Templates Section */}
-          <Animated.View entering={FadeInDown.duration(400).delay(200)}>
+          <Animated.View entering={reduceMotion ? undefined : FadeInDown.duration(400).delay(200)}>
             <TouchableOpacity
               style={[styles.templateToggle, { backgroundColor: withAlpha(colors.primary, 0.08), borderColor: withAlpha(colors.primary, 0.2) }]}
               onPress={() => setShowTemplateSection(!showTemplateSection)}
@@ -869,7 +1096,7 @@ export default function FileUploadScreen(): React.ReactElement {
 
             {showTemplateSection && (
               <Animated.View
-                entering={FadeIn.duration(300)}
+                entering={reduceMotion ? undefined : FadeIn.duration(300)}
                 style={[styles.templateSection, { backgroundColor: colors.card, borderColor: colors.border }]}
               >
                 <View style={styles.templateInfo}>
@@ -941,7 +1168,11 @@ export default function FileUploadScreen(): React.ReactElement {
 
           {/* Upload Error */}
           {uploadError && (
-            <View style={[styles.errorCard, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: colors.error }]}>
+            <View
+              style={[styles.errorCard, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: colors.error }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="assertive"
+            >
               <AlertCircle size={20} color={colors.error} strokeWidth={1.5} />
               <Text style={[styles.errorText, { color: colors.error }]}>{uploadError}</Text>
             </View>
@@ -970,10 +1201,12 @@ export default function FileUploadScreen(): React.ReactElement {
                 </View>
                 <TouchableOpacity 
                   onPress={clearFile} 
-                  style={styles.clearButton}
+                  disabled={isBatchBusy}
+                  style={[styles.clearButton, isBatchBusy && { opacity: 0.5 }]}
                   accessibilityRole="button"
                   accessibilityLabel="Remove file"
                   accessibilityHint="Remove the uploaded file and clear parsed questions"
+                  accessibilityState={{ disabled: isBatchBusy }}
                 >
                   <Text style={[styles.clearText, { color: colors.error }]}>Remove</Text>
                 </TouchableOpacity>
@@ -1013,7 +1246,7 @@ export default function FileUploadScreen(): React.ReactElement {
                     </View>
 
                   <View style={styles.previewList}>
-                    {parsedQuestions.slice(0, 3).map((q, index) => (
+                    {resolvedQuestions.slice(0, 3).map((q, index) => (
                       <View key={index} style={[styles.previewItem, { borderColor: colors.border }]}>
                         <View style={styles.previewItemHeader}>
                           <Text style={[styles.previewNumber, { color: colors.textMuted }]}>
@@ -1047,7 +1280,7 @@ export default function FileUploadScreen(): React.ReactElement {
           )}
 
           {/* Format Instructions */}
-          <Animated.View entering={FadeInDown.duration(400).delay(300)}>
+          <Animated.View entering={reduceMotion ? undefined : FadeInDown.duration(400).delay(300)}>
             <View style={[styles.instructionsCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
               <SectionHeader
                 title="File Format Guide"
@@ -1108,7 +1341,7 @@ export default function FileUploadScreen(): React.ReactElement {
                   <View style={[styles.typeRow, { backgroundColor: withAlpha(colors.success, 0.05) }]}>
                     <View style={[styles.typeDot, { backgroundColor: colors.success }]} />
                     <Text style={[styles.typeLabel, { color: colors.text }]}>multiple_choice</Text>
-                    <Text style={[styles.typeDesc, { color: colors.textMuted }]}>Multiple correct</Text>
+                    <Text style={[styles.typeDesc, { color: colors.textMuted }]}>One correct key</Text>
                   </View>
                   <View style={[styles.typeRow, { backgroundColor: withAlpha(colors.warning, 0.05) }]}>
                     <View style={[styles.typeDot, { backgroundColor: colors.warning }]} />
@@ -1171,12 +1404,50 @@ export default function FileUploadScreen(): React.ReactElement {
             </View>
           </Animated.View>
 
+          {parsedQuestions.length > 0 && hasPointBasedQuestions && isRewardConfigError && (
+            <View
+              style={[styles.errorCard, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: colors.error, marginTop: SPACING.md }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="assertive"
+            >
+              <AlertCircle size={20} color={colors.error} strokeWidth={1.5} />
+              <View style={{ flex: 1, gap: SPACING.xs }}>
+                <Text style={[styles.errorText, { color: colors.error }]}>
+                  Could not load reward conversion rate.
+                </Text>
+                <TouchableOpacity
+                  onPress={() => refetchRewardConfig()}
+                  style={[styles.clearButton, { alignSelf: 'flex-start', paddingHorizontal: 0 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry rate"
+                >
+                  <Text style={[styles.clearText, { color: colors.primary }]}>Retry rate</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {parsedQuestions.length > 0 && !(hasPointBasedQuestions && isRewardConfigError) && invalidConvertedCount > 0 && (
+            <View
+              style={[styles.errorCard, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: colors.error, marginTop: SPACING.md }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="assertive"
+            >
+              <AlertCircle size={20} color={colors.error} strokeWidth={1.5} />
+              <Text style={[styles.errorText, { color: colors.error }]}>
+                {invalidConvertedCount} question(s) convert outside the allowed 1–1,000,000 UGX reward range.
+              </Text>
+            </View>
+          )}
+
           {/* Publish Button */}
           {parsedQuestions.length > 0 && (
             <PrimaryButton
               title={`Publish ${parsedQuestions.length} Questions`}
               onPress={handlePublish}
               loading={isProcessing || bulkCreateMutation.isPending}
+              disabled={isPublishDisabled}
+              accessibilityState={{ disabled: isPublishDisabled, busy: isProcessing || bulkCreateMutation.isPending }}
               style={{ marginTop: SPACING.lg }}
               accessibilityLabel={`Publish ${parsedQuestions.length} questions`}
               accessibilityHint="Upload all parsed questions to the database"
@@ -1287,6 +1558,10 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   clearButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
     padding: SPACING.xs,
   },
   clearText: {

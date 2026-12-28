@@ -864,12 +864,17 @@ export const uploadAdMediaToR2 = async (req, res) => {
   if (!userId) return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
   const { exists, isPremium, role } = await getUserPremiumStatus(userId);
   if (!exists) return res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'User not found' });
+  let mediaOwnerId = userId;
   if (adId) {
+    if (!isValidUuid(adId)) {
+      return res.status(400).json({ success: false, error: 'INVALID_AD_ID', message: 'Invalid adId' });
+    }
     const ad = await prisma.ad.findUnique({ where: { id: adId }, select: { userId: true } });
     if (!ad) return res.status(404).json({ success: false, error: 'AD_NOT_FOUND', message: 'Ad not found' });
     if (ad.userId !== userId && role !== 'ADMIN' && role !== 'MODERATOR') {
       return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You do not own this ad' });
     }
+    mediaOwnerId = ad.userId;
   }
 
   // Determine if this is an image or video
@@ -913,7 +918,7 @@ export const uploadAdMediaToR2 = async (req, res) => {
         mediaFile.buffer,
         mediaFile.originalname,
         mediaFile.mimetype,
-        userId,
+        mediaOwnerId,
         { isPremium }
       );
     } else {
@@ -922,7 +927,7 @@ export const uploadAdMediaToR2 = async (req, res) => {
         mediaFile.buffer,
         mediaFile.originalname,
         mediaFile.mimetype,
-        userId
+        mediaOwnerId
       );
     }
 
@@ -943,7 +948,6 @@ export const uploadAdMediaToR2 = async (req, res) => {
       const updateData = isVideo
         ? { 
             videoUrl: result.url, 
-            thumbnailUrl: result.url,
             // R2 metadata for video
             r2VideoKey: result.key,
             r2VideoEtag: result.etag,

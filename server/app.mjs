@@ -119,14 +119,20 @@ export function createApp() {
   app.use(telemetryMiddleware);
   app.use(cors(corsOptions));
 
-  app.use(
-    express.json({
-      limit: '100kb',
-      verify: (req, _res, buf) => {
-        req.rawBody = buf;
-      },
-    }),
-  );
+  const defaultJsonParser = express.json({
+    limit: '100kb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  });
+  app.use('/api/reward-questions/bulk', (req, _res, next) => {
+    req._skipDefaultJson = true;
+    next();
+  });
+  app.use((req, res, next) => {
+    if (req._skipDefaultJson) return next();
+    return defaultJsonParser(req, res, next);
+  });
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));
   app.use(cookieParser());
 
