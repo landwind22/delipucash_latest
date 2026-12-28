@@ -19,7 +19,7 @@ See [Getting Started](../getting-started.md) for full setup instructions. Quick 
 
 ```bash
 # Backend
-cd server && bun install && bun run dev
+cd server && npm install && npm run dev
 
 # Frontend
 cd DelipuCash && bun install && npx expo start
@@ -32,7 +32,7 @@ cd DelipuCash && bun install && npx expo start
 Both workspaces use TypeScript in strict mode:
 
 - **Frontend:** `"strict": true` extending `expo/tsconfig.base`
-- **Backend:** `"strict": true` with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`
+- **Backend:** `"strict": true` with `noUncheckedIndexedAccess`, `allowImportingTsExtensions`, `erasableSyntaxOnly`, `isolatedModules`, and `moduleDetection: "force"` (`server/tsconfig.json`)
 
 ### Linting
 
@@ -41,7 +41,7 @@ Both workspaces use TypeScript in strict mode:
 cd DelipuCash && bun run lint
 
 # Backend
-cd server && bun run lint
+cd server && npm run lint && npm run typecheck && npm test
 ```
 
 Frontend uses `eslint-config-expo/flat`. Backend uses ESLint with standard configuration.
@@ -96,26 +96,27 @@ Frontend uses `eslint-config-expo/flat`. Backend uses ESLint with standard confi
 
 | Convention | Pattern |
 |-----------|---------|
-| Route files | `routes/featureRoutes.js` |
-| Controllers | `controllers/featureController.js` |
-| Middleware | `lib/middleware.js` or feature-specific middleware |
-| Prisma queries | Use `_count` aggregate over manual counting |
+| Route files | `routes/featureRoutes.mjs` or `.ts` |
+| Controllers | `controllers/featureController.mjs` or `.ts` |
+| Middleware / libs | `lib/*.mjs` or `.ts`, `utils/*.mjs` or `.ts` |
+| Prisma queries | Use `_count` aggregate over manual counting; atomic `updateMany` for budget/cap guards |
 | Auth | Protected routes use `verifyToken` middleware; `req.user.id` for identity |
 
 ## Branch Workflow
 
-```
-main ← production branch, auto-deploys to Vercel
-  ├── feature/short-description ← new features
+```text
+main ← protected production branch (deploys server/ via root `vercel deploy --prod`)
+  ├── feat/short-description ← new features
   ├── fix/short-description ← bug fixes
-  └── refactor/short-description ← refactoring
+  ├── chore/short-description ← build, deps, config, CI
+  └── docs/short-description ← documentation and ADRs
 ```
 
-1. Create a branch from `main`
-2. Make your changes
+1. Create a feature branch from `main`
+2. Implement changes with tests (and add/supersede a MADR 4.0 ADR in [docs/architecture/decisions/](../architecture/decisions/README.md) + entry in [changelog.md](../changelog.md) for architectural changes)
 3. Push and open a Pull Request
-4. Get review approval
-5. Merge to `main` (triggers auto-deploy)
+4. Pass all required CI checks (`CI`, `Secret Scan`; `Visual regression` runs on `DelipuCash/**` changes as advisory `continue-on-error: true`)
+5. Squash-merge to `main` (`Deploy Server` validates schema and applies pending Prisma migrations; deploy backend via `vercel deploy --prod --yes` from repo root)
 
 ## Commit Messages
 
@@ -171,8 +172,8 @@ refactor: consolidate 3 ad hooks into useScreenAds
 
 Before requesting review:
 
-- [ ] TypeScript compiles without errors
-- [ ] ESLint passes (`bun run lint`)
+- [ ] TypeScript compiles without errors (`DelipuCash`: `bunx tsc --noEmit`; `server`: `npm run typecheck`)
+- [ ] Lint and tests pass (`DelipuCash`: `bun run lint && bun run test:ci`; `server`: `npm run lint && npm run typecheck && npm test`)
 - [ ] Tested on Android device/emulator
 - [ ] Tested on iOS simulator (if applicable)
 - [ ] No `console.log` left in production code
@@ -220,6 +221,8 @@ All UI changes must meet WCAG 2.2 AA:
 ## Related
 
 - [Testing Guide](testing.md) — Testing setup and conventions
+- [Architecture Decision Records (MADR 4.0)](../architecture/decisions/README.md) — Decision log and template
+- [Change & Audit Log](../changelog.md) — Dated record of substantive changes
 - [Frontend README](../frontend/README.md) — Frontend architecture
 - [Backend README](../backend/README.md) — Backend architecture
 - [Performance Guide](../frontend/performance.md) — Performance patterns to follow

@@ -6,6 +6,32 @@ Add an entry as part of the work, not after.
 
 ---
 
+## 2026-12-28 — Docs-as-Code, MADR 4.0 ADRs, and CI Migration Secrets
+
+- **GitHub Actions migration secrets** configured on `landwind22/delipucash_latest` (`DIRECT_DATABASE_URL`, `DATABASE_URL`) and verified live via `workflow_dispatch` on `Deploy Server` (`mode=direct`).
+- **MADR 4.0 ADR suite** created under `docs/architecture/decisions/` (`README.md`, updated `adr-template.md`, and `ADR-0001` through `ADR-0006`) linking architectural invariants to automated tests and workflows.
+- **Diátaxis alignment** across `docs/README.md`, `tech-stack.md`, `overview.md`, `database.md`, `backend-vercel.md`, `environment-variables.md`, `contributing/README.md`, and `contributing/testing.md`. See [ADR-0006](architecture/decisions/0006-docs-as-code-diataxis-and-madr-4-traceability.md).
+
+## 2026-12-28 — Server Vercel CLI Deployment Standardization (PR #4, `dc4b7ef`)
+
+- Added permanent root `.vercelignore` excluding `DelipuCash/`, APKs, docs, workflows, scripts, tests, and local env files (shrinking Vercel CLI uploads from 844 files / 347.2 MB to **179 files / 1.5 MB**).
+- Added `.vercel/` to root `.gitignore` so local linked metadata stays clean in `git status`.
+- Hardened `.github/workflows/deploy-server.yml` to always run `npm ci` + `npx prisma validate` (no placeholder DB URLs), branch cleanly across `mode=vercel` / `mode=direct` / `mode=none`, and parse Vercel env files via `dotenv` + `DOTENV_CONFIG_PATH`.
+- Aligned `docs/deployment/backend-vercel.md`, `docs/deployment/README.md`, `server/README.md`, and `README.md` with root-directory CLI deploys, Node.js 24+ / `npm`, `44` migrations, and `/api/health/ready`. Deployed live as `dpl_BMxVQBTU9YN8YPvrYMduyBcfj7wM` (`Ready`, `46s`). See [ADR-0002](architecture/decisions/0002-neon-postgres-and-vercel-cli-server-deployment.md).
+
+## 2026-12-28 — Ad Engine, Display Hardening & Emulator Regression Fixes (PRs #1–#3)
+
+- **PR #1 (`eb6d231`) — Ad engine, registration, review, and `AdController.mjs`**: per-key R2 ownership check, `isValidAdIdParam` (<=128 chars), strict `type`/`placement`/`dailyBudgetLimit <= totalBudget` validation, `generation` guards in `AdEventQueueStore` / `useAdEventQueueProcessor` / `adHooksRefactored`, parallel targeted `useScreenAds` queries, `sharedCounter.resetVersion`, `adFrequencyManager` init guard, `AbortSignal` forwarding on presigned uploads, and removal of dead `services/adHooks.ts` & `store/AdStore.ts`.
+- **PR #3 (`b7de4e1`) — Emulator regression fixes (API 37)**: cold-start font gate with 3s timeout, `predictiveBackGestureEnabled: false` + `canGoBack()` fallbacks, Android sheet `KeyboardAvoidingView` & layout clamping, single `Restore Purchases` button, live reward tier computation, and `queryKeys.user` invalidation on question response submission.
+- **PR #2 (`375cca5`) — Ad display components & cross-screen integrations**: centralized `utils/adUrl.ts` (12 CTA labels, `http:`/`https:` validation, `Linking.canOpenURL`), shared `filterDisplayableAds` in `AdUIStore.ts`, hardened `components/ads/*`, and integrated strict premium/viewability/dismiss gating across home, questions, surveys, videos, welcome, and answer screens. Local + CI verified (`65/65` mobile suites / `595` tests, `257/257` server tests). See [ADR-0005](architecture/decisions/0005-ad-monetization-integrity-iab-viewability-and-cross-screen-gating.md).
+
+## 2026-12-27 — Billing, Admin Hardening, Support Backend & Major Screen Waves (PRs #44–#59)
+
+- **PR #59 (`74aedfd`) — Google Play Billing & RevenueCat**: wired billing catalog, RTDN/RevenueCat webhook verification, subscription entitlements, and admin revenue collections. See [ADR-0004](architecture/decisions/0004-financial-integrity-three-phase-payouts-and-double-entry-ledger.md).
+- **PR #58 (`1ced383`) — Admin flows hardening**: RBAC boundaries, bulk uploads, and ad moderation workflows.
+- **PRs #53–#57 (`1f9de33`–`2e20a8c`) — Major screen waves**: YouTube playback & channel hardening, Nimukama/kennel video reseed, questions/surveys UX & perf, and welcome/home/profile hardening.
+- **PRs #44–#52 (`9cf86b4`–`2434296`) — Production readiness & CVEs**: removed Maestro workflow, zero-warning ESLint gate, auth resilience, `/api/support` backend, dependency CVE patches, and EAS production `EXPO_PUBLIC_API_URL` config.
+
 ## 2026-06-11 — Survey creation overhaul, Phase 5: draft safety, theming consistency, cleanup
 
 Final polish phase.

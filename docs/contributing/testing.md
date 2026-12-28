@@ -1,230 +1,57 @@
 # Testing Guide
 
-Testing setup, conventions, and manual testing checklists for the DelipuCash project.
+Testing setup, commands, and manual verification checklists for DelipuCash.
 
-## Table of Contents
+## Backend Testing (`server/`)
 
-- [Backend Testing](#backend-testing)
-- [Frontend Testing](#frontend-testing)
-- [Manual Testing Checklists](#manual-testing-checklists)
-
-## Backend Testing
-
-### Runner
-
-The backend uses **Bun's built-in test runner**:
+The backend uses the **Node.js built-in test runner** (`node:test`) with `npm` on Node.js 24+ (`>=24.0.0 <27.0.0`):
 
 ```bash
 cd server
-bun test
+npm run lint
+npm run typecheck
+npm test
 ```
 
-### File Locations
+* Location: `server/test/` (`33` test files, `257` tests covering auth, security, ads, videos, surveys, financial integrity, double-entry ledger, payout queue, Google Play Billing, support, telemetry, and OpenAPI).
+* Tests run with `DOTENV_CONFIG_PATH=/dev/null NODE_ENV=test` and mock external DB/network dependencies.
 
-Test files live alongside the code they test or in a dedicated `__tests__/` directory:
+## Frontend Testing (`DelipuCash/`)
 
-```
-server/
-├── controllers/
-│   └── __tests__/
-├── lib/
-│   └── __tests__/
-└── utils/
-    └── __tests__/
-```
-
-### Writing Tests
-
-```typescript
-import { describe, it, expect } from 'bun:test';
-
-describe('formatRewardQuestionPublic', () => {
-  it('strips correctAnswer from public response', () => {
-    const question = {
-      id: '1',
-      title: 'Test',
-      correctAnswer: 'Option A',
-      phoneNumber: '+256700000001',
-    };
-
-    const result = formatRewardQuestionPublic(question);
-
-    expect(result.correctAnswer).toBeUndefined();
-    expect(result.phoneNumber).toBeUndefined();
-    expect(result.id).toBe('1');
-  });
-});
-```
-
-### Conventions
-
-- Test file naming: `featureName.test.ts`
-- Use `describe` blocks to group related tests
-- Test the public API of modules, not internal implementation
-- Mock external services (database, payment APIs, email) in tests
-- Use the Prisma singleton for database tests (with transaction rollback)
-
-### Running
+The mobile app uses **Jest (`jest-expo`) + React Native Testing Library** via Bun (`1.3.10`), plus **Storybook + Playwright** visual regression testing:
 
 ```bash
-# All tests
-bun test
-
-# Specific file
-bun test controllers/__tests__/questions.test.ts
-
-# Watch mode
-bun test --watch
-```
-
-## Frontend Testing
-
-### Current State
-
-The frontend primarily relies on TypeScript type checking and ESLint for static analysis, with manual testing on devices/emulators for runtime behavior.
-
-```bash
-# Type checking
 cd DelipuCash
-npx tsc --noEmit
-
-# Linting
+bunx tsc --noEmit
 bun run lint
+bun run test:ci
+bun run test:visual
 ```
 
-### Component Testing Recommendations
+* Unit/component/perf tests: `DelipuCash/__tests__/` (`65` suites, `595` tests, `9` snapshots).
+* `bun run lint` enforces `--max-warnings=0`.
+* `bun run test:visual` builds Storybook (`storybook-static`) and runs Playwright pixel diffs across `21` component stories (advisory in CI via `continue-on-error: true`).
 
-For components that warrant automated tests, use the React Native Testing Library pattern:
+## Manual Smoke Checklists
 
-```typescript
-import { render, fireEvent } from '@testing-library/react-native';
+### Server Production Probes
 
-describe('QuestionCard', () => {
-  it('calls onPress with question ID', () => {
-    const onPress = jest.fn();
-    const { getByText } = render(
-      <QuestionCard question={mockQuestion} onPress={onPress} />
-    );
+- `GET /api/health` → `200` (`status: "OK"`)
+- `GET /api/health/ready` → `200` (`status: "READY"`, `database.status: "healthy"`)
+- `GET /api/ads/all?limit=5` → `200`
+- `GET /api/ads/all?type=INVALID_TYPE` → `400`
 
-    fireEvent.press(getByText(mockQuestion.title));
-    expect(onPress).toHaveBeenCalledWith(mockQuestion.id);
-  });
-});
-```
+### Mobile Regression Areas
 
-### Hook Testing Recommendations
-
-For custom hooks, use `renderHook` from React Testing Library:
-
-```typescript
-import { renderHook, waitFor } from '@testing-library/react-native';
-
-describe('useQuestionsFeed', () => {
-  it('returns paginated questions for the active tab', async () => {
-    const { result } = renderHook(() => useQuestionsFeed('trending'));
-
-    await waitFor(() => {
-      expect(result.current.data).toBeDefined();
-    });
-  });
-});
-```
-
-## Manual Testing Checklists
-
-### Authentication Flow
-
-- [ ] Sign up with new email — receives tokens, navigates to home
-- [ ] Sign in with existing credentials — receives tokens
-- [ ] Sign in with wrong password — shows error
-- [ ] Token refresh — silent refresh after token expiry (no logout)
-- [ ] 2FA enable — sends OTP to email, verifies, enables
-- [ ] 2FA login — prompts for OTP after password
-- [ ] Forgot password — sends reset email, reset link works
-- [ ] Sign out — clears tokens, redirects to auth screen
-
-### Question Feed
-
-- [ ] Feed loads with "For You" tab selected by default
-- [ ] Switching tabs (Trending, Recent) fetches correct data
-- [ ] Pull-to-refresh reloads feed
-- [ ] Infinite scroll loads next page
-- [ ] Tab persists across screen focus changes
-- [ ] No content flash when switching tabs (keepPreviousData)
-- [ ] FadeIn animation only on first 8 items
-- [ ] Skeleton loader shows while initial data loads
-
-### Question Detail
-
-- [ ] Navigate to detail — shows question and responses
-- [ ] Submit response — optimistic update, appears instantly
-- [ ] Vote (upvote/downvote) — updates count immediately
-- [ ] Like/dislike response — count updates
-- [ ] Reply to response — nested reply appears
-
-### Video Feed
-
-- [ ] Vertical scroll plays/pauses videos based on visibility
-- [ ] Like — heart animation, count increments
-- [ ] Bookmark — icon toggles, persists
-- [ ] Comment — opens bottom sheet, submit adds comment
-- [ ] Share — opens share sheet
-- [ ] Sponsored video — shows ad label, no bookmark/like API calls
-- [ ] Interstitial ad — shows after N videos, round-robin selection
-- [ ] Session ad cap — no more ads after hitting limit (8)
-- [ ] Mini player — appears when navigating away from video tab
-
-### Reward Questions
-
-- [ ] Regular questions list — paginated, loads correctly
-- [ ] Instant questions list — paginated, loads correctly
-- [ ] Answer question — correct answer shows reward notification
-- [ ] Answer question — incorrect answer shows correct answer
-- [ ] Already attempted — shows "already attempted" message
-- [ ] Offline — queues submission, flushes when online
-
-### Payments & Redemption
-
-- [ ] Redeem points — shows provider selection (MTN/Airtel)
-- [ ] Enter phone number — validates format
-- [ ] Submit redemption — deducts points, shows success
-- [ ] Insufficient points — shows error, no deduction
-- [ ] Payment failure — refunds points, shows error
-
-### Ads
-
-- [ ] Feed ads appear at configured intervals
-- [ ] Ad impression tracking fires on viewability threshold
-- [ ] Ad click opens URL and records click
-- [ ] Frequency cap — no more ads after limit
-- [ ] User fatigue — reduces ad frequency after dismissals
-- [ ] No ads in checkout context
-
-### Offline Behavior
-
-- [ ] App shows cached data when offline
-- [ ] Pending submissions queue when offline
-- [ ] Queue flushes when connection restored
-- [ ] Network error toast shows for failed requests
-
-### Accessibility
-
-- [ ] Screen reader announces interactive elements correctly
-- [ ] All buttons have accessibility labels
-- [ ] Touch targets are at least 44x44dp
-- [ ] Color contrast meets 4.5:1 for normal text
-- [ ] Reduced motion disables animations
-
-### Performance Checks
-
-- [ ] Feed scrolling maintains 60fps (no jank)
-- [ ] Tab switching is instant (no flash)
-- [ ] No unnecessary re-renders (React DevTools Profiler)
-- [ ] Memory doesn't grow unbounded during long sessions
-- [ ] Images/videos don't load off-screen (`removeClippedSubviews`)
+- Auth (signup, login, token refresh, 2FA OTP, sign-out store/cache reset)
+- Questions & Surveys (feed tabs, search, submit response, draft recovery, offline queue)
+- Videos (playback, view recording on `play_3s`, likes/bookmarks, overlays silence feed)
+- Ads (premium/ad-free gating, dismissal persistence, safe `http:`/`https:` CTA links, FTC disclosure)
+- Payments & Billing (MTN/Airtel redemption, Google Play Billing & RevenueCat restore flow)
+- Accessibility (WCAG 2.2 AA contrast, 44–48dp touch targets, screen-reader roles/labels, reduced motion)
 
 ## Related
 
-- [Contributing Guide](README.md) — Code style and PR process
-- [Performance Guide](../frontend/performance.md) — Performance optimization patterns
-- [API Reference](../backend/api-reference.md) — Endpoint reference for testing
+- [Contributing Guide](README.md)
+- [Architecture Decision Records (MADR 4.0)](../architecture/decisions/README.md)
+- [API Reference](../backend/api-reference.md)

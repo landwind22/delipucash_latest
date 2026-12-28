@@ -19,16 +19,17 @@ graph TB
         SSE_C["SSE Client"]
     end
 
-    subgraph API["Backend (Express.js + Bun)"]
-        MW["Middleware<br/>(CORS, Auth, JSON)"]
+    subgraph API["Backend (Express 5 + Node.js 24+)"]
+        MW["Middleware<br/>(Helmet, CORS, Auth, Rate Limit)"]
         CTRL["Controllers"]
-        PRISMA["Prisma ORM"]
-        EB["Event Bus (SSE)"]
+        PRISMA["Prisma 7 (@prisma/adapter-pg)"]
+        CACHE["TTL Cache + Upstash Redis"]
     end
 
     subgraph Infra["Infrastructure"]
-        DB[(PostgreSQL)]
+        DB[("Neon PostgreSQL 17<br/>(+ PgBouncer)")]
         R2["Cloudflare R2<br/>(File Storage)"]
+        BILLING["Google Play / RevenueCat"]
         MTN["MTN MoMo API"]
         AIRTEL["Airtel Money API"]
         SMTP["SMTP Server<br/>(Email)"]
@@ -37,16 +38,16 @@ graph TB
     UI --> ZS
     UI --> TQ
     TQ -->|"REST API"| MW
-    SSE_C -->|"SSE Stream"| EB
+    SSE_C -.->|"Optional SSE (off by default)"| MW
     MW --> CTRL
     CTRL --> PRISMA
-    CTRL --> EB
+    CTRL --> CACHE
     CTRL --> R2
+    CTRL --> BILLING
     CTRL --> MTN
     CTRL --> AIRTEL
     CTRL --> SMTP
     PRISMA --> DB
-    EB --> DB
 ```
 
 ## Request Flow
@@ -81,18 +82,20 @@ sequenceDiagram
 ### Middleware Chain
 
 ```text
-Request → CORS → express.json() → cookieParser → [verifyToken] → Controller → Error Handler → Response
+Request → helmet() → requestLoggerMiddleware → telemetryMiddleware → cors(corsOptions) → conditional express.json (100kb) → express.urlencoded → cookieParser → globalApiLimiter → route middleware → Controller → /api 404 → Sentry error handler → custom error handler
 ```
 
-- **CORS** — Validates origin against allowlist (mobile apps with no origin are allowed)
-- **express.json()** — Parses JSON request bodies
+- **CORS** — Validates origin against allowlist (`server/config/corsOptions.ts`; requests with no origin are allowed)
+- **conditional `express.json()`** — Parses JSON up to `100kb` (skipped on `/api/reward-questions/bulk`)
 - **verifyToken** — Extracts JWT from `Authorization: Bearer <token>`, sets `req.user.id`
 - **requireRole** — Optional role-based guard (`ADMIN`, `MODERATOR`)
 - **optionalAuth** — Same as verifyToken but continues as anonymous on failure
 
 ## Real-Time Events
 
-Server-Sent Events (SSE) deliver real-time updates to connected clients:
+> **Serverless default:** SSE and PostgreSQL `LISTEN/NOTIFY` are gated behind `REALTIME_SSE_ENABLED` (default `false` on Vercel serverless; see [ADR-0003](decisions/0003-serverless-hardening-upstash-redis-and-sse-gating.md)). Clients use Expo Push + TanStack Query polling by default.
+
+When enabled on a long-running host, Server-Sent Events (SSE) deliver real-time updates:
 
 ```mermaid
 sequenceDiagram
@@ -105,20 +108,20 @@ sequenceDiagram
     App->>SSE: GET /api/sse/stream (JWT)
     Note over SSE: Opens persistent connection
 
-    loop Every 3 seconds
+    loop Every 30s (or 3s fallback without pgNotify)
         SSE->>DB: Poll for new events
         DB-->>SSE: New events (if any)
         SSE-->>App: event: type\ndata: payload
     end
 
-    loop Every 10 seconds
-        SSE-->>App: : heartbeat (keep-alive)
+    loop Every 15 seconds
+        SSE-->>App: :heartbeat <timestamp>
     end
 
     Note over Ctrl: User action triggers event
     Ctrl->>EB: publishEvent(userId, type, payload)
     EB->>DB: Insert SSEEvent
-    Note over DB: 10-minute TTL, auto-cleanup
+    Note over DB: 60-minute cleanup TTL
 
     SSE->>DB: Next poll picks up event
     SSE-->>App: event: notification.new\ndata: {...}
@@ -132,9 +135,9 @@ sequenceDiagram
 | Event | Trigger | Payload |
 |-------|---------|---------|
 | `notification.new` | New notification created | `{ id, title, body, type }` |
-| `payment.success` | Payment completed | `{ amount, provider, reference }` |
-| `payment.failed` | Payment failed | `{ error, refunded }` |
-| `reward.earned` | User earned reward | `{ points, description }` |
+| `payment.status` | Payment status updated | `{ paymentId, status, reference }` |
+| `transaction.new` | Reward/payout transaction created | `{ id, amount, type, status }` |
+| `transaction.statusUpdate` | Reward/payout transaction updated | `{ id, status, reference }` |
 
 ## Payment Flow
 
@@ -151,7 +154,7 @@ server/lib/
 
 server/controllers/
 ├── paymentController.mjs          # Imports from BOTH config modules
-└── surveyPaymentController.mjs    # Imports from paymentController only
+└── surveyPaymentController.mjs    # Delegates provider calls through paymentController.mjs
 ```
 
 ### Collection Flow (Subscriptions)
@@ -171,14 +174,14 @@ sequenceDiagram
     API-->>App: { paymentId, status: PENDING }
 
     loop Client polls every 3s (5min timeout)
-        App->>API: GET /status (JWT)
+        App->>API: GET /api/survey-payments/:paymentId/status (JWT)
         API->>Provider: Re-query if PENDING >30s
         API->>DB: Update status if changed
         API-->>App: { status }
     end
 
     Note over Provider: Async callback (production)
-    Provider->>API: POST /callback (HMAC-SHA256)
+    Provider->>API: POST /api/payments/callback (HMAC-SHA256)
     API->>API: Verify signature + replay protection
     API->>Provider: Re-query to confirm
     API->>DB: Update Payment status
@@ -196,32 +199,33 @@ sequenceDiagram
     participant Pay as MTN/Airtel API
 
     App->>API: POST /api/rewards/redeem (JWT)
-    Note over API: Phase 1: Validate & Deduct (Transaction)
+    Note over API: Phase 1: Validate, Hold Ledger & Deduct (Transaction)
 
     API->>DB: BEGIN TRANSACTION
     API->>DB: Check user.points >= required
-    API->>DB: Deduct points atomically
+    API->>DB: Deduct points atomically + recordWithdrawalHold
     API->>DB: Create RewardRedemption (PENDING)
     API->>DB: COMMIT
 
-    Note over API: Phase 2: Call Payment Provider (Outside TX)
+    alt Async QStash queue enabled
+        API-->>App: 202 { status: PENDING, provider, pointsDeducted, cashValue }
+    else Inline execution
+        Note over API: Phase 2: Call Payment Provider (Outside TX)
+        API->>Pay: processMtnPayment / processAirtelPayment
+        Pay-->>API: { success, reference }
 
-    API->>Pay: processMtnPayment / processAirtelPayment
-    Pay-->>API: { success, reference }
-
-    Note over API: Phase 3: Finalize (Transaction)
-
-    API->>DB: BEGIN TRANSACTION
-    alt Payment Succeeded
-        API->>DB: Update RewardRedemption → SUCCESSFUL
-        API->>DB: Store transactionRef
-    else Payment Failed
-        API->>DB: Update RewardRedemption → FAILED
-        API->>DB: Refund points (increment)
+        Note over API: Phase 3: Finalize (Transaction)
+        API->>DB: BEGIN TRANSACTION
+        alt Payment Succeeded
+            API->>DB: Update RewardRedemption → SUCCESSFUL + recordWithdrawalSettlement
+        else Definite Failure
+            API->>DB: Update RewardRedemption → FAILED + refund + recordWithdrawalRelease
+        else Ambiguous Network Error
+            API->>DB: Leave PENDING for reconciliation sweep
+        end
+        API->>DB: COMMIT
+        API-->>App: { success, status, provider, pointsDeducted, cashValue, transactionRef }
     end
-    API->>DB: COMMIT
-
-    API-->>App: { success, message, transactionRef }
 ```
 
 ### Why 3 Phases?
@@ -232,12 +236,12 @@ sequenceDiagram
 
 ### Security Measures
 
-- **Route auth:** All payment routes require JWT; disbursement requires admin role
+- **Route auth:** Payment/reward routes require JWT; `POST /api/payments/disburse` and `PUT /api/payments/payments/:paymentId/status` require `ADMIN`; user-initiated `POST /api/payments/withdraw` and `POST /api/rewards/redeem` allow any authenticated user with device attestation; `POST /api/payments/callback` uses HMAC instead of JWT
 - **Callback auth:** HMAC-SHA256 with 5-minute replay window (no JWT)
 - **State guard:** SUCCESSFUL payments cannot be reverted
 - **Phone validation:** Both formatters throw on invalid MSISDN before any API call
 - **Token caching:** Per-product OAuth tokens with 10-min expiry buffer + thundering herd guard
-- **Idempotency:** Client-generated UUID stored as `@unique` on Payment model
+- **Idempotency:** Client-generated UUID stored with composite `@@unique([userId, idempotencyKey])` on `Payment` and `RewardRedemption`
 
 ## Key Architectural Principles
 
@@ -295,3 +299,7 @@ RewardQuestion.winnersCount — incremented on winner allocation
 ```
 
 This avoids expensive `COUNT(*)` queries on every read.
+
+## Architecture Decisions
+
+All significant architectural decisions and their automated confirmation checks live in [Architecture Decision Records (MADR 4.0)](decisions/README.md).
