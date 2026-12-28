@@ -1,7 +1,8 @@
 /**
  * Security & authentication regression suite.
  * Covers HS256 pinning, preAuthToken separation, refresh-token replay detection,
- * soft-delete blocking, and server-derived subscription status sync.
+ * soft-delete blocking, server-derived subscription status sync, and Apple App Attest
+ * unbinding on signOut / account deletion.
  */
 import crypto from 'node:crypto';
 import test, { mock, beforeEach } from 'node:test';
@@ -57,6 +58,7 @@ const {
   refreshAccessToken,
   updateSubscriptionStatus,
   requestAccountDeletion,
+  signOut,
 } = await import('../controllers/auth.controller.mjs');
 
 function makeRes() {
@@ -295,4 +297,92 @@ test('verify2FALoginCode resets attempts after an expired lockout instead of re-
   assert.equal(res.statusCode, 400);
   assert.equal(capturedUpdate.twoFactorAttempts, 1);
   assert.equal(capturedUpdate.twoFactorLockedUntil, null);
+});
+
+test('signOut unbinds Apple App Attest key only when matching appleAttestKeyId is provided', async () => {
+  let capturedWhere = null;
+  let capturedData = null;
+  prismaMock.appUser.updateMany = mock.fn(async (args) => {
+    capturedWhere = args.where;
+    capturedData = args.data;
+    return { count: 1 };
+  });
+
+  const resWithKey = makeRes();
+  await signOut(
+    {
+      user: { id: USER_ID, sid: SID_ACTIVE },
+      headers: {},
+      body: { appleAttestKeyId: '  apple-key-123  ' },
+    },
+    resWithKey,
+  );
+
+  assert.equal(resWithKey.statusCode, 200);
+  assert.equal(resWithKey.body.appleAttestUnbound, true);
+  assert.deepEqual(capturedWhere, { id: USER_ID, appleAttestKeyId: 'apple-key-123' });
+  assert.deepEqual(capturedData, {
+    appleAttestKeyId: null,
+    appleAttestPublicKey: null,
+    appleAttestSignCount: 0,
+    appleAttestVerifiedAt: null,
+    appleAttestEnvironment: null,
+  });
+
+  prismaMock.appUser.updateMany = mock.fn(async () => {
+    throw new Error('db down');
+  });
+  const resDbError = makeRes();
+  await signOut(
+    {
+      user: { id: USER_ID, sid: SID_ACTIVE },
+      headers: {},
+      body: { appleAttestKeyId: 'apple-key-123' },
+    },
+    resDbError,
+  );
+  assert.equal(resDbError.statusCode, 200);
+  assert.equal(resDbError.body.appleAttestUnbound, false);
+
+  prismaMock.appUser.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.appUser.updateMany.mock.resetCalls();
+  const resWithoutKey = makeRes();
+  await signOut(
+    { user: { id: USER_ID, sid: SID_ACTIVE }, headers: {}, body: {} },
+    resWithoutKey,
+  );
+  assert.equal(resWithoutKey.statusCode, 200);
+  assert.equal('appleAttestUnbound' in resWithoutKey.body, false);
+  assert.equal(prismaMock.appUser.updateMany.mock.callCount(), 0);
+});
+
+test('requestAccountDeletion clears Apple App Attest fields', async () => {
+  const pwHash = await bcrypt.hash('StrongPass123', 4);
+  prismaMock.appUser.findUnique = mock.fn(async () => ({
+    id: USER_ID,
+    email: 'u@example.com',
+    password: pwHash,
+    twoFactorEnabled: false,
+    deletedAt: null,
+  }));
+  prismaMock.rewardRedemption.count = mock.fn(async () => 0);
+
+  let capturedData = null;
+  prismaMock.appUser.update = mock.fn(async (args) => {
+    capturedData = args.data;
+    return { id: USER_ID, ...args.data };
+  });
+
+  const res = makeRes();
+  await requestAccountDeletion(
+    { user: { id: USER_ID }, body: { password: 'StrongPass123' } },
+    res,
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(capturedData.appleAttestKeyId, null);
+  assert.equal(capturedData.appleAttestPublicKey, null);
+  assert.equal(capturedData.appleAttestSignCount, 0);
+  assert.equal(capturedData.appleAttestVerifiedAt, null);
+  assert.equal(capturedData.appleAttestEnvironment, null);
 });

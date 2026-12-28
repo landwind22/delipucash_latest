@@ -4,6 +4,7 @@ import { checkAndUnlockAchievements } from '../lib/achievementChecker.mjs';
 import { exportUserData } from '../lib/dataExport.mjs';
 import { isSafeHttpUrl, isValidUuid, privacySettingsSchema } from '../lib/validation.ts';
 import { logger } from '../lib/logger.ts';
+import { CLEARED_APPLE_ATTEST_DATA } from '../lib/deviceAttestation.ts';
 
 const profileUpdateSchema = z
   .object({
@@ -263,15 +264,21 @@ export const getLoginActivity = async (req, res) => {
 };
 
 export const signOutAllDevices = async (req, res) => {
-  await prisma.loginSession.updateMany({
-    where: { userId: req.user.id, isActive: true },
-    data: {
-      isActive: false,
-      logoutTime: new Date(),
-      refreshTokenHash: null,
-      refreshTokenExpiresAt: null,
-    },
-  });
+  await prisma.$transaction([
+    prisma.loginSession.updateMany({
+      where: { userId: req.user.id, isActive: true },
+      data: {
+        isActive: false,
+        logoutTime: new Date(),
+        refreshTokenHash: null,
+        refreshTokenExpiresAt: null,
+      },
+    }),
+    prisma.appUser.updateMany({
+      where: { id: req.user.id },
+      data: { ...CLEARED_APPLE_ATTEST_DATA },
+    }),
+  ]);
 
   return res.json({
     message: 'All devices have been signed out successfully',

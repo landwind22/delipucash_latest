@@ -9,6 +9,14 @@ import {
   verifyAssertion,
 } from './appleAppAttest.ts';
 
+export const CLEARED_APPLE_ATTEST_DATA = {
+  appleAttestKeyId: null,
+  appleAttestPublicKey: null,
+  appleAttestSignCount: 0,
+  appleAttestVerifiedAt: null,
+  appleAttestEnvironment: null,
+} as const;
+
 export function requireDeviceAttestation(): RequestHandler {
   return async (req, res, next) => {
     try {

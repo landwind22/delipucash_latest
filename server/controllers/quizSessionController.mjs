@@ -46,11 +46,23 @@ export const getUploadedQuestions = async (req, res) => {
     : 10;
   const shouldShuffle = req.query.shuffle !== 'false';
 
+  let userEmail = null;
+  if (req.user?.id) {
+    const authUser = await prisma.appUser.findUnique({
+      where: { id: req.user.id },
+      select: { email: true },
+    });
+    userEmail = authUser?.email ?? null;
+  }
+
   const questions = await prisma.rewardQuestion.findMany({
     where: {
       isActive: true,
       isInstantReward: false,
+      isCompleted: false,
       OR: [{ expiryTime: null }, { expiryTime: { gt: new Date() } }],
+      ...(req.user?.id ? { userId: { not: req.user.id } } : {}),
+      ...(userEmail ? { rewardAttempts: { none: { userEmail } } } : {}),
     },
     take: Math.min(limit * 2, 100),
     orderBy: { createdAt: 'desc' },
@@ -208,6 +220,13 @@ export const updateUserPoints = async (req, res) => {
   });
 };
 
+class QuizSessionReplayedError extends Error {
+  constructor() {
+    super('Quiz session already credited');
+    this.name = 'QuizSessionReplayedError';
+  }
+}
+
 export const saveQuizSession = async (req, res) => {
   const userId = req.user.id;
   const { sessionId: rawSessionId, answers = [], startedAt, completedAt } = req.body || {};
@@ -220,12 +239,13 @@ export const saveQuizSession = async (req, res) => {
 
   const user = await prisma.appUser.findUnique({
     where: { id: userId },
-    select: { id: true, email: true },
+    select: { id: true, email: true, deletedAt: true },
   });
-  if (!user) {
+  if (!user || user.deletedAt) {
     return res.status(404).json({ message: 'User not found' });
   }
 
+  const now = new Date();
   const questionIds = [
     ...new Set(
       answers
@@ -236,7 +256,14 @@ export const saveQuizSession = async (req, res) => {
 
   const dbQuestions = questionIds.length
     ? await prisma.rewardQuestion.findMany({
-        where: { id: { in: questionIds }, isActive: true, isInstantReward: false },
+        where: {
+          id: { in: questionIds },
+          isActive: true,
+          isInstantReward: false,
+          isCompleted: false,
+          userId: { not: userId },
+          OR: [{ expiryTime: null }, { expiryTime: { gt: now } }],
+        },
         select: {
           id: true,
           correctAnswer: true,
@@ -249,13 +276,7 @@ export const saveQuizSession = async (req, res) => {
 
   const questionById = new Map(dbQuestions.map((q) => [q.id, q]));
 
-  let correctCount = 0;
-  let incorrectCount = 0;
-  let maxStreak = 0;
-  let currentStreak = 0;
-  let rawAwardedPoints = 0;
-  let totalTimeTaken = 0;
-  let timedAnswers = 0;
+  const gradedAnswers = [];
   const seenQuestionIds = new Set();
 
   for (const entry of answers) {
@@ -281,59 +302,133 @@ export const saveQuizSession = async (req, res) => {
       }
     }
 
-    if (isCorrect) {
-      correctCount += 1;
-      currentStreak += 1;
-      if (currentStreak > maxStreak) maxStreak = currentStreak;
-      rawAwardedPoints += 10;
-    } else {
-      incorrectCount += 1;
-      currentStreak = 0;
-    }
-
     const t = Number(entry?.timeTaken);
-    if (Number.isFinite(t) && t >= 0) {
-      totalTimeTaken += t;
-      timedAnswers += 1;
-    }
+    gradedAnswers.push({
+      questionId: qId,
+      selectedAnswer: selected.slice(0, 1000),
+      isCorrect,
+      timeTaken: Number.isFinite(t) && t >= 0 ? t : null,
+    });
   }
 
-  const awardedPoints = Math.min(rawAwardedPoints, MAX_POINTS_PER_SESSION);
   const sessionId =
     typeof rawSessionId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(rawSessionId)
       ? rawSessionId
       : `quiz_${crypto.randomUUID()}`;
+  const idempotencyKey = `quiz:session:${userId}:${sessionId}`;
+
+  let correctCount = 0;
+  let incorrectCount = 0;
+  let maxStreak = 0;
+  let currentStreak = 0;
+  let awardedPoints = 0;
+  let totalTimeTaken = 0;
+  let timedAnswers = 0;
+  let skippedAlreadyAttempted = 0;
   let replayed = false;
 
-  if (awardedPoints > 0) {
-    await prisma.$transaction(async (tx) => {
-      const credit = await recordPointsCredit(tx, {
-        userId,
-        points: awardedPoints,
-        entryType: 'CREDIT_REWARD_QUESTION',
-        referenceType: 'QuizSession',
-        referenceId: sessionId,
-        idempotencyKey: `quiz:session:${userId}:${sessionId}`,
-        description: `Quiz session (${sessionId})`,
+  if (gradedAnswers.length > 0) {
+    try {
+      await prisma.$transaction(async (tx) => {
+        const existingSessionTx = await tx.ledgerTransaction.findUnique({
+          where: { idempotencyKey },
+          select: { id: true },
+        });
+        if (existingSessionTx) {
+          replayed = true;
+          return;
+        }
+
+        const inserted = await tx.rewardQuestionAttempt.createManyAndReturn({
+          data: gradedAnswers.map((a) => ({
+            userEmail: user.email,
+            rewardQuestionId: a.questionId,
+            selectedAnswer: a.selectedAnswer,
+            isCorrect: a.isCorrect,
+            attemptedAt: now,
+          })),
+          skipDuplicates: true,
+          select: { rewardQuestionId: true },
+        });
+        const acceptedIds = new Set(inserted.map((row) => row.rewardQuestionId));
+
+        if (acceptedIds.size === 0) {
+          const concurrentSessionTx = await tx.ledgerTransaction.findUnique({
+            where: { idempotencyKey },
+            select: { id: true },
+          });
+          if (concurrentSessionTx) {
+            replayed = true;
+            return;
+          }
+          skippedAlreadyAttempted = gradedAnswers.length;
+          return;
+        }
+        skippedAlreadyAttempted = gradedAnswers.length - acceptedIds.size;
+
+        let rawAwardedPoints = 0;
+        for (const entry of gradedAnswers) {
+          if (!acceptedIds.has(entry.questionId)) continue;
+          if (entry.isCorrect) {
+            correctCount += 1;
+            currentStreak += 1;
+            if (currentStreak > maxStreak) maxStreak = currentStreak;
+            rawAwardedPoints += 10;
+          } else {
+            incorrectCount += 1;
+            currentStreak = 0;
+          }
+
+          if (entry.timeTaken !== null) {
+            totalTimeTaken += entry.timeTaken;
+            timedAnswers += 1;
+          }
+        }
+
+        awardedPoints = Math.min(rawAwardedPoints, MAX_POINTS_PER_SESSION);
+        if (awardedPoints > 0) {
+          const credit = await recordPointsCredit(tx, {
+            userId,
+            points: awardedPoints,
+            entryType: 'CREDIT_REWARD_QUESTION',
+            referenceType: 'QuizSession',
+            referenceId: sessionId,
+            idempotencyKey,
+            description: `Quiz session (${sessionId})`,
+          });
+          if (credit.replayed) {
+            throw new QuizSessionReplayedError();
+          }
+          await tx.appUser.update({
+            where: { id: userId },
+            data: { points: { increment: awardedPoints } },
+          });
+          await tx.reward.create({
+            data: {
+              userEmail: user.email,
+              points: awardedPoints,
+              description: `Quiz session (${sessionId})`,
+            },
+          });
+        }
       });
-      if (credit.replayed) {
+    } catch (err) {
+      if (err instanceof QuizSessionReplayedError) {
+        correctCount = 0;
+        incorrectCount = 0;
+        maxStreak = 0;
+        currentStreak = 0;
+        awardedPoints = 0;
+        totalTimeTaken = 0;
+        timedAnswers = 0;
+        skippedAlreadyAttempted = 0;
         replayed = true;
       } else {
-        await tx.appUser.update({
-          where: { id: userId },
-          data: { points: { increment: awardedPoints } },
-        });
-        await tx.reward.create({
-          data: {
-            userEmail: user.email,
-            points: awardedPoints,
-            description: `Quiz session (${sessionId})`,
-          },
-        });
+        throw err;
       }
-    });
+    }
 
-    if (!replayed) {
+    if (!replayed && awardedPoints > 0) {
       publishEvent(userId, 'quiz.completed', {
         sessionId,
         pointsEarned: awardedPoints,
@@ -355,6 +450,7 @@ export const saveQuizSession = async (req, res) => {
     averageTimePerQuestion: timedAnswers > 0 ? totalTimeTaken / timedAnswers : 0,
     startedAt: startedAt || null,
     completedAt: completedAt || new Date().toISOString(),
+    skippedAlreadyAttempted,
     replayed,
   });
 };

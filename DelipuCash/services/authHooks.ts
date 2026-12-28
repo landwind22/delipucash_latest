@@ -12,6 +12,7 @@
 
 import { useMutation, UseMutationResult, useQuery, useQueryClient } from '@tanstack/react-query';
 import { API_ROUTES } from './api';
+import { clearStoredAppleAttestKey } from './deviceAttestation';
 import {
   AuthData,
   LoginCredentials,
@@ -401,21 +402,21 @@ export function useVerify2FALoginMutation(): UseMutationResult<
 }
 
 /**
- * Account deletion (Play Store mandate).
- * Re-authenticates with password (and 2FA OTP if enabled), then schedules
- * the user's account for permanent deletion in 30 days. On success the
- * caller MUST clear local auth state and route to the welcome screen —
- * this hook does not navigate so callers can show a confirmation toast first.
+ * Re-authenticates with password (and 2FA OTP if enabled), schedules account
+ * deletion in 30 days, and clears the local Apple Attest key, query cache,
+ * and auth state on success. Callers handle toast/navigation.
  */
 export function useDeleteAccountMutation(): UseMutationResult<
   DeleteAccountResponse,
   AuthApiError,
-  { password: string; code?: string; reason?: string }
+  { password: string; code?: string; reason?: string },
+  { userId?: string }
 > {
   const setAuth = useAuthStore((s) => s.setAuth);
   const queryClient = useQueryClient();
   return useMutation({
     mutationKey: ['auth', 'deleteAccount'],
+    onMutate: () => ({ userId: useAuthStore.getState().auth?.user?.id }),
     mutationFn: (payload: { password: string; code?: string; reason?: string }) => {
       const token = useAuthStore.getState().auth?.token;
       return authFetch<DeleteAccountResponse>(API_ROUTES.auth.deleteAccount, {
@@ -424,9 +425,15 @@ export function useDeleteAccountMutation(): UseMutationResult<
         body: JSON.stringify(payload),
       });
     },
-    onSuccess: () => {
-      // Drop all cached server data and clear auth so the next render
-      // sees a fully signed-out app.
+    onSuccess: (_data, _variables, context) => {
+      const deletedUserId = context?.userId ?? useAuthStore.getState().auth?.user?.id;
+      if (deletedUserId) {
+        clearStoredAppleAttestKey(deletedUserId).catch((err) => {
+          if (__DEV__) {
+            console.warn('[authHooks] Failed to clear Apple App Attest key on deleteAccount', err);
+          }
+        });
+      }
       queryClient.clear();
       setAuth(null);
     },

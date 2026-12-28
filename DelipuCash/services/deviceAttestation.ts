@@ -65,6 +65,14 @@ function getAppleKeyStorageKey(userId: string): string {
   return `delipucash_apple_attest_key_${userId.replace(/[^A-Za-z0-9._-]/g, '_')}`;
 }
 
+export async function getStoredAppleAttestKey(userId: string): Promise<string | null> {
+  if (!userId) return null;
+  const memoryKey = inMemoryAppleKeys.get(userId);
+  if (memoryKey) return memoryKey;
+  if (!(await SecureStore.isAvailableAsync())) return null;
+  return SecureStore.getItemAsync(getAppleKeyStorageKey(userId));
+}
+
 export async function clearStoredAppleAttestKey(userId: string): Promise<void> {
   if (!userId) return;
   inMemoryAppleKeys.delete(userId);
@@ -109,9 +117,11 @@ async function ensureAppleAttestKey(userId: string): Promise<string> {
       );
     }
 
-    inMemoryAppleKeys.set(userId, keyId);
     if (storageAvailable) {
       await SecureStore.setItemAsync(storageKey, keyId);
+    }
+    if (useAuthStore.getState().auth?.user?.id === userId) {
+      inMemoryAppleKeys.set(userId, keyId);
     }
     return keyId;
   })().finally(() => {
