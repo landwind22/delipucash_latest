@@ -43,10 +43,10 @@ graph LR
 ### Backend
 
 ```
-git push origin main
-  → Vercel detects push
-  → Runs: bun install
-  → Runs: bun run vercel-build (prisma generate; migrations applied out-of-band)
+vercel deploy --prod --yes (from repo root; root .vercelignore scopes upload to server/)
+  → Vercel detects Root Directory: server
+  → Runs: npm install
+  → Runs: npm run vercel-build (prisma generate; migrations applied out-of-band)
   → Deploys api/index.js as serverless function
   → Live at https://delipucash-latest.vercel.app
 ```
@@ -67,14 +67,14 @@ eas build --platform ios --profile production
 
 | Action | Command |
 |--------|---------|
-| Deploy backend | `git push origin main` (auto-deploys via Vercel) |
+| Deploy backend | `vercel deploy --prod` (from repository root) |
 | Build Android APK | `eas build --platform android --profile production` |
 | Build iOS IPA | `eas build --platform ios --profile production` |
 | Preview build (internal) | `eas build --platform android --profile preview` |
 | Dev client build | `eas build --platform android --profile development` |
 | Submit to stores | `eas submit --platform all` |
-| Open Prisma Studio | `cd server && bun run db:studio` |
-| Run migrations | `cd server && bunx prisma migrate deploy` |
+| Open Prisma Studio | `cd server && npm run db:studio` |
+| Run migrations | `cd server && npx prisma migrate deploy` |
 
 ## Related
 

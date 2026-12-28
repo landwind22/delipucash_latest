@@ -20,18 +20,27 @@ The Express.js backend deploys as a single Vercel Serverless Function, with Pris
 ```json
 {
   "version": 2,
-  "name": "node-js",
-  "installCommand": "bun install",
-  "buildCommand": "bun run vercel-build",
-  "routes": [
+  "name": "delipucash-server",
+  "framework": null,
+  "installCommand": "npm install",
+  "buildCommand": "npm run vercel-build",
+  "ignoreCommand": "test \"$VERCEL_ENV\" != \"production\"",
+  "rewrites": [
     {
-      "src": "/(.*)",
-      "dest": "api/index.js"
+      "source": "/(.*)",
+      "destination": "/api/index.js"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/internal/jobs/reconcile-sweep",
+      "schedule": "0 2 * * *"
     }
   ],
   "functions": {
     "api/index.js": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "{public/**,config/*.ts,controllers/*.ts,lib/*.ts,routes/*.ts,utils/*.ts}"
     }
   }
 }
@@ -41,10 +50,26 @@ The Express.js backend deploys as a single Vercel Serverless Function, with Pris
 
 | Setting | Value | Purpose |
 |---------|-------|---------|
-| `installCommand` | `bun install` | Uses Bun for fast dependency installation |
-| `buildCommand` | `bun run vercel-build` | Runs Prisma generate (no migrate) |
-| `maxDuration` | 60s | Maximum function execution time |
-| `routes` | `/(.*) → api/index.js` | All requests routed to single entry point |
+| `name` | `delipucash-server` | Vercel deployment name |
+| `framework` | `null` | Custom Express serverless function |
+| `installCommand` | `npm install` | Installs backend dependencies (`server/package-lock.json`) |
+| `buildCommand` | `npm run vercel-build` | Runs `prisma generate` (no migrate) |
+| `ignoreCommand` | `test "$VERCEL_ENV" != "production"` | Skips preview builds via Git integration |
+| `maxDuration` | `60s` | Maximum function execution time |
+| `rewrites` | `/(.*) → /api/index.js` | All requests routed to single entry point |
+| `crons` | `/api/internal/jobs/reconcile-sweep` (`0 2 * * *`) | Daily reconciliation sweep |
+| `includeFiles` | `{public/**,config/*.ts,controllers/*.ts,lib/*.ts,routes/*.ts,utils/*.ts}` | Bundles static assets and runtime TypeScript modules |
+
+### Deploying via Vercel CLI
+
+The linked Vercel project (`delipucash-latest`) sets **Root Directory** to `server` and targets Node.js `>=24.0.0 <27.0.0` (`server/package.json` `engines`). A root `.vercelignore` excludes `DelipuCash/`, APKs, docs, tests, scripts, and local env files so uploads contain only `server/` runtime files.
+
+> **Always run `vercel deploy` from the repository root — never inside `server/`.** Running it inside `server/` fails with `<repo>/server/server does not exist` because `Root Directory` is already set to `server`.
+
+```bash
+vercel deploy --dry
+vercel deploy --prod --yes
+```
 
 ## Build Process
 
@@ -60,13 +85,11 @@ The `vercel-build` script in `server/package.json`:
 
 ### Build Steps
 
-1. **Install** — `bun install` installs all dependencies
+1. **Install** — `npm install` installs all dependencies (Node.js 24+, `engines`: `>=24.0.0 <27.0.0`)
 2. **Generate** — `prisma generate` generates the Prisma Client for the deployed environment
 3. **Deploy** — Vercel bundles `api/index.js` as a serverless function
 
-> **Migrations are not run during `vercel-build`.** Prisma 7's `env()` throws when
-> `DATABASE_URL` is absent on the build host, and running `migrate deploy` inside a serverless
-> build is an anti-pattern. Apply migrations out-of-band — see *Database Migrations* below.
+> **Migrations are not run during `vercel-build`.** `server/prisma.config.ts` falls back to `''` when DB URLs are absent on the build host, and running `migrate deploy` inside a serverless build is an anti-pattern. Apply migrations out-of-band — see *Database Migrations* below.
 
 ### Entry Point
 
@@ -90,11 +113,16 @@ This file exports the Express app as a Vercel serverless function handler. All r
 
 The Prisma Client uses a singleton pattern to avoid re-initialization on warm invocations:
 
-```typescript
-// lib/prisma.ts — singleton prevents multiple instances
-const globalForPrisma = globalThis as unknown as { prisma: PrismaClient };
-export const prisma = globalForPrisma.prisma || new PrismaClient();
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = prisma;
+```javascript
+const globalForPrisma = globalThis;
+const existing = globalForPrisma.__delipucashPrisma;
+const bundle = existing || createPrismaInstance(); // pg.Pool + PrismaPg adapter
+if (!existing) {
+  globalForPrisma.__delipucashPrisma = bundle;
+}
+const prisma = bundle.client;
+export async function disconnectPrisma() { /* disconnects client and ends pool */ }
+export default prisma;
 ```
 
 ## Database Migrations
@@ -105,34 +133,26 @@ Migrations are **not** applied during `vercel-build` — run them out-of-band (m
 dedicated deploy step) against the production database:
 
 ```bash
-# From server/ directory
-DATABASE_URL="postgresql://..." bunx prisma migrate deploy
+cd server && DATABASE_URL="postgresql://..." npx prisma migrate deploy
 ```
 
 ### Creating New Migrations
 
+Development only — never run `migrate dev` against production:
+
 ```bash
-# Development only — never run migrate dev against production
-cd server
-bunx prisma migrate dev --name describe_your_change
+cd server && npx prisma migrate dev --name describe_your_change
 ```
 
 ### Migration History
 
-The project has 14 migrations tracking schema evolution. See [Database Guide](../backend/database.md) for details.
+The project has 44 migrations tracking schema evolution. See [Database Guide](../backend/database.md) for details.
 
 ## CORS Configuration
 
-CORS is configured in the Express middleware chain:
+CORS is configured in `server/config/corsOptions.ts` using an explicit allowlist: `PROD_ORIGINS` (`https://delipucash-latest.vercel.app`, Netlify origin), `DEV_ORIGINS` (`localhost`/`127.0.0.1` ports `3000` and `8081`) when not in production, plus optional `FRONTEND_URL` and `NETLIFY_URL` env origins. Unknown origins are rejected with HTTP `403`.
 
-```typescript
-app.use(cors({
-  origin: process.env.FRONTEND_URL || '*',
-  credentials: true,
-}));
-```
-
-Set `FRONTEND_URL` in Vercel environment variables to restrict origins in production.
+Set `FRONTEND_URL` in Vercel environment variables when adding a custom web origin in production.
 
 ## SSE Considerations
 
@@ -160,14 +180,14 @@ The SSE implementation stores events in the `SSEEvent` database table, enabling 
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /api/health` | Quick health check |
-| `GET /api/health/health` | Comprehensive check (includes DB connectivity) |
+| `GET /api/health/ready` | Readiness check (includes DB connectivity & latency) |
 | `GET /api/health/ping` | Simple ping/pong |
 
 ## Troubleshooting
 
 ### Common Issues
 
-**Migration fails during build**
+**Migration fails out-of-band**
 - Ensure `DATABASE_URL` and `DIRECT_DATABASE_URL` are set in Vercel environment variables
 - `DIRECT_DATABASE_URL` should bypass connection pooling (direct connection) for migrations
 
@@ -177,8 +197,7 @@ The SSE implementation stores events in the `SSEEvent` database table, enabling 
 - Consider Vercel's "Always On" or "Fluid Compute" for latency-sensitive endpoints
 
 **CORS errors**
-- Verify `FRONTEND_URL` matches the mobile app's API base URL
-- For development, temporarily set to `*` or add the dev URL
+- Verify the request origin is listed in `PROD_ORIGINS` / `DEV_ORIGINS` (`server/config/corsOptions.ts`) or matches `FRONTEND_URL` / `NETLIFY_URL`
 
 **Function timeout (60s)**
 - File uploads: Use presigned URLs (client uploads directly to R2)
