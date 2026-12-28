@@ -1,6 +1,6 @@
 import React from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, renderHook, act, waitFor } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { CreditCard } from 'lucide-react-native';
@@ -16,6 +16,8 @@ import { QuickActions } from '@/components/home/QuickActions';
 import { RewardSettingsSheet } from '@/components/profile/RewardSettingsSheet';
 import { SubscriptionSettingsSheet } from '@/components/profile/SubscriptionSettingsSheet';
 import { RewardProgress } from '@/components/feed/GamificationComponents';
+import { useSubmitQuestionResponse } from '@/services/questionHooks';
+import { queryKeys } from '@/services/hooks';
 
 const mockFetchBillingStatus = jest.fn(() =>
   Promise.resolve({
@@ -334,5 +336,44 @@ describe('Emulator regression fixes', () => {
     );
     expect(ineligible.queryByRole('button', { name: 'Redeem reward' })).toBeNull();
     expect(ineligible.getByText('300 pts to UGX 1,000')).toBeTruthy();
+  });
+
+  it('invalidates queryKeys.user when useSubmitQuestionResponse settles', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        success: true,
+        data: {
+          response: { id: 'resp-1', responseText: 'My answer', userId: 'admin-1', questionId: 'q-1' },
+          rewardEarned: 50,
+        },
+      }),
+    }) as unknown as typeof fetch;
+
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, gcTime: 0 },
+        mutations: { gcTime: 0 },
+      },
+    });
+    activeClients.push(client);
+    const invalidateSpy = jest.spyOn(client, 'invalidateQueries');
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    try {
+      const { result } = renderHook(() => useSubmitQuestionResponse(), { wrapper });
+      await act(async () => {
+        await result.current.mutateAsync({ questionId: 'q-1', responseText: 'My answer' });
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.user });
+    } finally {
+      global.fetch = origFetch;
+      invalidateSpy.mockRestore();
+    }
   });
 });
