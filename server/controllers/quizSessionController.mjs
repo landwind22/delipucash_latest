@@ -210,7 +210,7 @@ export const updateUserPoints = async (req, res) => {
 
 export const saveQuizSession = async (req, res) => {
   const userId = req.user.id;
-  const { answers = [], startedAt, completedAt } = req.body || {};
+  const { sessionId: rawSessionId, answers = [], startedAt, completedAt } = req.body || {};
 
   if (!Array.isArray(answers) || answers.length > MAX_QUIZ_LIMIT) {
     return res.status(400).json({
@@ -299,7 +299,11 @@ export const saveQuizSession = async (req, res) => {
   }
 
   const awardedPoints = Math.min(rawAwardedPoints, MAX_POINTS_PER_SESSION);
-  const sessionId = `quiz_${crypto.randomUUID()}`;
+  const sessionId =
+    typeof rawSessionId === 'string' && /^[a-zA-Z0-9_-]{8,64}$/.test(rawSessionId)
+      ? rawSessionId
+      : `quiz_${crypto.randomUUID()}`;
+  let replayed = false;
 
   if (awardedPoints > 0) {
     await prisma.$transaction(async (tx) => {
@@ -309,10 +313,12 @@ export const saveQuizSession = async (req, res) => {
         entryType: 'CREDIT_REWARD_QUESTION',
         referenceType: 'QuizSession',
         referenceId: sessionId,
-        idempotencyKey: `quiz:session:${sessionId}`,
+        idempotencyKey: `quiz:session:${userId}:${sessionId}`,
         description: `Quiz session (${sessionId})`,
       });
-      if (!credit.replayed) {
+      if (credit.replayed) {
+        replayed = true;
+      } else {
         await tx.appUser.update({
           where: { id: userId },
           data: { points: { increment: awardedPoints } },
@@ -327,13 +333,15 @@ export const saveQuizSession = async (req, res) => {
       }
     });
 
-    publishEvent(userId, 'quiz.completed', {
-      sessionId,
-      pointsEarned: awardedPoints,
-      correctCount,
-      incorrectCount,
-      maxStreak,
-    }).catch(() => {});
+    if (!replayed) {
+      publishEvent(userId, 'quiz.completed', {
+        sessionId,
+        pointsEarned: awardedPoints,
+        correctCount,
+        incorrectCount,
+        maxStreak,
+      }).catch(() => {});
+    }
   }
 
   return res.json({
@@ -347,6 +355,7 @@ export const saveQuizSession = async (req, res) => {
     averageTimePerQuestion: timedAnswers > 0 ? totalTimeTaken / timedAnswers : 0,
     startedAt: startedAt || null,
     completedAt: completedAt || new Date().toISOString(),
+    replayed,
   });
 };
 

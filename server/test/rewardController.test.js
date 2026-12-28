@@ -50,8 +50,8 @@ mock.module('../lib/rewardConfig.mjs', {
 mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } });
 mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
 mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
-let send2FACodeImpl = async () => ({ success: true });
-mock.module('../lib/emailService.mjs', { exports: { send2FACode: (...args) => send2FACodeImpl(...args) } });
+let sendMomoCodeImpl = async () => ({ success: true });
+mock.module('../lib/emailService.mjs', { exports: { sendMomoVerificationCode: (...args) => sendMomoCodeImpl(...args) } });
 let ledgerCreditReplayed = false;
 const ledgerCreditCalls = [];
 mock.module('../lib/ledger.ts', {
@@ -101,7 +101,7 @@ beforeEach(() => {
   ledgerCreditReplayed = false;
   mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
   airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
-  send2FACodeImpl = async () => ({ success: true });
+  sendMomoCodeImpl = async () => ({ success: true });
   prismaMock.appUser.findUnique = mock.fn(async () => ({
     email: 'u@example.com',
     verifiedMomoNumbers: ['256770000001'],
@@ -241,7 +241,7 @@ test('sendPhoneVerificationCode rejects missing email and SMTP delivery failure 
     updates.push(args.data);
     return {};
   });
-  send2FACodeImpl = async () => ({ success: false });
+  sendMomoCodeImpl = async () => ({ success: false });
 
   const resSmtpFail = makeRes();
   await sendPhoneVerificationCode({ user: { id: 'u-1' }, body: { phoneNumber: '0770000001' } }, resSmtpFail);
@@ -250,6 +250,20 @@ test('sendPhoneVerificationCode rejects missing email and SMTP delivery failure 
   assert.equal(updates[0].twoFactorAttempts, 0);
   assert.equal(updates[1].twoFactorCode, null);
   assert.equal(updates[1].twoFactorCodeExpiry, null);
+
+  let capturedArgs = null;
+  sendMomoCodeImpl = async (...args) => {
+    capturedArgs = args;
+    return { success: true };
+  };
+  const resOk = makeRes();
+  await sendPhoneVerificationCode({ user: { id: 'u-1' }, body: { phoneNumber: '0770000001' } }, resOk);
+  assert.equal(resOk.statusCode, 200);
+  assert.equal(resOk.body.success, true);
+  assert.equal(capturedArgs?.[0], 'u@example.com');
+  assert.equal(capturedArgs?.[2], 'Test');
+  assert.match(String(capturedArgs?.[3] || ''), /\*\*\*/);
+  assert.equal(capturedArgs?.[4], 3);
 });
 
 test('verifyPhone locks account after 5 failed OTP attempts', async () => {
