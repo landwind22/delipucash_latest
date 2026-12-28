@@ -591,26 +591,28 @@ export const getTrendingVideos = async (req, res) => {
     if (cachedPayload) return res.json(cachedPayload);
 
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-
-    // Build where clause with optional locale filters + quality gate
-    const where = {
-      createdAt: { gte: sevenDaysAgo },
-      views: { gte: MIN_TRENDING_VIEWS },
+    const localeFilter = {
       ...(country && { country }),
       ...(language && { language }),
     };
-
-    // Fetch blocked users, feedback, and active livestreams for safety filtering + live badges
-    const [videos, total, activeLivestreams, userLikes, userBookmarks, blockedUsers, userFeedback] = await Promise.all([
+    const fetchCandidates = (whereClause, orderByClause) =>
       prisma.video.findMany({
-        where,
+        where: whereClause,
         include: {
           user: { select: { id: true, firstName: true, lastName: true, avatar: true, followersCount: true } },
         },
-        take: Math.min(limit * 5, 250), // Extra headroom for per-creator cap
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.video.count({ where }),
+        take: Math.min(limit * 5, 250),
+        orderBy: orderByClause,
+      });
+
+    const weeklyWhere = {
+      createdAt: { gte: sevenDaysAgo },
+      views: { gte: MIN_TRENDING_VIEWS },
+      ...localeFilter,
+    };
+
+    const [initialVideos, activeLivestreams, userLikes, userBookmarks, blockedUsers, userFeedback] = await Promise.all([
+      fetchCandidates(weeklyWhere, { createdAt: 'desc' }),
       prisma.livestream.findMany({ where: { status: 'live' }, select: { userId: true, sessionId: true } }),
       authUserId
         ? prisma.videoLike.findMany({ where: { userId: authUserId }, select: { videoId: true } })
@@ -629,15 +631,41 @@ export const getTrendingVideos = async (req, res) => {
         : Promise.resolve([]),
     ]);
 
+    let videos = initialVideos;
+    let usedAllTimeFallback = false;
+
+    if (videos.length === 0) {
+      usedAllTimeFallback = true;
+      videos = await fetchCandidates(
+        { views: { gte: MIN_TRENDING_VIEWS }, ...localeFilter },
+        [{ views: 'desc' }, { createdAt: 'desc' }],
+      );
+      if (videos.length === 0) {
+        videos = await fetchCandidates(
+          localeFilter,
+          [{ views: 'desc' }, { createdAt: 'desc' }],
+        );
+      }
+    }
+
     const liveUserMap = new Map(activeLivestreams.map(ls => [ls.userId, ls.sessionId]));
     const likedSet = new Set(userLikes.map(l => l.videoId));
     const bookmarkedSet = new Set(userBookmarks.map(b => b.videoId));
     const blockedSet = new Set(blockedUsers.map(b => b.blockedId));
     const hiddenVideoIds = new Set(userFeedback.filter(f => f.action === 'not_interested').map(f => f.videoId));
 
-    // Resolve hide_creator feedback: map video IDs → creator IDs via the fetched videos
     const hideCreatorVideoIds = userFeedback.filter(f => f.action === 'hide_creator').map(f => f.videoId);
     const videoToCreatorMap = new Map(videos.map(v => [v.id, v.userId]));
+    const unresolvedHideIds = hideCreatorVideoIds.filter(vid => !videoToCreatorMap.has(vid));
+    if (unresolvedHideIds.length > 0) {
+      const hiddenMeta = await prisma.video.findMany({
+        where: { id: { in: unresolvedHideIds } },
+        select: { id: true, userId: true },
+      });
+      for (const row of hiddenMeta) {
+        videoToCreatorMap.set(row.id, row.userId);
+      }
+    }
     const hiddenCreatorIds = new Set(
       hideCreatorVideoIds.map(vid => videoToCreatorMap.get(vid)).filter(Boolean),
     );
@@ -664,26 +692,34 @@ export const getTrendingVideos = async (req, res) => {
           (completionRate * 40);
         const normalizedEngagement = engagementScore / Math.sqrt(followerCount + 1);
         const trendingScore = normalizedEngagement / Math.pow(hoursAge + 2, 1.5);
-        let trendingReason = 'popular_this_week';
-        if (shareRate > 0.1) trendingReason = 'viral_shares';
-        else if (completionRate > 0.5) trendingReason = 'high_completion';
-        else if (hoursAge < 12 && engagementScore > 50) trendingReason = 'rapid_engagement';
-        else if (followerCount < 50 && trendingScore > 5) trendingReason = 'rising_creator';
+        let trendingReason = usedAllTimeFallback ? 'all_time_popular' : 'popular_this_week';
+        if (!usedAllTimeFallback) {
+          if (shareRate > 0.1) trendingReason = 'viral_shares';
+          else if (completionRate > 0.5) trendingReason = 'high_completion';
+          else if (hoursAge < 12 && engagementScore > 50) trendingReason = 'rapid_engagement';
+          else if (followerCount < 50 && trendingScore > 5) trendingReason = 'rising_creator';
+        }
         return { video, trendingScore, trendingReason };
       });
 
     scored.sort((a, b) => b.trendingScore - a.trendingScore);
 
     const creatorCounts = new Map();
-    const capped = scored.filter(({ video }) => {
-      const count = creatorCounts.get(video.userId) || 0;
-      if (count >= MAX_VIDEOS_PER_CREATOR_TRENDING) return false;
-      creatorCounts.set(video.userId, count + 1);
-      return true;
-    });
+    const capped = [];
+    const overflow = [];
+    for (const entry of scored) {
+      const count = creatorCounts.get(entry.video.userId) || 0;
+      if (count >= MAX_VIDEOS_PER_CREATOR_TRENDING) {
+        overflow.push(entry);
+        continue;
+      }
+      creatorCounts.set(entry.video.userId, count + 1);
+      capped.push(entry);
+    }
+    capped.push(...overflow);
 
     const pagedSlice = capped.slice(skip, skip + limit);
-    const totalPages = Math.ceil(Math.min(capped.length, total) / limit);
+    const totalPages = Math.ceil(capped.length / limit);
 
     // Presign ONLY the sliced page (not all 250 candidates).
     const cleanPaged = await Promise.all(
@@ -1823,9 +1859,13 @@ export const getPersonalizedVideos = async (req, res) => {
       }),
     ]);
 
-    // Safety sets
     const blockedSet = new Set(blockedUsers.map(b => b.blockedId));
     const hiddenVideoIds = new Set(userFeedback.filter(f => f.action === 'not_interested').map(f => f.videoId));
+    const hideCreatorVideoIds = userFeedback.filter(f => f.action === 'hide_creator').map(f => f.videoId);
+    const hiddenCreatorRows = hideCreatorVideoIds.length > 0
+      ? await prisma.video.findMany({ where: { id: { in: hideCreatorVideoIds } }, select: { userId: true } })
+      : [];
+    const hiddenCreatorIds = new Set(hiddenCreatorRows.map(v => v.userId));
     const followedCreatorIds = new Set(explicitFollows.map(f => f.followingId));
 
     // Cold-start tier based on event count
@@ -1861,7 +1901,7 @@ export const getPersonalizedVideos = async (req, res) => {
     const interactedCreators = new Set([...preferredCreators, ...followedCreatorIds]);
 
     // Fetch candidates (5x limit for scoring headroom + diversity enforcement)
-    const [candidates, total, activeLivestreams, userLikes, userBookmarks] = await Promise.all([
+    const [candidates, activeLivestreams, userLikes, userBookmarks] = await Promise.all([
       prisma.video.findMany({
         where: {
           ...baseWhere,
@@ -1871,7 +1911,6 @@ export const getPersonalizedVideos = async (req, res) => {
         orderBy: { createdAt: 'desc' },
         take: limit * 5,
       }),
-      prisma.video.count(baseWhere ? { where: baseWhere } : undefined),
       prisma.livestream.findMany({ where: { status: 'live' }, select: { userId: true, sessionId: true } }),
       prisma.videoLike.findMany({ where: { userId: authUserId }, select: { videoId: true } }),
       prisma.videoBookmark.findMany({ where: { userId: authUserId }, select: { videoId: true } }),
@@ -1882,10 +1921,10 @@ export const getPersonalizedVideos = async (req, res) => {
     const bookmarkedSet = new Set(userBookmarks.map(b => b.videoId));
     const now = Date.now();
 
-    // Filter out hidden content
     const filteredCandidates = candidates.filter(video => {
       if (hiddenVideoIds.has(video.id)) return false;
       if (blockedSet.has(video.userId)) return false;
+      if (hiddenCreatorIds.has(video.userId)) return false;
       return true;
     });
 
@@ -1920,38 +1959,54 @@ export const getPersonalizedVideos = async (req, res) => {
 
     scored.sort((a, b) => b.score - a.score);
 
-    // Cold-start bandit: reserve slots for exploration
     let finalVideos;
     if (isColdStart) {
-      // 50% explore (unseen creators) + 50% top scored
-      const exploreVideos = scored.filter(s => !interactedCreators.has(s.video.userId));
+      const exploreVideos = scored
+        .filter(s => !interactedCreators.has(s.video.userId))
+        .map(s => ({ ...s, recommendationReason: 'new_creator_spotlight' }));
       const topVideos = scored.filter(s => interactedCreators.has(s.video.userId) || preferredCreators.has(s.video.userId));
       const halfLimit = Math.floor(limit / 2);
-      finalVideos = [
-        ...exploreVideos.slice(0, halfLimit).map(s => ({ ...s, recommendationReason: 'new_creator_spotlight' })),
-        ...topVideos.slice(0, limit - halfLimit),
-      ];
+      const selected = [];
+      const selectedIds = new Set();
+      for (const candidate of [...exploreVideos.slice(0, halfLimit), ...topVideos.slice(0, limit - halfLimit), ...exploreVideos.slice(halfLimit), ...scored]) {
+        if (selectedIds.has(candidate.video.id)) continue;
+        selectedIds.add(candidate.video.id);
+        selected.push(candidate);
+      }
+      finalVideos = selected;
     } else if (isWarmStart) {
-      // 30% explore + 70% personalized
       const exploreCount = Math.floor(limit * 0.3);
       const exploreVideos = scored.filter(s => !interactedCreators.has(s.video.userId));
       const topVideos = scored.filter(s => interactedCreators.has(s.video.userId) || s.score > 0);
-      finalVideos = [
-        ...topVideos.slice(0, limit - exploreCount),
+      const selected = [];
+      const selectedIds = new Set();
+      for (const candidate of [
+        ...topVideos.slice(0, Math.max(0, limit - exploreCount)),
         ...exploreVideos.slice(0, exploreCount).map(s => ({ ...s, recommendationReason: 'new_creator_spotlight' })),
-      ];
+        ...scored,
+      ]) {
+        if (selectedIds.has(candidate.video.id)) continue;
+        selectedIds.add(candidate.video.id);
+        selected.push(candidate);
+      }
+      finalVideos = selected;
     } else {
       finalVideos = scored;
     }
 
-    // Diversity enforcement: max N videos per creator in a single page
     const creatorCounts = new Map();
-    const diverseVideos = finalVideos.filter(({ video }) => {
-      const count = creatorCounts.get(video.userId) || 0;
-      if (count >= MAX_VIDEOS_PER_CREATOR_PERSONALIZED) return false;
-      creatorCounts.set(video.userId, count + 1);
-      return true;
-    });
+    const diverseVideos = [];
+    const overflowVideos = [];
+    for (const entry of finalVideos) {
+      const count = creatorCounts.get(entry.video.userId) || 0;
+      if (count >= MAX_VIDEOS_PER_CREATOR_PERSONALIZED) {
+        overflowVideos.push(entry);
+        continue;
+      }
+      creatorCounts.set(entry.video.userId, count + 1);
+      diverseVideos.push(entry);
+    }
+    diverseVideos.push(...overflowVideos);
 
     const paged = diverseVideos.slice(skip, skip + limit);
 
@@ -1967,11 +2022,11 @@ export const getPersonalizedVideos = async (req, res) => {
       });
     }));
 
-    const totalPages = Math.ceil(total / limit);
+    const totalPages = Math.ceil(diverseVideos.length / limit);
     res.json({
       success: true,
       data: formattedVideos,
-      pagination: { page, limit, total, totalPages, hasMore: diverseVideos.length > skip + limit },
+      pagination: { page, limit, total: diverseVideos.length, totalPages, hasMore: diverseVideos.length > skip + limit },
     });
   } catch (error) {
     console.error('VideoController: getPersonalizedVideos - Error:', error);
@@ -1996,22 +2051,23 @@ export const searchVideos = async (req, res) => {
       return res.json({ success: true, data: [], pagination: { page, limit, total: 0, totalPages: 0, hasMore: false } });
     }
 
+    const qLower = q.toLowerCase();
     const searchWhere = {
       OR: [
         { title: { contains: q, mode: 'insensitive' } },
         { description: { contains: q, mode: 'insensitive' } },
+        { topicTags: { has: qLower } },
+        { user: { firstName: { contains: q, mode: 'insensitive' } } },
+        { user: { lastName: { contains: q, mode: 'insensitive' } } },
       ],
     };
 
-    const [videos, total, userLikes, userBookmarks] = await Promise.all([
+    const [videos, userLikes, userBookmarks] = await Promise.all([
       prisma.video.findMany({
         where: searchWhere,
         include: { user: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: limit * 2, // Over-fetch for relevance re-ranking
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
-      prisma.video.count({ where: searchWhere }),
       authUserId
         ? prisma.videoLike.findMany({ where: { userId: authUserId }, select: { videoId: true } })
         : Promise.resolve([]),
@@ -2022,17 +2078,19 @@ export const searchVideos = async (req, res) => {
 
     const likedSet = new Set(userLikes.map(l => l.videoId));
     const bookmarkedSet = new Set(userBookmarks.map(b => b.videoId));
-    const qLower = q.toLowerCase();
 
-    // Client-side relevance scoring (avoids raw SQL portability issues)
     const scored = await Promise.all(videos.map(async (video) => {
       const title = (video.title || '').toLowerCase();
       const desc = (video.description || '').toLowerCase();
+      const tags = Array.isArray(video.topicTags) ? video.topicTags.map(t => String(t).toLowerCase()) : [];
+      const creatorName = `${video.user?.firstName || ''} ${video.user?.lastName || ''}`.trim().toLowerCase();
       let relevance = 0;
       if (title === qLower) relevance = 100;
       else if (title.startsWith(qLower)) relevance = 90;
       else if (title.includes(qLower)) relevance = 70;
       else if (desc.startsWith(qLower)) relevance = 50;
+      else if (tags.includes(qLower) || tags.some(t => t.includes(qLower))) relevance = 45;
+      else if (creatorName.includes(qLower)) relevance = 40;
       else if (desc.includes(qLower)) relevance = 30;
 
       const signed = await signVideoUrls(video);
@@ -2045,8 +2103,14 @@ export const searchVideos = async (req, res) => {
       };
     }));
 
-    scored.sort((a, b) => b._relevance - a._relevance || 0);
-    const paged = scored.slice(0, limit).map(({ _relevance, ...video }) => video);
+    scored.sort(
+      (a, b) =>
+        b._relevance - a._relevance ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+        String(b.id).localeCompare(String(a.id)),
+    );
+    const total = scored.length;
+    const paged = scored.slice(skip, skip + limit).map(({ _relevance, ...video }) => video);
     const totalPages = Math.ceil(total / limit);
 
     res.json({
