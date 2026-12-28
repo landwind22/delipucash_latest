@@ -15,6 +15,7 @@ import { getServerBaseUrl, isProduction } from '../lib/env.ts';
 import { isValidUuid } from '../lib/validation.ts';
 import { logger } from '../lib/logger.ts';
 import { recordPointsCredit, recordPointsAdjustment } from '../lib/ledger.ts';
+import { CLEARED_APPLE_ATTEST_DATA } from '../lib/deviceAttestation.ts';
 
 const BCRYPT_ROUNDS = 12;
 const DUMMY_PASSWORD_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEe.1Y6g0z7iN/8g1i6c7m4fZ6h7f4wX9kW';
@@ -358,6 +359,7 @@ export const requestAccountDeletion = async (req, res) => {
         expoPushToken: null,
         verifiedMomoNumbers: null,
         privacySettings: null,
+        ...CLEARED_APPLE_ATTEST_DATA,
       },
     });
 
@@ -633,6 +635,9 @@ export const signOut = async (req, res) => {
   const bearerToken = req.headers.authorization?.startsWith('Bearer ')
     ? req.headers.authorization.slice(7)
     : null;
+  const rawAppleKeyId =
+    typeof req.body?.appleAttestKeyId === 'string' ? req.body.appleAttestKeyId.trim() : '';
+  let appleAttestUnbound = !rawAppleKeyId;
 
   try {
     if (sid) {
@@ -651,11 +656,23 @@ export const signOut = async (req, res) => {
         data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
       });
     }
+
+    if (userId && rawAppleKeyId) {
+      await prisma.appUser.updateMany({
+        where: { id: userId, appleAttestKeyId: rawAppleKeyId },
+        data: { ...CLEARED_APPLE_ATTEST_DATA },
+      });
+      appleAttestUnbound = true;
+    }
   } catch (err) {
     logger.warn({ err: err.message, userId }, 'signout_session_cleanup_failed');
   }
 
-  return res.status(200).json({ success: true, message: 'Signed out successfully' });
+  return res.status(200).json({
+    success: true,
+    message: 'Signed out successfully',
+    ...(rawAppleKeyId ? { appleAttestUnbound } : {}),
+  });
 };
 
 async function syncFeatureSubscriptionStatus(req, res, featureType, statusField) {

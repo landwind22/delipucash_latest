@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { AuthData, AuthMode, AuthResponse, LoginCredentials, SignupCredentials, initializeAuth, useAuthModal, useAuthStore } from "./store";
-import { useLoginMutation, useSignupMutation } from "@/services/authHooks";
+import { AUTH_API_BASE, useLoginMutation, useSignupMutation } from "@/services/authHooks";
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { API_ROUTES } from "@/services/api";
+import { clearStoredAppleAttestKey, getStoredAppleAttestKey } from "@/services/deviceAttestation";
 import { purchasesService } from "@/services/purchasesService";
 import { useAdEventQueueStore } from "@/store/AdEventQueueStore";
 import { useAdUIStore } from "@/store/AdUIStore";
@@ -148,19 +149,40 @@ export const useAuth = (): UseAuthResult => {
   }, [open]);
 
   const signOut = useCallback((): void => {
-    // Best-effort server-side signout (invalidates refresh token on server)
     const currentAuth = useAuthStore.getState().auth;
+    const signedOutUserId = currentAuth?.user?.id;
     if (currentAuth?.token) {
-      const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://delipucash-latest.vercel.app';
-      const apiBase = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
-      fetch(`${apiBase}${API_ROUTES.auth.logout}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${currentAuth.token}`,
-        },
-      }).catch(() => {
-        // Ignore — signout should always succeed locally
+      (async () => {
+        let appleAttestKeyId: string | null = null;
+        if (Platform.OS === 'ios' && signedOutUserId) {
+          try {
+            appleAttestKeyId = await getStoredAppleAttestKey(signedOutUserId);
+          } catch (err) {
+            if (__DEV__) {
+              console.warn('[useAuth] Failed to read Apple App Attest key on signOut', err);
+            }
+          }
+        }
+        const response = await fetch(`${AUTH_API_BASE}${API_ROUTES.auth.logout}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${currentAuth.token}`,
+          },
+          ...(appleAttestKeyId ? { body: JSON.stringify({ appleAttestKeyId }) } : {}),
+        });
+        if (Platform.OS === 'ios' && signedOutUserId && appleAttestKeyId && response.ok) {
+          const payload = (await response.json().catch(() => null)) as
+            | { appleAttestUnbound?: boolean }
+            | null;
+          if (payload?.appleAttestUnbound === true) {
+            await clearStoredAppleAttestKey(signedOutUserId);
+          }
+        }
+      })().catch((err) => {
+        if (__DEV__) {
+          console.warn('[useAuth] Server signOut cleanup failed', err);
+        }
       });
     }
 

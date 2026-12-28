@@ -14,12 +14,14 @@
  */
 
 import { useCallback, useRef } from 'react';
+import { Platform } from 'react-native';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { rewardsApi } from './api';
 import { queryKeys } from './hooks';
 import { transactionQueryKeys } from './transactionHooks';
 import { configKeys, DEFAULT_CONFIG, pointsToUgx, type RewardConfig } from './configHooks';
-import { getDeviceAttestationHeaders } from './deviceAttestation';
+import { clearStoredAppleAttestKey, getDeviceAttestationHeaders } from './deviceAttestation';
+import { useAuthStore } from '@/utils/auth/store';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { useSSEStore } from '@/store/SSEStore';
 
@@ -193,7 +195,7 @@ export function useRedeem() {
 
       const attestationHeaders = await getDeviceAttestationHeaders();
 
-      const response = await rewardsApi.redeem({
+      let response = await rewardsApi.redeem({
         pointsToRedeem: data.pointsToRedeem,
         cashValue: data.cashValue,
         provider: data.provider.toUpperCase(),
@@ -202,6 +204,29 @@ export function useRedeem() {
         idempotencyKey: key,
         extraHeaders: attestationHeaders,
       });
+
+      const initialPayload = (response.data && typeof response.data === 'object'
+        ? response.data
+        : undefined) as Record<string, unknown> | undefined;
+      const currentUserId = useAuthStore.getState().auth?.user?.id;
+      if (
+        !response.success &&
+        Platform.OS === 'ios' &&
+        initialPayload?.reason === 'device_key_not_registered' &&
+        currentUserId
+      ) {
+        await clearStoredAppleAttestKey(currentUserId);
+        const refreshedHeaders = await getDeviceAttestationHeaders();
+        response = await rewardsApi.redeem({
+          pointsToRedeem: data.pointsToRedeem,
+          cashValue: data.cashValue,
+          provider: data.provider.toUpperCase(),
+          phoneNumber: data.phoneNumber,
+          type: data.type,
+          idempotencyKey: key,
+          extraHeaders: refreshedHeaders,
+        });
+      }
 
       if (!response.success) {
         const payload = (response.data && typeof response.data === 'object'

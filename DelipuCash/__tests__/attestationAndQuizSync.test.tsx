@@ -6,11 +6,13 @@ import * as SecureStore from 'expo-secure-store';
 import {
   clearStoredAppleAttestKey,
   getDeviceAttestationHeaders,
+  getStoredAppleAttestKey,
   initializeDeviceAttestation,
   registerDeviceAttestationProvider,
   utf8ToStrictBase64,
 } from '@/services/deviceAttestation';
 import { attestationApi, api, API_ROUTES } from '@/services/api';
+import { useDeleteAccountMutation } from '@/services/authHooks';
 import { useSaveQuizSession, quizQueryKeys } from '@/services/quizApi';
 import { useAuthStore } from '@/utils/auth/store';
 import type { AppUser } from '@/types';
@@ -210,6 +212,39 @@ describe('services/deviceAttestation', () => {
     expect(challengeSpy).not.toHaveBeenCalled();
     expect(headers).toEqual({ 'X-Client-Platform': 'android' });
   });
+
+  it('getStoredAppleAttestKey reads from SecureStore and in-memory cache', async () => {
+    (SecureStore.getItemAsync as jest.Mock).mockResolvedValue('stored-key-99');
+    expect(await getStoredAppleAttestKey('user:123')).toBe('stored-key-99');
+    expect(SecureStore.getItemAsync).toHaveBeenCalledWith('delipucash_apple_attest_key_user_123');
+    expect(await getStoredAppleAttestKey('')).toBeNull();
+  });
+
+  it('persists Apple App Attest key to user-scoped SecureStore even if user signed out mid-registration', async () => {
+    setPlatform('ios');
+    (nativeAttestation.isNativeAttestationSupported as jest.Mock).mockReturnValue(true);
+    (SecureStore.getItemAsync as jest.Mock).mockResolvedValue(null);
+    (nativeAttestation.generateAppleKey as jest.Mock).mockResolvedValue('race-key');
+    (nativeAttestation.attestAppleKey as jest.Mock).mockResolvedValue('race-att');
+    (nativeAttestation.generateAppleAssertion as jest.Mock).mockResolvedValue('race-assert');
+
+    jest.spyOn(attestationApi, 'getChallenge').mockResolvedValue({
+      success: true,
+      data: { success: true, challenge: 'race-ch', nonce: 'n', expiresInSeconds: 300 },
+    });
+    jest.spyOn(attestationApi, 'registerAppleKey').mockImplementation(async () => {
+      useAuthStore.setState({ auth: null, isReady: true });
+      return {
+        success: true,
+        data: { success: true, keyId: 'race-key', environment: 'production' },
+      };
+    });
+
+    initializeDeviceAttestation();
+    await getDeviceAttestationHeaders();
+
+    expect(SecureStore.setItemAsync).toHaveBeenCalledWith('delipucash_apple_attest_key_user_123', 'race-key');
+  });
 });
 
 describe('services/quizApi authenticated saveQuizSession flow', () => {
@@ -257,8 +292,43 @@ describe('services/quizApi authenticated saveQuizSession flow', () => {
     });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: quizQueryKeys.sessions('u-1') });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: quizQueryKeys.userPoints('u-1') });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['quiz', 'questions'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['user'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['rewards'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['transactions'] });
+  });
+
+  it('useDeleteAccountMutation clears stored Apple App Attest key even if auth clears in flight', async () => {
+    useAuthStore.setState({
+      auth: { token: 'tok-del', refreshToken: 'ref-del', user: TEST_USER },
+      isReady: true,
+    });
+    (SecureStore.isAvailableAsync as jest.Mock).mockResolvedValue(true);
+    const mockDeleteResponse: Response = {
+      ok: true,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ success: true, message: 'Scheduled for deletion', refundedPoints: 0 }),
+    } as Response;
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async () => {
+      useAuthStore.setState({ auth: null, isReady: true });
+      return mockDeleteResponse;
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useDeleteAccountMutation(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({ password: 'Password123' });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('delipucash_apple_attest_key_user_123');
+    expect(useAuthStore.getState().auth).toBeNull();
+    fetchSpy.mockRestore();
   });
 });

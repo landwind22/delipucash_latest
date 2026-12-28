@@ -37,6 +37,7 @@ export interface SaveQuizSessionResponse {
   averageTimePerQuestion: number;
   startedAt: string | null;
   completedAt: string;
+  skippedAlreadyAttempted?: number;
   replayed?: boolean;
 }
 
@@ -222,6 +223,7 @@ export function useSaveQuizSession(): UseMutationResult<
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: quizQueryKeys.sessions(data.userId) });
       queryClient.invalidateQueries({ queryKey: quizQueryKeys.userPoints(data.userId) });
+      queryClient.invalidateQueries({ queryKey: ['quiz', 'questions'] });
       queryClient.invalidateQueries({ queryKey: ['user'] });
       queryClient.invalidateQueries({ queryKey: ['rewards'] });
       queryClient.invalidateQueries({ queryKey: ['transactions'] });

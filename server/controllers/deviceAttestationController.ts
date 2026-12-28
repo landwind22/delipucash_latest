@@ -103,8 +103,12 @@ export const registerAppleAttestKey: RequestHandler = async (req, res) => {
   }
 
   try {
-    await prisma.appUser.update({
-      where: { id: userId },
+    const bound = await prisma.appUser.updateMany({
+      where: {
+        id: userId,
+        deletedAt: null,
+        OR: [{ appleAttestKeyId: null }, { appleAttestKeyId: result.keyId }],
+      },
       data: {
         appleAttestKeyId: result.keyId,
         appleAttestPublicKey: result.publicKeyPem,
@@ -113,6 +117,14 @@ export const registerAppleAttestKey: RequestHandler = async (req, res) => {
         appleAttestVerifiedAt: new Date(),
       },
     });
+    if (bound.count !== 1) {
+      res.status(409).json({
+        success: false,
+        code: 'KEY_ALREADY_BOUND',
+        message: 'A different App Attest key is already bound to this account or the account is unavailable.',
+      });
+      return;
+    }
   } catch (err) {
     if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'P2002') {
       res.status(409).json({
