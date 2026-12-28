@@ -19,13 +19,14 @@
 import { PrimaryButton, StatCard } from "@/components";
 import { RewardQuestionSkeleton } from "@/components/question/QuestionSkeletons";
 import { useToast } from "@/components/ui/Toast";
-import { RewardSessionSummary, RedemptionModal, AnswerResultOverlay } from "@/components/quiz";
+import { RewardSessionSummary, RedemptionModal, AnswerResultOverlay, type RedemptionModalResult } from "@/components/quiz";
+import { useChainedModal } from "@/hooks/useChainedModal";
 import { useSSEEvent } from "@/services/sse";
 import { PostQuestionAdSlot } from "@/components/ads/PostQuestionAdSlot";
 import { SessionSummaryAd } from "@/components/ads/SessionSummaryAd";
 import { useQuizAdPlacement } from "@/hooks/useQuizAdPlacement";
 import { formatCurrency } from "@/services/api";
-import { useRedeem, extractErrorMessage } from "@/services/redemptionHooks";
+import { useRedeem, parseRedemptionError } from "@/services/redemptionHooks";
 import {
   useRewardQuestion,
   useRegularRewardQuestions,
@@ -196,6 +197,10 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
   const [isExpired, setIsExpired] = useState(false);
   const [showSessionSummary, setShowSessionSummary] = useState(false);
   const [showRedemptionModal, setShowRedemptionModal] = useState(false);
+  const {
+    scheduleAfterClose: scheduleAfterSummaryClose,
+    handleModalDismiss: handleSummaryDismiss,
+  } = useChainedModal();
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [textAnswer, setTextAnswer] = useState('');
@@ -798,7 +803,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
       type: "CASH" | "AIRTIME",
       provider: "MTN" | "AIRTEL",
       phoneNumber: string
-    ): Promise<{ success: boolean; message?: string; transactionRef?: string }> => {
+    ): Promise<RedemptionModalResult> => {
       initiateRedemption({
         points: pointsToRedeem,
         cashValue,
@@ -822,9 +827,16 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
               });
             },
             onError: (err) => {
-              const errorMsg = extractErrorMessage(err);
-              completeRedemption('', false, errorMsg);
-              resolve({ success: false, message: errorMsg });
+              const parsed = parseRedemptionError(err);
+              completeRedemption('', false, parsed.message);
+              resolve({
+                success: false,
+                message: parsed.message,
+                errorCode: parsed.code,
+                requiresVerification: parsed.requiresVerification,
+                maskedPhone: parsed.maskedPhone,
+                status: parsed.status,
+              });
             },
           },
         );
@@ -842,28 +854,34 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
   }, [refetch]);
 
   const handleRedeemCash = useCallback(() => {
-    setQuickRedeemType(undefined);
+    setQuickRedeemType('CASH');
     setQuickRedeemProvider(undefined);
     setQuickRedeemPhone(undefined);
-    setShowSessionSummary(false);
-    setShowRedemptionModal(true);
-  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
+    scheduleAfterSummaryClose(
+      () => setShowSessionSummary(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterSummaryClose, setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleRedeemAirtime = useCallback(() => {
-    setQuickRedeemType(undefined);
+    setQuickRedeemType('AIRTIME');
     setQuickRedeemProvider(undefined);
     setQuickRedeemPhone(undefined);
-    setShowSessionSummary(false);
-    setShowRedemptionModal(true);
-  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
+    scheduleAfterSummaryClose(
+      () => setShowSessionSummary(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterSummaryClose, setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleQuickRedeem = useCallback((provider: 'MTN' | 'AIRTEL', phoneNumber: string) => {
     setQuickRedeemType('CASH');
     setQuickRedeemProvider(provider);
     setQuickRedeemPhone(phoneNumber);
-    setShowSessionSummary(false);
-    setShowRedemptionModal(true);
-  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
+    scheduleAfterSummaryClose(
+      () => setShowSessionSummary(false),
+      () => setShowRedemptionModal(true),
+    );
+  }, [scheduleAfterSummaryClose, setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleContinue = useCallback(() => {
     setShowSessionSummary(false);
@@ -1509,6 +1527,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
         onRedeemAirtime={handleRedeemAirtime}
         onContinue={handleContinue}
         onClose={handleCloseSession}
+        onDismiss={handleSummaryDismiss}
         maxStreak={sessionSummary.maxStreak}
         bonusPoints={sessionSummary.bonusPoints}
         averageTime={averageTimeSeconds}

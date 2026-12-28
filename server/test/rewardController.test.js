@@ -50,7 +50,8 @@ mock.module('../lib/rewardConfig.mjs', {
 mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } });
 mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
 mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
-mock.module('../lib/emailService.mjs', { exports: { send2FACode: async () => ({ success: true }) } });
+let send2FACodeImpl = async () => ({ success: true });
+mock.module('../lib/emailService.mjs', { exports: { send2FACode: (...args) => send2FACodeImpl(...args) } });
 let ledgerCreditReplayed = false;
 const ledgerCreditCalls = [];
 mock.module('../lib/ledger.ts', {
@@ -82,7 +83,7 @@ mock.module('../controllers/paymentController.mjs', {
   },
 });
 
-const { redeemRewards, verifyPhone, claimDailyReward, getDailyRewardStatus } = await import('../controllers/rewardController.mjs');
+const { redeemRewards, sendPhoneVerificationCode, verifyPhone, claimDailyReward, getDailyRewardStatus } = await import('../controllers/rewardController.mjs');
 
 function makeRes() {
   return {
@@ -100,6 +101,7 @@ beforeEach(() => {
   ledgerCreditReplayed = false;
   mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
   airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+  send2FACodeImpl = async () => ({ success: true });
   prismaMock.appUser.findUnique = mock.fn(async () => ({
     email: 'u@example.com',
     verifiedMomoNumbers: ['256770000001'],
@@ -159,6 +161,29 @@ test('redeemRewards accepts quiz aliases (points + redemptionType)', async () =>
   assert.equal(res.body.success, true);
   assert.equal(res.body.pointsDeducted, 50);
   assert.equal(res.body.cashValue, 2000);
+  assert.match(res.body.message, /Mobile Money number/i);
+});
+
+test('redeemRewards discloses Mobile Money wallet delivery for AIRTIME redemptions', async () => {
+  let capturedReason = null;
+  mtnPayImpl = async ({ referenceId, reason }) => {
+    capturedReason = reason;
+    return { success: true, reference: referenceId };
+  };
+
+  const res = makeRes();
+  await redeemRewards(
+    {
+      user: { id: 'u-1' },
+      body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0770000001', type: 'AIRTIME', idempotencyKey: 'k-airtime-1' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.match(res.body.message, /Mobile Money wallet/i);
+  assert.match(res.body.message, /buy airtime/i);
+  assert.match(capturedReason || '', /airtime.*Mobile Money/i);
 });
 
 test('redeemRewards fails cleanly when atomic points debit returns count 0', async () => {
@@ -190,6 +215,41 @@ test('redeemRewards keeps redemption PENDING and does not refund on ambiguous pr
   assert.equal(res.statusCode, 202);
   assert.equal(capturedStatus, 'PENDING');
   assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
+});
+
+test('sendPhoneVerificationCode rejects missing email and SMTP delivery failure without returning 200', async () => {
+  prismaMock.appUser.findUnique = mock.fn(async () => ({
+    email: null,
+    firstName: 'Test',
+    twoFactorLockedUntil: null,
+    deletedAt: null,
+  }));
+  const resNoEmail = makeRes();
+  await sendPhoneVerificationCode({ user: { id: 'u-1' }, body: { phoneNumber: '0770000001' } }, resNoEmail);
+  assert.equal(resNoEmail.statusCode, 400);
+  assert.equal(resNoEmail.body.success, false);
+  assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
+
+  prismaMock.appUser.findUnique = mock.fn(async () => ({
+    email: 'u@example.com',
+    firstName: 'Test',
+    twoFactorLockedUntil: null,
+    deletedAt: null,
+  }));
+  const updates = [];
+  prismaMock.appUser.update = mock.fn(async (args) => {
+    updates.push(args.data);
+    return {};
+  });
+  send2FACodeImpl = async () => ({ success: false });
+
+  const resSmtpFail = makeRes();
+  await sendPhoneVerificationCode({ user: { id: 'u-1' }, body: { phoneNumber: '0770000001' } }, resSmtpFail);
+  assert.equal(resSmtpFail.statusCode, 502);
+  assert.equal(resSmtpFail.body.success, false);
+  assert.equal(updates[0].twoFactorAttempts, 0);
+  assert.equal(updates[1].twoFactorCode, null);
+  assert.equal(updates[1].twoFactorCodeExpiry, null);
 });
 
 test('verifyPhone locks account after 5 failed OTP attempts', async () => {

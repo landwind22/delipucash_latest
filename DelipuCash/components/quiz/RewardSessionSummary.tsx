@@ -19,24 +19,25 @@ import {
   StyleSheet,
   TouchableOpacity,
   Modal,
+  Pressable,
   ScrollView,
   AccessibilityInfo,
   Share,
   useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   useSharedValue,
   useAnimatedProps,
   useAnimatedStyle,
+  useAnimatedReaction,
   withTiming,
   withSpring,
   withDelay,
   Easing,
   FadeIn,
   FadeInDown,
-  FadeInUp,
   SlideInDown,
-  useDerivedValue,
   runOnJS,
   type SharedValue,
 } from 'react-native-reanimated';
@@ -61,6 +62,7 @@ import {
 } from 'lucide-react-native';
 import {
   useTheme,
+  PALETTE,
   SPACING,
   TYPOGRAPHY,
   RADIUS,
@@ -70,10 +72,19 @@ import {
   ICON_SIZE,
   COMPONENT_SIZE,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { formatCurrency } from '@/services';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { REWARD_CONSTANTS, type PaymentProvider } from '@/store/InstantRewardStore';
-import { useRewardConfig, pointsToUgx, ugxToPoints, getRedemptionOptions as getConfigRedemptionOptions, type RewardConfig } from '@/services/configHooks';
+import {
+  useRewardConfig,
+  DEFAULT_CONFIG,
+  pointsToUgx,
+  ugxToPoints,
+  getRedemptionOptions as getConfigRedemptionOptions,
+  type RewardConfig,
+} from '@/services/configHooks';
+import { getPayoutDisclosureCopy } from '@/utils/ugandaPhone';
 import { triggerHaptic } from '@/utils/quiz-utils';
 
 // ─── Reanimated SVG wrapper ──────────────────────────────────────────────────
@@ -96,6 +107,7 @@ export interface RewardSessionSummaryProps {
   onRedeemAirtime?: () => void;
   onContinue?: () => void;
   onClose?: () => void;
+  onDismiss?: () => void;
   /** Best streak in this session (shows streak card when >= 3) */
   maxStreak?: number;
   /** Bonus points earned from streaks */
@@ -167,24 +179,30 @@ interface AccuracyRingProps {
 
 const RING_STROKE = 10;
 
-const AccuracyRing: React.FC<AccuracyRingProps> = ({ accuracy, tier, size = 140 }) => {
+const AccuracyRing: React.FC<AccuracyRingProps> = ({ accuracy, tier, size = 104 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const radius = (size - RING_STROKE) / 2;
   const circumference = 2 * Math.PI * radius;
 
-  const progress = useSharedValue(0);
-  const displayValue = useSharedValue(0);
+  const progress = useSharedValue(reduceMotion ? accuracy / 100 : 0);
+  const displayValue = useSharedValue(reduceMotion ? accuracy : 0);
 
   useEffect(() => {
+    if (reduceMotion) {
+      progress.value = accuracy / 100;
+      displayValue.value = accuracy;
+      return;
+    }
     progress.value = withDelay(
-      400,
-      withTiming(accuracy / 100, { duration: 1200, easing: Easing.out(Easing.cubic) }),
+      250,
+      withTiming(accuracy / 100, { duration: 1000, easing: Easing.out(Easing.cubic) }),
     );
     displayValue.value = withDelay(
-      400,
-      withTiming(accuracy, { duration: 1200, easing: Easing.out(Easing.cubic) }),
+      250,
+      withTiming(accuracy, { duration: 1000, easing: Easing.out(Easing.cubic) }),
     );
-  }, [accuracy, displayValue, progress]);
+  }, [accuracy, displayValue, progress, reduceMotion]);
 
   const animatedProps = useAnimatedProps(() => ({
     strokeDashoffset: circumference * (1 - progress.value),
@@ -241,19 +259,33 @@ const AnimatedCountDisplay: React.FC<{
   style?: any;
   formatFn?: (n: number) => string;
 }> = ({ value, suffix = '', prefix = '', style, formatFn }) => {
-  const [displayText, setDisplayText] = React.useState(`${prefix}0${suffix}`);
+  const formatFnRef = React.useRef(formatFn);
+  formatFnRef.current = formatFn;
 
-  // Format + update must run on JS thread (formatFn uses Intl.NumberFormat)
-  const updateDisplay = React.useCallback((rounded: number) => {
-    const formatted = formatFn ? formatFn(rounded) : `${rounded}`;
-    setDisplayText(`${prefix}${formatted}${suffix}`);
-  }, [formatFn, prefix, suffix]);
-
-  useDerivedValue(() => {
-    const rounded = Math.round(value.value);
-    runOnJS(updateDisplay)(rounded);
-    return rounded;
+  const [displayText, setDisplayText] = React.useState(() => {
+    const initial = Math.round(value.value);
+    const formatted = formatFn ? formatFn(initial) : `${initial}`;
+    return `${prefix}${formatted}${suffix}`;
   });
+
+  const updateDisplay = React.useCallback(
+    (rounded: number) => {
+      const formatted = formatFnRef.current ? formatFnRef.current(rounded) : `${rounded}`;
+      const next = `${prefix}${formatted}${suffix}`;
+      setDisplayText((prev) => (prev === next ? prev : next));
+    },
+    [prefix, suffix],
+  );
+
+  useAnimatedReaction(
+    () => Math.round(value.value),
+    (current, previous) => {
+      if (current !== previous) {
+        runOnJS(updateDisplay)(current);
+      }
+    },
+    [updateDisplay],
+  );
 
   return <Text style={style}>{displayText}</Text>;
 };
@@ -267,11 +299,11 @@ const ringStyles = StyleSheet.create({
   },
   percentage: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize['4xl'],
+    fontSize: TYPOGRAPHY.fontSize['2xl'],
   },
   label: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    fontSize: TYPOGRAPHY.fontSize.xs,
     marginTop: -2,
   },
 });
@@ -392,18 +424,23 @@ interface StatCardProps {
 
 const StatCard: React.FC<StatCardProps> = ({ icon, value, label, color, delay, suffix, formatFn }) => {
   const { colors } = useTheme();
-  const animatedValue = useSharedValue(0);
+  const reduceMotion = useReducedMotion();
+  const animatedValue = useSharedValue(reduceMotion ? value : 0);
 
   useEffect(() => {
+    if (reduceMotion) {
+      animatedValue.value = value;
+      return;
+    }
     animatedValue.value = withDelay(
       delay,
-      withTiming(value, { duration: 800, easing: Easing.out(Easing.cubic) }),
+      withTiming(value, { duration: 700, easing: Easing.out(Easing.cubic) }),
     );
-  }, [value, delay, animatedValue]);
+  }, [value, delay, animatedValue, reduceMotion]);
 
   return (
     <Animated.View
-      entering={FadeInDown.delay(delay).springify().damping(14)}
+      entering={reduceMotion ? undefined : FadeInDown.delay(delay).springify().damping(14)}
       style={[
         statStyles.card,
         {
@@ -425,7 +462,9 @@ const StatCard: React.FC<StatCardProps> = ({ icon, value, label, color, delay, s
         style={[statStyles.value, { color: colors.text }]}
         formatFn={formatFn}
       />
-      <Text style={[statStyles.label, { color: colors.textMuted }]}>{label}</Text>
+      <Text style={[statStyles.label, { color: colors.textMuted }]} numberOfLines={1}>
+        {label}
+      </Text>
     </Animated.View>
   );
 };
@@ -433,27 +472,26 @@ const StatCard: React.FC<StatCardProps> = ({ icon, value, label, color, delay, s
 const statStyles = StyleSheet.create({
   card: {
     flex: 1,
-    minWidth: '45%',
-    paddingVertical: SPACING.md,
-    paddingHorizontal: SPACING.sm,
-    borderRadius: RADIUS.lg,
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.xs,
+    borderRadius: RADIUS.md,
     alignItems: 'center',
-    gap: SPACING.xs,
+    gap: 2,
   },
   iconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   value: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.xl,
+    fontSize: TYPOGRAPHY.fontSize.md,
   },
   label: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    fontSize: TYPOGRAPHY.fontSize.xs,
   },
 });
 
@@ -558,18 +596,26 @@ interface RedemptionProgressBarProps {
 
 const RedemptionProgressBar: React.FC<RedemptionProgressBarProps> = ({ currentBalance, delay, rewardConfig }) => {
   const { colors } = useTheme();
-  const minPoints = rewardConfig?.minWithdrawalPoints ?? REWARD_CONSTANTS.MIN_REDEMPTION_POINTS;
-  const minCash = rewardConfig ? pointsToUgx(minPoints, rewardConfig) : minPoints * 40;
-  const progress = Math.min(currentBalance / minCash, 1);
-  const currentPts = rewardConfig ? ugxToPoints(currentBalance, rewardConfig) : Math.ceil(currentBalance / 40);
+  const reduceMotion = useReducedMotion();
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const minPoints = effectiveConfig.minWithdrawalPoints ?? REWARD_CONSTANTS.MIN_REDEMPTION_POINTS;
+  const minCash = pointsToUgx(minPoints, effectiveConfig);
+  const remainingCash = Math.max(0, minCash - currentBalance);
+  const progress = minCash > 0 ? Math.min(Math.max(currentBalance / minCash, 0), 1) : 0;
+  const currentPts = ugxToPoints(Math.max(0, currentBalance), effectiveConfig);
+  const milestones = [0.25, 0.5, 0.75, 1];
 
-  const barWidth = useSharedValue(0);
+  const barWidth = useSharedValue(reduceMotion ? progress : 0);
   useEffect(() => {
+    if (reduceMotion) {
+      barWidth.value = progress;
+      return;
+    }
     barWidth.value = withDelay(
-      delay + 200,
-      withTiming(progress, { duration: 1000, easing: Easing.out(Easing.cubic) }),
+      delay + 150,
+      withTiming(progress, { duration: 800, easing: Easing.out(Easing.cubic) }),
     );
-  }, [progress, delay, barWidth]);
+  }, [progress, delay, barWidth, reduceMotion]);
 
   const barStyle = useAnimatedStyle(() => ({
     width: `${barWidth.value * 100}%` as any,
@@ -577,7 +623,7 @@ const RedemptionProgressBar: React.FC<RedemptionProgressBarProps> = ({ currentBa
 
   return (
     <Animated.View
-      entering={FadeInDown.delay(delay).springify().damping(14)}
+      entering={reduceMotion ? undefined : FadeInDown.delay(delay).springify().damping(14)}
       style={[
         progressStyles.card,
         {
@@ -598,10 +644,11 @@ const RedemptionProgressBar: React.FC<RedemptionProgressBarProps> = ({ currentBa
       </View>
 
       <Text style={[progressStyles.subtitle, { color: colors.textMuted }]}>
-        {formatCurrency(minCash - currentBalance)} more to unlock redemption
+        {remainingCash > 0
+          ? `${formatCurrency(remainingCash)} more to unlock redemption`
+          : 'You have enough to unlock redemption!'}
       </Text>
 
-      {/* Progress track */}
       <View style={[progressStyles.track, { backgroundColor: withAlpha(colors.warning, 0.15) }]}>
         <Animated.View
           style={[
@@ -610,24 +657,18 @@ const RedemptionProgressBar: React.FC<RedemptionProgressBarProps> = ({ currentBa
             barStyle,
           ]}
         />
-        {/* Milestone markers */}
-        {rewardConfig && getConfigRedemptionOptions(rewardConfig).map((opt) => {
-          const options = getConfigRedemptionOptions(rewardConfig);
-          const maxPts = options[options.length - 1].points;
-          const pos = (opt.points / maxPts) * 100;
-          return (
-            <View
-              key={opt.points}
-              style={[
-                progressStyles.marker,
-                {
-                  left: `${pos}%` as any,
-                  backgroundColor: currentPts >= opt.points ? colors.warning : withAlpha(colors.warning, 0.3),
-                },
-              ]}
-            />
-          );
-        })}
+        {milestones.map((ratio) => (
+          <View
+            key={ratio}
+            style={[
+              progressStyles.marker,
+              {
+                left: `${ratio * 100}%` as any,
+                backgroundColor: progress >= ratio ? colors.warning : withAlpha(colors.warning, 0.3),
+              },
+            ]}
+          />
+        ))}
       </View>
 
       <View style={progressStyles.progressLabels}>
@@ -701,11 +742,12 @@ interface NextMilestoneProps {
 
 const NextMilestone: React.FC<NextMilestoneProps> = ({ currentBalance, rewardConfig }) => {
   const { colors } = useTheme();
-  const currentPts = rewardConfig ? ugxToPoints(currentBalance, rewardConfig) : Math.floor(currentBalance / 100);
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const currentPts = ugxToPoints(Math.max(0, currentBalance), effectiveConfig);
 
-  const options = rewardConfig ? getConfigRedemptionOptions(rewardConfig) : [];
+  const options = getConfigRedemptionOptions(effectiveConfig);
   const nextTier = options.find((opt) => opt.points > currentPts);
-  if (!nextTier) return null; // Already at max tier or no config
+  if (!nextTier) return null;
 
   const remaining = nextTier.points - currentPts;
 
@@ -757,19 +799,34 @@ interface QuickRedeemProps {
 }
 
 const QuickRedeem: React.FC<QuickRedeemProps> = ({ provider, phoneNumber, onPress }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const masked = phoneNumber.length > 4
     ? `${phoneNumber.slice(0, 3)}...${phoneNumber.slice(-2)}`
     : phoneNumber;
-  const providerColor = provider === 'MTN' ? '#FFCC00' : '#FF0000';
+  const isMtn = provider === 'MTN';
+  const badgeBg = isMtn ? '#FFCC00' : PALETTE.crimson[600];
+  const badgeFg = isMtn ? PALETTE.neutral[950] : PALETTE.neutral[0];
+  const pillBorder = isMtn
+    ? isDark
+      ? withAlpha(PALETTE.amber[400], 0.45)
+      : withAlpha(PALETTE.amber[700], 0.4)
+    : isDark
+      ? withAlpha(PALETTE.crimson[400], 0.45)
+      : withAlpha(PALETTE.crimson[700], 0.35);
+  const pillBg = isMtn
+    ? withAlpha(isDark ? PALETTE.amber[400] : PALETTE.amber[700], isDark ? 0.14 : 0.08)
+    : withAlpha(isDark ? PALETTE.crimson[400] : PALETTE.crimson[600], isDark ? 0.14 : 0.08);
+  const iconColor = isMtn
+    ? (isDark ? PALETTE.amber[400] : PALETTE.amber[800])
+    : (isDark ? PALETTE.crimson[400] : PALETTE.crimson[700]);
 
   return (
     <TouchableOpacity
       style={[
         quickRedeemStyles.pill,
         {
-          backgroundColor: withAlpha(providerColor, 0.1),
-          borderColor: withAlpha(providerColor, 0.3),
+          backgroundColor: pillBg,
+          borderColor: pillBorder,
         },
       ]}
       onPress={() => {
@@ -781,12 +838,16 @@ const QuickRedeem: React.FC<QuickRedeemProps> = ({ provider, phoneNumber, onPres
       accessibilityLabel={`Quick redeem to ${provider} ${phoneNumber}`}
       accessibilityHint="Redeem instantly using your last payment details"
     >
-      <Zap size={ICON_SIZE.sm} color={providerColor} strokeWidth={2} />
-      <Text style={[quickRedeemStyles.text, { color: colors.text }]}>
-        Quick Redeem to{' '}
-        <Text style={{ fontFamily: TYPOGRAPHY.fontFamily.bold, color: providerColor }}>
+      <Zap size={ICON_SIZE.sm} color={iconColor} strokeWidth={2} />
+      <Text style={[quickRedeemStyles.text, { color: colors.text }]} numberOfLines={1}>
+        Quick Redeem
+      </Text>
+      <View style={[quickRedeemStyles.providerBadge, { backgroundColor: badgeBg }]}>
+        <Text style={[quickRedeemStyles.providerBadgeText, { color: badgeFg }]}>
           {provider}
-        </Text>{' '}
+        </Text>
+      </View>
+      <Text style={[quickRedeemStyles.phoneText, { color: colors.textSecondary }]}>
         {masked}
       </Text>
       <ChevronRight size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
@@ -798,13 +859,27 @@ const quickRedeemStyles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: SPACING.xs,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
+    minHeight: COMPONENT_SIZE.touchTarget,
   },
   text: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  providerBadge: {
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: 2,
+    borderRadius: RADIUS.xs,
+  },
+  providerBadgeText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  phoneText: {
     flex: 1,
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -827,6 +902,7 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
   onRedeemAirtime,
   onContinue,
   onClose,
+  onDismiss,
   maxStreak,
   bonusPoints,
   averageTime,
@@ -835,15 +911,21 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
   adSlot,
 }) => {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { height: screenHeight } = useWindowDimensions();
   const { data: rewardConfig } = useRewardConfig();
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const mobileMoneyCopy = useMemo(() => getPayoutDisclosureCopy('CASH'), []);
+  const airtimeCopy = useMemo(() => getPayoutDisclosureCopy('AIRTIME'), []);
 
   const accuracy =
     totalQuestions > 0 ? Math.round((correctAnswers / totalQuestions) * 100) : 0;
 
   const tier = useMemo(() => getPerformanceTier(accuracy, isDark), [accuracy, isDark]);
-  const showConfetti = accuracy >= 75;
+  const showConfetti = accuracy >= 75 && !reduceMotion;
   const showStreak = (maxStreak ?? 0) >= 3;
+  const scrimColor = isDark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(0, 0, 0, 0.34)';
 
   // Announce results to screen readers
   useEffect(() => {
@@ -879,8 +961,6 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
     }
   }, [lastRedemption, onQuickRedeem]);
 
-  if (!visible) return null;
-
   return (
     <Modal
       visible={visible}
@@ -889,320 +969,329 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={onClose}
+      onDismiss={onDismiss}
       accessibilityViewIsModal
     >
+      {visible ? (
       <BlurView
         intensity={isDark ? 50 : 70}
         tint={isDark ? 'dark' : 'light'}
         style={styles.overlay}
       >
-        <Animated.View
-          entering={SlideInDown.springify().damping(18).stiffness(120)}
-          style={[
-            styles.sheet,
-            { backgroundColor: colors.background, maxHeight: screenHeight * 0.92 },
-          ]}
-          accessibilityRole="alert"
-          accessibilityLiveRegion="polite"
-        >
-          {/* Drag indicator */}
-          <View style={[styles.dragIndicator, { backgroundColor: colors.border }]} />
-
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.scrollContent}
-            bounces={false}
+        <View style={[styles.scrim, { backgroundColor: scrimColor }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => {
+              triggerHaptic('light');
+              onClose?.();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss session summary"
+          />
+          <Animated.View
+            entering={reduceMotion ? undefined : SlideInDown.springify().damping(18).stiffness(120)}
+            style={[
+              styles.sheet,
+              { backgroundColor: colors.background, maxHeight: screenHeight * 0.92 },
+            ]}
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
           >
-            {/* ── Hero ────────────────────────────────────────── */}
-            <Animated.View entering={FadeIn.delay(200).duration(500)}>
-              <LinearGradient
-                colors={tier.gradient as [string, string]}
-                style={styles.heroSection}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-              >
-                {showConfetti && (
-                  <Confetti
-                    particleColors={[
-                      colors.primary,
-                      colors.success,
-                      colors.warning,
-                      '#FF6B6B',
-                      '#A78BFA',
-                      '#38BDF8',
-                    ]}
-                  />
-                )}
+            <View style={[styles.dragIndicator, { backgroundColor: colors.border }]} />
 
-                <Animated.View
-                  entering={FadeInDown.delay(300).springify().damping(10)}
-                  style={[
-                    styles.tierBadge,
-                    { backgroundColor: withAlpha(tier.iconColor, 0.15) },
-                  ]}
-                  accessible
-                  accessibilityRole="text"
-                  accessibilityLabel={`${tier.label} tier badge`}
-                >
-                  <Text style={styles.tierEmoji}>{tier.emoji}</Text>
-                  <Text style={[styles.tierLabel, { color: tier.iconColor }]}>
-                    {tier.label}
-                  </Text>
-                </Animated.View>
-
-                <AccuracyRing accuracy={accuracy} tier={tier} />
-
-                <Animated.View entering={FadeInUp.delay(500).duration(400)}>
-                  <Text style={[styles.heroTitle, { color: colors.text }]}>
-                    Session Complete!
-                  </Text>
-                  <Text style={[styles.heroMessage, { color: tier.iconColor }]}>
-                    {tier.message}
-                  </Text>
-                </Animated.View>
-              </LinearGradient>
-            </Animated.View>
-
-            {/* ── Stats Grid ──────────────────────────────────── */}
-            <View style={styles.statsGrid}>
-              <StatCard
-                icon={<CheckCircle2 size={ICON_SIZE.lg} color={colors.success} strokeWidth={1.8} />}
-                value={correctAnswers}
-                label="Correct"
-                color={colors.success}
-                delay={600}
-              />
-              <StatCard
-                icon={<XCircle size={ICON_SIZE.lg} color={colors.error} strokeWidth={1.8} />}
-                value={incorrectAnswers}
-                label="Incorrect"
-                color={colors.error}
-                delay={700}
-              />
-              <StatCard
-                icon={<Target size={ICON_SIZE.lg} color={colors.info} strokeWidth={1.8} />}
-                value={correctAnswers + incorrectAnswers}
-                label="Attempted"
-                color={colors.info}
-                delay={800}
-                suffix={`/${totalQuestions}`}
-              />
-              <StatCard
-                icon={<Zap size={ICON_SIZE.lg} color={colors.warning} strokeWidth={1.8} />}
-                value={totalEarned}
-                label="Earned"
-                color={colors.warning}
-                delay={900}
-                formatFn={(n) => formatCurrency(n)}
-              />
-            </View>
-
-            {/* ── Streak Celebration ──────────────────────────── */}
-            {showStreak && (
-              <StreakCard
-                streak={maxStreak!}
-                bonusPoints={bonusPoints ?? 0}
-                tierColor={tier.iconColor}
-                delay={950}
-              />
-            )}
-
-            {/* ── Earnings Breakdown ──────────────────────────── */}
-            <Animated.View
-              entering={FadeInDown.delay(1000).springify().damping(14)}
-              style={[
-                styles.earningsCard,
-                { backgroundColor: colors.card, borderColor: colors.border },
-              ]}
-              accessible
-              accessibilityRole="summary"
-              accessibilityLabel={`Session earnings ${formatCurrency(sessionEarnings)}${sessionPoints ? ` (${sessionPoints} points)` : ''}, total balance ${formatCurrency(totalBalance)}`}
+            <ScrollView
+              showsVerticalScrollIndicator
+              contentContainerStyle={styles.scrollContent}
+              bounces={false}
             >
-              <View style={styles.earningsHeader}>
-                <Sparkles size={ICON_SIZE.base} color={colors.primary} strokeWidth={1.8} />
-                <Text style={[styles.earningsTitle, { color: colors.text }]}>Earnings</Text>
-              </View>
+              <Animated.View entering={reduceMotion ? undefined : FadeIn.delay(150).duration(350)}>
+                <LinearGradient
+                  colors={tier.gradient as [string, string]}
+                  style={styles.heroSection}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                >
+                  {showConfetti && (
+                    <Confetti
+                      particleColors={[
+                        colors.primary,
+                        colors.success,
+                        colors.warning,
+                        '#FF6B6B',
+                        '#A78BFA',
+                        '#38BDF8',
+                      ]}
+                    />
+                  )}
 
-              <View style={styles.earningsRows}>
-                <View style={styles.earningsRow}>
-                  <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
-                    This Session
-                  </Text>
-                  <View style={styles.totalCol}>
-                    <Text style={[styles.earningsValuePositive, { color: colors.success }]}>
-                      +{formatCurrency(sessionEarnings)}
-                    </Text>
-                    {sessionPoints != null && sessionPoints > 0 && (
-                      <Text style={[styles.pointsEquiv, { color: colors.textMuted }]}>
-                        {sessionPoints} pts
-                      </Text>
-                    )}
-                  </View>
-                </View>
-
-                {(bonusPoints ?? 0) > 0 && (
-                  <>
-                    <View style={[styles.divider, { backgroundColor: colors.border }]} />
-                    <View style={styles.earningsRow}>
-                      <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
-                        Streak Bonus
-                      </Text>
-                      <Text style={[styles.earningsValuePositive, { color: tier.iconColor }]}>
-                        +{bonusPoints} pts
-                      </Text>
-                    </View>
-                  </>
-                )}
-
-                {averageTime != null && averageTime > 0 && (
-                  <>
-                    <View style={[styles.divider, { backgroundColor: colors.border }]} />
-                    <View style={styles.earningsRow}>
-                      <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
-                        Avg. Time
-                      </Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <Timer size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
-                        <Text style={[styles.earningsLabel, { color: colors.text, fontFamily: TYPOGRAPHY.fontFamily.bold }]}>
-                          {averageTime}s
+                  <View style={styles.heroRow}>
+                    <AccuracyRing accuracy={accuracy} tier={tier} size={96} />
+                    <View style={styles.heroCopy}>
+                      <View
+                        style={[
+                          styles.tierBadge,
+                          { backgroundColor: withAlpha(tier.iconColor, 0.15) },
+                        ]}
+                        accessible
+                        accessibilityRole="text"
+                        accessibilityLabel={`${tier.label} tier badge`}
+                      >
+                        <Text style={styles.tierEmoji}>{tier.emoji}</Text>
+                        <Text style={[styles.tierLabel, { color: tier.iconColor }]}>
+                          {tier.label}
                         </Text>
                       </View>
+                      <Text style={[styles.heroTitle, { color: colors.text }]}>
+                        Session Complete!
+                      </Text>
+                      <Text style={[styles.heroMessage, { color: tier.iconColor }]}>
+                        {tier.message}
+                      </Text>
                     </View>
-                  </>
-                )}
-
-                <View style={[styles.divider, { backgroundColor: colors.border }]} />
-
-                <View style={styles.earningsRow}>
-                  <Text style={[styles.totalLabel, { color: colors.text }]}>Total Balance</Text>
-                  <View style={styles.totalCol}>
-                    <Text style={[styles.totalValue, { color: colors.primary }]}>
-                      {formatCurrency(totalBalance)}
-                    </Text>
-                    <Text style={[styles.pointsEquiv, { color: colors.textMuted }]}>
-                      ≈ {rewardConfig ? ugxToPoints(totalBalance, rewardConfig) : Math.floor(totalBalance / 100)} pts
-                    </Text>
                   </View>
-                </View>
+                </LinearGradient>
+              </Animated.View>
+
+              <View style={styles.statsStrip}>
+                <StatCard
+                  icon={<CheckCircle2 size={ICON_SIZE.sm} color={colors.success} strokeWidth={1.8} />}
+                  value={correctAnswers}
+                  label="Correct"
+                  color={colors.success}
+                  delay={180}
+                />
+                <StatCard
+                  icon={<XCircle size={ICON_SIZE.sm} color={colors.error} strokeWidth={1.8} />}
+                  value={incorrectAnswers}
+                  label="Wrong"
+                  color={colors.error}
+                  delay={220}
+                />
+                <StatCard
+                  icon={<Target size={ICON_SIZE.sm} color={colors.info} strokeWidth={1.8} />}
+                  value={correctAnswers + incorrectAnswers}
+                  label="Done"
+                  color={colors.info}
+                  delay={260}
+                  suffix={`/${totalQuestions}`}
+                />
+                <StatCard
+                  icon={<Zap size={ICON_SIZE.sm} color={colors.warning} strokeWidth={1.8} />}
+                  value={totalEarned}
+                  label="Earned"
+                  color={colors.warning}
+                  delay={300}
+                  formatFn={(n) => formatCurrency(n)}
+                />
               </View>
-            </Animated.View>
 
-            {/* ── Session Ad (between earnings and CTA — natural break) ── */}
-            {adSlot}
+              {showStreak && (
+                <StreakCard
+                  streak={maxStreak!}
+                  bonusPoints={bonusPoints ?? 0}
+                  tierColor={tier.iconColor}
+                  delay={320}
+                />
+              )}
 
-            {/* ── Redemption CTA ──────────────────────────────── */}
-            {canRedeemRewards ? (
               <Animated.View
-                entering={FadeInDown.delay(1100).springify().damping(14)}
+                entering={reduceMotion ? undefined : FadeInDown.delay(340).springify().damping(14)}
                 style={[
-                  styles.redeemCard,
+                  styles.earningsCard,
                   { backgroundColor: colors.card, borderColor: colors.border },
                 ]}
+                accessible
+                accessibilityRole="summary"
+                accessibilityLabel={`Session earnings ${formatCurrency(sessionEarnings)}${sessionPoints ? ` (${sessionPoints} points)` : ''}, total balance ${formatCurrency(totalBalance)}`}
               >
-                <View style={styles.redeemHeader}>
-                  <Gift size={ICON_SIZE.base} color={colors.success} strokeWidth={1.8} />
-                  <Text style={[styles.redeemTitle, { color: colors.text }]}>
-                    Redeem Rewards
-                  </Text>
-                </View>
-                <Text style={[styles.redeemSubtitle, { color: colors.textMuted }]}>
-                  Convert your earnings to cash or airtime
-                </Text>
-
-                {/* Quick Redeem shortcut */}
-                {lastRedemption && onQuickRedeem && (
-                  <QuickRedeem
-                    provider={lastRedemption.provider}
-                    phoneNumber={lastRedemption.phoneNumber}
-                    onPress={handleQuickRedeem}
-                  />
-                )}
-
-                <View style={styles.redeemOptions}>
-                  <TouchableOpacity
-                    style={[
-                      styles.redeemOption,
-                      {
-                        backgroundColor: withAlpha(colors.success, 0.08),
-                        borderColor: withAlpha(colors.success, 0.3),
-                      },
-                    ]}
-                    onPress={() => {
-                      triggerHaptic('selection');
-                      onRedeemCash?.();
-                    }}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel="Redeem as cash via mobile money"
-                    accessibilityHint="Opens the cash redemption flow"
-                  >
-                    <View
-                      style={[
-                        styles.redeemIconWrap,
-                        { backgroundColor: withAlpha(colors.success, 0.15) },
-                      ]}
-                    >
-                      <Banknote size={ICON_SIZE.xl} color={colors.success} strokeWidth={1.5} />
-                    </View>
-                    <View style={styles.redeemOptionText}>
-                      <Text style={[styles.redeemOptionLabel, { color: colors.text }]}>
-                        Mobile Money
-                      </Text>
-                      <Text style={[styles.redeemOptionDesc, { color: colors.textMuted }]}>
-                        Withdraw to your account
-                      </Text>
-                    </View>
-                    <ChevronRight size={ICON_SIZE.md} color={colors.textMuted} strokeWidth={1.5} />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.redeemOption,
-                      {
-                        backgroundColor: withAlpha(colors.info, 0.08),
-                        borderColor: withAlpha(colors.info, 0.3),
-                      },
-                    ]}
-                    onPress={() => {
-                      triggerHaptic('selection');
-                      onRedeemAirtime?.();
-                    }}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel="Redeem as airtime top-up"
-                    accessibilityHint="Opens the airtime redemption flow"
-                  >
-                    <View
-                      style={[
-                        styles.redeemIconWrap,
-                        { backgroundColor: withAlpha(colors.info, 0.15) },
-                      ]}
-                    >
-                      <Smartphone size={ICON_SIZE.xl} color={colors.info} strokeWidth={1.5} />
-                    </View>
-                    <View style={styles.redeemOptionText}>
-                      <Text style={[styles.redeemOptionLabel, { color: colors.text }]}>
-                        Airtime
-                      </Text>
-                      <Text style={[styles.redeemOptionDesc, { color: colors.textMuted }]}>
-                        Instant phone top-up
-                      </Text>
-                    </View>
-                    <ChevronRight size={ICON_SIZE.md} color={colors.textMuted} strokeWidth={1.5} />
-                  </TouchableOpacity>
+                <View style={styles.earningsHeader}>
+                  <Sparkles size={ICON_SIZE.base} color={colors.primary} strokeWidth={1.8} />
+                  <Text style={[styles.earningsTitle, { color: colors.text }]}>Earnings</Text>
                 </View>
 
-                {/* Next milestone motivator */}
-                <NextMilestone currentBalance={totalBalance} rewardConfig={rewardConfig} />
+                <View style={styles.earningsRows}>
+                  <View style={styles.earningsRow}>
+                    <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
+                      This Session
+                    </Text>
+                    <View style={styles.totalCol}>
+                      <Text style={[styles.earningsValuePositive, { color: colors.success }]}>
+                        +{formatCurrency(sessionEarnings)}
+                      </Text>
+                      {sessionPoints != null && sessionPoints > 0 && (
+                        <Text style={[styles.pointsEquiv, { color: colors.textMuted }]}>
+                          {sessionPoints} pts
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+
+                  {(bonusPoints ?? 0) > 0 && (
+                    <>
+                      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+                      <View style={styles.earningsRow}>
+                        <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
+                          Streak Bonus
+                        </Text>
+                        <Text style={[styles.earningsValuePositive, { color: tier.iconColor }]}>
+                          +{bonusPoints} pts
+                        </Text>
+                      </View>
+                    </>
+                  )}
+
+                  {averageTime != null && averageTime > 0 && (
+                    <>
+                      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+                      <View style={styles.earningsRow}>
+                        <Text style={[styles.earningsLabel, { color: colors.textMuted }]}>
+                          Avg. Time
+                        </Text>
+                        <View style={styles.avgTimeRow}>
+                          <Timer size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
+                          <Text style={[styles.earningsLabel, styles.avgTimeValue, { color: colors.text }]}>
+                            {averageTime}s
+                          </Text>
+                        </View>
+                      </View>
+                    </>
+                  )}
+
+                  <View style={[styles.divider, { backgroundColor: colors.border }]} />
+
+                  <View style={styles.earningsRow}>
+                    <Text style={[styles.totalLabel, { color: colors.text }]}>Total Balance</Text>
+                    <View style={styles.totalCol}>
+                      <Text style={[styles.totalValue, { color: colors.primary }]}>
+                        {formatCurrency(totalBalance)}
+                      </Text>
+                      <Text style={[styles.pointsEquiv, { color: colors.textMuted }]}>
+                        ≈ {ugxToPoints(Math.max(0, totalBalance), effectiveConfig)} pts
+                      </Text>
+                    </View>
+                  </View>
+                </View>
               </Animated.View>
-            ) : (
-              <RedemptionProgressBar currentBalance={totalBalance} delay={1100} rewardConfig={rewardConfig} />
-            )}
 
-            {/* ── Actions ─────────────────────────────────────── */}
-            <Animated.View
-              entering={FadeInDown.delay(1200).springify().damping(14)}
-              style={styles.actions}
+              {canRedeemRewards ? (
+                <Animated.View
+                  entering={reduceMotion ? undefined : FadeInDown.delay(380).springify().damping(14)}
+                  style={[
+                    styles.redeemCard,
+                    { backgroundColor: colors.card, borderColor: colors.border },
+                  ]}
+                  testID="redeem-rewards-section"
+                >
+                  <View style={styles.redeemHeader}>
+                    <Gift size={ICON_SIZE.base} color={colors.success} strokeWidth={1.8} />
+                    <Text style={[styles.redeemTitle, { color: colors.text }]}>
+                      Redeem Rewards
+                    </Text>
+                  </View>
+                  <Text style={[styles.redeemSubtitle, { color: colors.textMuted }]}>
+                    Convert your earnings via MTN MoMo or Airtel Money
+                  </Text>
+
+                  {lastRedemption && onQuickRedeem && (
+                    <QuickRedeem
+                      provider={lastRedemption.provider}
+                      phoneNumber={lastRedemption.phoneNumber}
+                      onPress={handleQuickRedeem}
+                    />
+                  )}
+
+                  <View style={styles.redeemOptions}>
+                    <TouchableOpacity
+                      style={[
+                        styles.redeemOption,
+                        {
+                          backgroundColor: withAlpha(colors.success, 0.08),
+                          borderColor: withAlpha(colors.success, 0.3),
+                        },
+                      ]}
+                      onPress={() => {
+                        triggerHaptic('selection');
+                        onRedeemCash?.();
+                      }}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel="Redeem as cash via mobile money"
+                      accessibilityHint="Opens the mobile money redemption flow"
+                    >
+                      <View
+                        style={[
+                          styles.redeemIconWrap,
+                          { backgroundColor: withAlpha(colors.success, 0.15) },
+                        ]}
+                      >
+                        <Banknote size={ICON_SIZE.xl} color={colors.success} strokeWidth={1.5} />
+                      </View>
+                      <View style={styles.redeemOptionText}>
+                        <Text style={[styles.redeemOptionLabel, { color: colors.text }]}>
+                          {mobileMoneyCopy.title}
+                        </Text>
+                        <Text style={[styles.redeemOptionDesc, { color: colors.textMuted }]}>
+                          {mobileMoneyCopy.shortDesc}
+                        </Text>
+                      </View>
+                      <ChevronRight size={ICON_SIZE.md} color={colors.textMuted} strokeWidth={1.5} />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.redeemOption,
+                        {
+                          backgroundColor: withAlpha(colors.info, 0.08),
+                          borderColor: withAlpha(colors.info, 0.3),
+                        },
+                      ]}
+                      onPress={() => {
+                        triggerHaptic('selection');
+                        onRedeemAirtime?.();
+                      }}
+                      activeOpacity={0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel="Redeem as airtime via mobile money"
+                      accessibilityHint="Opens the airtime redemption flow"
+                    >
+                      <View
+                        style={[
+                          styles.redeemIconWrap,
+                          { backgroundColor: withAlpha(colors.info, 0.15) },
+                        ]}
+                      >
+                        <Smartphone size={ICON_SIZE.xl} color={colors.info} strokeWidth={1.5} />
+                      </View>
+                      <View style={styles.redeemOptionText}>
+                        <Text style={[styles.redeemOptionLabel, { color: colors.text }]}>
+                          {airtimeCopy.title}
+                        </Text>
+                        <Text style={[styles.redeemOptionDesc, { color: colors.textMuted }]}>
+                          {airtimeCopy.shortDesc}
+                        </Text>
+                      </View>
+                      <ChevronRight size={ICON_SIZE.md} color={colors.textMuted} strokeWidth={1.5} />
+                    </TouchableOpacity>
+                  </View>
+
+                  <NextMilestone currentBalance={totalBalance} rewardConfig={effectiveConfig} />
+                </Animated.View>
+              ) : (
+                <RedemptionProgressBar currentBalance={totalBalance} delay={380} rewardConfig={effectiveConfig} />
+              )}
+
+              {adSlot}
+            </ScrollView>
+
+            <View
+              style={[
+                styles.footer,
+                {
+                  backgroundColor: colors.background,
+                  borderTopColor: colors.border,
+                  paddingBottom: Math.max(insets.bottom, SPACING.md) + SPACING.xs,
+                },
+              ]}
             >
               <PrimaryButton
                 title="Continue Answering"
@@ -1232,7 +1321,8 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
                 <TouchableOpacity
                   style={[
                     styles.secondaryBtn,
-                    { backgroundColor: colors.card, borderColor: colors.border, flex: 1 },
+                    styles.secondaryCloseBtn,
+                    { backgroundColor: colors.card, borderColor: colors.border },
                   ]}
                   onPress={() => {
                     triggerHaptic('light');
@@ -1247,18 +1337,18 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
                   </Text>
                 </TouchableOpacity>
               </View>
-            </Animated.View>
-          </ScrollView>
-        </Animated.View>
+            </View>
+          </Animated.View>
+        </View>
       </BlurView>
+      ) : null}
     </Modal>
   );
 };
 
-// ─── Styles ──────────────────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
-  overlay: { flex: 1, justifyContent: 'flex-end' },
+  overlay: { flex: 1 },
+  scrim: { flex: 1, justifyContent: 'flex-end' },
   sheet: {
     borderTopLeftRadius: RADIUS['2xl'],
     borderTopRightRadius: RADIUS['2xl'],
@@ -1274,76 +1364,82 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.xs,
   },
   scrollContent: {
-    padding: SPACING.lg,
-    paddingBottom: SPACING['3xl'],
-    gap: SPACING.lg,
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.lg,
+    gap: SPACING.md,
   },
 
-  // Hero
   heroSection: {
-    alignItems: 'center',
-    padding: SPACING.xl,
+    paddingVertical: SPACING.md,
+    paddingHorizontal: SPACING.lg,
     borderRadius: RADIUS.xl,
-    gap: SPACING.md,
     overflow: 'hidden',
+  },
+  heroRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
+  heroCopy: {
+    flex: 1,
+    gap: SPACING.xxs,
   },
   tierBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    alignSelf: 'flex-start',
     gap: SPACING.xs,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 2,
     borderRadius: RADIUS.full,
   },
-  tierEmoji: { fontSize: TYPOGRAPHY.fontSize.lg },
+  tierEmoji: { fontSize: TYPOGRAPHY.fontSize.sm },
   tierLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    fontSize: TYPOGRAPHY.fontSize.xs,
     textTransform: 'uppercase',
     letterSpacing: 1,
   },
   heroTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize['2xl'],
-    textAlign: 'center',
+    fontSize: TYPOGRAPHY.fontSize.xl,
   },
   heroMessage: {
-    fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.lg,
-    textAlign: 'center',
-    marginTop: -SPACING.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
-  // Stats
-  statsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
+  statsStrip: { flexDirection: 'row', gap: SPACING.xs },
 
-  // Earnings
   earningsCard: {
     borderRadius: RADIUS.lg,
-    padding: SPACING.lg,
+    padding: SPACING.md,
     borderWidth: BORDER_WIDTH.thin,
-    gap: SPACING.md,
+    gap: SPACING.sm,
   },
   earningsHeader: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   earningsTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.lg,
+    fontSize: TYPOGRAPHY.fontSize.base,
   },
-  earningsRows: { gap: SPACING.sm },
+  earningsRows: { gap: SPACING.xs },
   earningsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  avgTimeRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  avgTimeValue: { fontFamily: TYPOGRAPHY.fontFamily.bold },
   earningsLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.base,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   earningsValuePositive: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.base,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
-  divider: { height: StyleSheet.hairlineWidth, marginVertical: SPACING.xs },
+  divider: { height: StyleSheet.hairlineWidth, marginVertical: 2 },
   totalLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.base,
@@ -1358,12 +1454,11 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.xs,
   },
 
-  // Redeem
   redeemCard: {
     borderRadius: RADIUS.lg,
-    padding: SPACING.lg,
+    padding: SPACING.md,
     borderWidth: BORDER_WIDTH.thin,
-    gap: SPACING.md,
+    gap: SPACING.sm,
   },
   redeemHeader: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
   redeemTitle: {
@@ -1373,7 +1468,7 @@ const styles = StyleSheet.create({
   redeemSubtitle: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
-    marginTop: -SPACING.xs,
+    marginTop: -SPACING.xxs,
   },
   redeemOptions: { gap: SPACING.sm },
   redeemOption: {
@@ -1400,17 +1495,23 @@ const styles = StyleSheet.create({
   redeemOptionDesc: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.xs,
+    lineHeight: TYPOGRAPHY.fontSize.xs * TYPOGRAPHY.lineHeight.normal,
   },
 
-  // Actions
-  actions: { gap: SPACING.md, marginTop: SPACING.sm },
+  footer: {
+    paddingHorizontal: SPACING.lg,
+    paddingTop: SPACING.md,
+    borderTopWidth: BORDER_WIDTH.thin,
+    gap: SPACING.sm,
+  },
   secondaryRow: { flexDirection: 'row', gap: SPACING.sm },
+  secondaryCloseBtn: { flex: 1 },
   secondaryBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: SPACING.xs,
-    paddingVertical: SPACING.md,
+    paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.lg,
     borderRadius: RADIUS.base,
     borderWidth: BORDER_WIDTH.thin,

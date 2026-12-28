@@ -16,12 +16,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   CreditCard,
   ChevronRight,
-  Phone,
   AlertCircle,
   CheckCircle,
   Clock,
   Copy,
   ArrowUpRight,
+  Banknote,
+  Smartphone,
 } from "lucide-react-native";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
@@ -45,11 +46,22 @@ import {
   formatCurrency,
 } from "@/services/api";
 import { queryKeys } from "@/services/hooks";
-import { useRedeem, extractErrorMessage } from "@/services/redemptionHooks";
+import { useRedeem, parseRedemptionError } from "@/services/redemptionHooks";
 import { useQueryClient } from "@tanstack/react-query";
 import { useUnreadNotificationCount } from "@/services/notificationHooks";
-import { useRewardConfig, pointsToUgx } from "@/services/configHooks";
-import { cashToPoints, useInstantRewardStore } from "@/store/InstantRewardStore";
+import { DEFAULT_CONFIG, useRewardConfig, pointsToUgx, ugxToPoints } from "@/services/configHooks";
+import { useInstantRewardStore } from "@/store/InstantRewardStore";
+import { PhoneVerificationOtpPanel } from "@/components/quiz/PhoneVerificationOtpPanel";
+import {
+  detectUgandaProvider,
+  getPayoutDisclosureCopy,
+  maskUgandaPhone,
+  normalizeUgandaPhone,
+  stripUgandaPrefixForInput,
+  validateUgandaPhoneForProvider,
+  type PayoutPurpose,
+  type UgandaMomoProvider,
+} from "@/utils/ugandaPhone";
 import useUser from "@/utils/useUser";
 import { useFormValidation, validators } from "@/utils/validation";
 import { NotificationBell } from "@/components";
@@ -170,13 +182,15 @@ SuccessPulseRing.displayName = "SuccessPulseRing";
 export default function WithdrawScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const { colors } = useStatusBar();
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 'VERIFY_PHONE'>(1);
+  const [payoutType, setPayoutType] = useState<PayoutPurpose>('CASH');
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(null);
   const [transactionRef, setTransactionRef] = useState<string | null>(null);
-  // Server-confirmed withdrawal amount (may differ from requested due to rounding)
   const [confirmedCashValue, setConfirmedCashValue] = useState<number | null>(null);
-  // Server-confirmed points deducted
   const [confirmedPointsDeducted, setConfirmedPointsDeducted] = useState<number | null>(null);
+  const [verificationMaskedPhone, setVerificationMaskedPhone] = useState<string | undefined>(undefined);
+  const hasAutoFilledPhoneRef = React.useRef(false);
+  const hasUserEditedPhoneRef = React.useRef(false);
   
   const { data: user } = useUser();
   const { data: unreadCount } = useUnreadNotificationCount();
@@ -185,38 +199,82 @@ export default function WithdrawScreen(): React.ReactElement {
   const syncWalletFromServer = useInstantRewardStore((s) => s.syncWalletFromServer);
   
   const { data: rewardConfig } = useRewardConfig();
-  const walletBalance = user?.walletBalance || 0;
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
   const userPoints = user?.points ?? 0;
-  const pointsCashValue = rewardConfig ? pointsToUgx(userPoints, rewardConfig) : 0;
-  const phoneNumber = user?.phone || user?.telephone || "";
+  const availableCashUGX = pointsToUgx(userPoints, effectiveConfig);
+  const minConfigCashUGX = pointsToUgx(effectiveConfig.minWithdrawalPoints, effectiveConfig);
+  const profilePhone = user?.phone || user?.telephone || "";
 
-  // Validation schema updates reactively when selectedMethod changes (step 2+)
-  const minAmount = selectedMethod?.minWithdrawal ?? 0;
+  const selectedProvider: UgandaMomoProvider =
+    selectedMethod?.id.toUpperCase() === 'AIRTEL' ? 'AIRTEL' : 'MTN';
+  const payoutCopy = getPayoutDisclosureCopy(payoutType, selectedProvider);
+  const mobileMoneyCopy = getPayoutDisclosureCopy('CASH');
+  const airtimeCopy = getPayoutDisclosureCopy('AIRTIME');
+
+  const minAmount = selectedMethod
+    ? Math.max(selectedMethod.minWithdrawal, minConfigCashUGX)
+    : minConfigCashUGX;
   const maxAmount = selectedMethod
-    ? Math.min(selectedMethod.maxWithdrawal, walletBalance)
-    : walletBalance;
+    ? Math.min(selectedMethod.maxWithdrawal, availableCashUGX)
+    : availableCashUGX;
+  const hasEnoughBalance = availableCashUGX >= minAmount && minAmount > 0;
+  const shortfallUGX = Math.max(0, minAmount - availableCashUGX);
+  const shortfallPoints = shortfallUGX > 0 ? ugxToPoints(shortfallUGX, effectiveConfig) : 0;
 
   const validationSchema = {
     amount: [
       validators.required,
       validators.numeric,
       validators.min(minAmount || 1),
-      validators.max(maxAmount || 1),
+      validators.max(Math.max(maxAmount, 1)),
     ],
-    phoneNumber: [validators.required, validators.phoneNumber],
+    phoneNumber: [
+      validators.required,
+      (value: unknown) => {
+        const res = validateUgandaPhoneForProvider(String(value ?? ''), selectedProvider);
+        return res.valid ? null : (res.error || 'Invalid Uganda mobile money phone number');
+      },
+    ],
   };
 
   const form = useFormValidation(
-    { amount: "", phoneNumber },
+    { amount: "", phoneNumber: stripUgandaPrefixForInput(profilePhone) },
     validationSchema
-  ) as FormState;
+  ) as FormState & { setValues: React.Dispatch<React.SetStateAction<FormValues>> };
+  const setFormValues = form.setValues;
+  const formPhoneValue = form.values.phoneNumber;
+  const formPhoneTouched = form.touched.phoneNumber;
+
+  React.useEffect(() => {
+    if (hasAutoFilledPhoneRef.current || hasUserEditedPhoneRef.current || !profilePhone) return;
+    if (formPhoneValue || formPhoneTouched) return;
+    hasAutoFilledPhoneRef.current = true;
+    setFormValues((prev) => ({
+      ...prev,
+      phoneNumber: stripUgandaPrefixForInput(profilePhone),
+    }));
+  }, [profilePhone, formPhoneValue, formPhoneTouched, setFormValues]);
 
   const handleMethodSelect = (method: PaymentMethod): void => {
+    if (selectedMethod?.id !== method.id) {
+      redeemMutation.resetIdempotencyKey();
+    }
     setSelectedMethod(method);
     setStep(2);
   };
 
   const handleSubmit = (): void => {
+    if (!hasEnoughBalance) {
+      Alert.alert(
+        "Insufficient Balance",
+        `You need ${shortfallPoints} more points (${formatCurrency(shortfallUGX)}) to reach the minimum withdrawal of ${formatCurrency(minAmount)}.`,
+      );
+      return;
+    }
+
+    form.handleBlur("amount");
+    form.handleBlur("phoneNumber");
+
     const isValid = Object.keys(validationSchema).every((key) => {
       const value = form.values[key as keyof FormValues];
       const rules = validationSchema[key as keyof typeof validationSchema];
@@ -231,69 +289,90 @@ export default function WithdrawScreen(): React.ReactElement {
     setStep(3);
   };
 
-  const handleConfirm = async (): Promise<void> => {
-    if (!selectedMethod) return;
+  const handleConfirm = useCallback(async (): Promise<void> => {
+    if (!selectedMethod || redeemMutation.isPending) return;
 
-    const amount = parseFloat(form.values.amount);
-    const pointsNeeded = cashToPoints(amount, rewardConfig ?? undefined);
+    const requestedAmount = parseFloat(form.values.amount);
+    const pointsNeeded = ugxToPoints(requestedAmount, effectiveConfig);
+    const derivedCashUGX = pointsToUgx(pointsNeeded, effectiveConfig);
+    const phoneCheck = validateUgandaPhoneForProvider(form.values.phoneNumber, selectedProvider);
+    if (!phoneCheck.valid || !phoneCheck.normalized) {
+      Alert.alert("Invalid Phone Number", phoneCheck.error || "Please enter a valid phone number.");
+      setStep(2);
+      return;
+    }
+
+    const normalizedLocal = phoneCheck.normalized.local;
 
     redeemMutation.mutate(
       {
         pointsToRedeem: pointsNeeded,
-        cashValue: amount,
-        provider: selectedMethod.id.toUpperCase() as 'MTN' | 'AIRTEL',
-        phoneNumber: form.values.phoneNumber,
-        type: 'CASH',
+        cashValue: derivedCashUGX,
+        provider: selectedProvider,
+        phoneNumber: normalizedLocal,
+        type: payoutType,
       },
       {
         onSuccess: (data) => {
           redeemMutation.resetIdempotencyKey();
           setTransactionRef(data?.transactionRef ?? null);
-          setConfirmedCashValue(data?.cashValue ?? amount);
+          setConfirmedCashValue(data?.cashValue ?? derivedCashUGX);
           setConfirmedPointsDeducted(data?.pointsDeducted ?? pointsNeeded);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           AccessibilityInfo.announceForAccessibility(
-            `Withdrawal of ${formatCurrency(data?.cashValue ?? amount)} initiated successfully. ${data?.pointsDeducted ?? pointsNeeded} points deducted.`
+            `Withdrawal of ${formatCurrency(data?.cashValue ?? derivedCashUGX)} initiated successfully. ${data?.pointsDeducted ?? pointsNeeded} points deducted.`
           );
           setStep(4);
         },
         onError: (err) => {
+          const parsed = parseRedemptionError(err);
+          if (parsed.requiresVerification) {
+            setVerificationMaskedPhone(parsed.maskedPhone);
+            setStep('VERIFY_PHONE');
+            AccessibilityInfo.announceForAccessibility(
+              'Phone verification required before your first withdrawal to this number.',
+            );
+            return;
+          }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-          Alert.alert("Error", extractErrorMessage(err));
+          Alert.alert(parsed.title, parsed.message);
+          if (parsed.recoverableToDetails) {
+            setStep(2);
+          }
         },
       }
     );
-  };
+  }, [selectedMethod, redeemMutation, form.values.amount, form.values.phoneNumber, effectiveConfig, selectedProvider, payoutType]);
 
   const handleDone = useCallback(async (): Promise<void> => {
     try {
-      // Force-refetch user profile to get ground-truth balance before navigating
       const result = await queryClient.fetchQuery({
         queryKey: queryKeys.user,
-        staleTime: 0, // Force fresh fetch
+        staleTime: 0,
       }) as any;
 
-      // Sync Zustand store from server's authoritative balance
-      if (result?.points != null && rewardConfig) {
-        syncWalletFromServer(pointsToUgx(result.points, rewardConfig));
+      if (result?.points != null) {
+        syncWalletFromServer(pointsToUgx(result.points, effectiveConfig));
       }
     } catch {
-      // If refetch fails, still navigate — the background invalidation will catch up
+      queryClient.invalidateQueries({ queryKey: queryKeys.user });
     }
     if (router.canGoBack()) {
       router.back();
     } else {
       router.replace('/(tabs)/profile-new');
     }
-  }, [queryClient, rewardConfig, syncWalletFromServer]);
+  }, [queryClient, effectiveConfig, syncWalletFromServer]);
+
+  const numericStep = step === 'VERIFY_PHONE' ? 3 : step;
 
   const renderStepIndicator = (): React.ReactElement => (
     <View
       style={styles.stepIndicator}
       accessible
       accessibilityRole="progressbar"
-      accessibilityLabel={`Step ${step} of 4`}
-      accessibilityValue={{ min: 1, max: 4, now: step }}
+      accessibilityLabel={`Step ${numericStep} of 4`}
+      accessibilityValue={{ min: 1, max: 4, now: numericStep }}
     >
       {[1, 2, 3, 4].map((s) => (
         <View
@@ -301,7 +380,7 @@ export default function WithdrawScreen(): React.ReactElement {
           style={[
             styles.stepBar,
             {
-              backgroundColor: s <= step ? colors.primary : colors.secondary,
+              backgroundColor: s <= numericStep ? colors.primary : colors.secondary,
             },
           ]}
         />
@@ -312,6 +391,66 @@ export default function WithdrawScreen(): React.ReactElement {
   const renderStep1 = (): React.ReactElement => (
     <View style={styles.stepContent}>
       <Text style={[styles.stepTitle, { color: colors.text }]}>
+        Choose Payout Type
+      </Text>
+
+      <View style={styles.payoutTypeRow}>
+        <TouchableOpacity
+          style={[
+            styles.payoutTypeCard,
+            {
+              backgroundColor: payoutType === 'CASH' ? `${colors.primary}15` : colors.card,
+              borderColor: payoutType === 'CASH' ? colors.primary : colors.border,
+            },
+          ]}
+          onPress={() => {
+            if (payoutType !== 'CASH') {
+              redeemMutation.resetIdempotencyKey();
+              setPayoutType('CASH');
+            }
+          }}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: payoutType === 'CASH' }}
+          accessibilityLabel="Mobile Money payout"
+        >
+          <Banknote size={20} color={payoutType === 'CASH' ? colors.primary : colors.textMuted} strokeWidth={1.75} />
+          <Text style={[styles.payoutTypeTitle, { color: payoutType === 'CASH' ? colors.primary : colors.text }]}>
+            {mobileMoneyCopy.title}
+          </Text>
+          <Text style={[styles.payoutTypeDesc, { color: colors.textMuted }]}>
+            {mobileMoneyCopy.shortDesc}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.payoutTypeCard,
+            {
+              backgroundColor: payoutType === 'AIRTIME' ? `${colors.primary}15` : colors.card,
+              borderColor: payoutType === 'AIRTIME' ? colors.primary : colors.border,
+            },
+          ]}
+          onPress={() => {
+            if (payoutType !== 'AIRTIME') {
+              redeemMutation.resetIdempotencyKey();
+              setPayoutType('AIRTIME');
+            }
+          }}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: payoutType === 'AIRTIME' }}
+          accessibilityLabel="Airtime payout via Mobile Money"
+        >
+          <Smartphone size={20} color={payoutType === 'AIRTIME' ? colors.primary : colors.textMuted} strokeWidth={1.75} />
+          <Text style={[styles.payoutTypeTitle, { color: payoutType === 'AIRTIME' ? colors.primary : colors.text }]}>
+            {airtimeCopy.title}
+          </Text>
+          <Text style={[styles.payoutTypeDesc, { color: colors.textMuted }]}>
+            {airtimeCopy.shortDesc}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      <Text style={[styles.stepTitle, { color: colors.text, marginTop: 12 }]}>
         Select Payment Method
       </Text>
 
@@ -337,15 +476,25 @@ export default function WithdrawScreen(): React.ReactElement {
           Enter Details
         </Text>
 
-        {/* Selected Method Card */}
         <View style={[styles.selectedMethodCard, { backgroundColor: colors.card }]}>
           <CreditCard size={20} color={colors.primary} strokeWidth={1.5} />
           <Text style={[styles.selectedMethodText, { color: colors.text }]}>
-            {selectedMethod.name}
+            {selectedMethod.name} · {payoutCopy.receiptLabel}
           </Text>
         </View>
 
-        {/* Amount Input */}
+        {!hasEnoughBalance && (
+          <View
+            style={[styles.insufficientBanner, { backgroundColor: `${colors.warning}15`, borderColor: `${colors.warning}40` }]}
+            accessibilityRole="alert"
+          >
+            <AlertCircle size={16} color={colors.warning} strokeWidth={1.75} />
+            <Text style={[styles.insufficientText, { color: colors.text }]}>
+              Need {shortfallPoints} more pts ({formatCurrency(shortfallUGX)}) to reach the {formatCurrency(minAmount)} minimum withdrawal.
+            </Text>
+          </View>
+        )}
+
         <View style={styles.inputGroup}>
           <Text style={[styles.inputLabel, { color: colors.text }]}>Amount *</Text>
           <View
@@ -369,7 +518,10 @@ export default function WithdrawScreen(): React.ReactElement {
               placeholderTextColor={colors.textMuted}
               keyboardType="decimal-pad"
               value={form.values.amount}
-              onChangeText={(value) => form.handleChange("amount", value)}
+              onChangeText={(value) => {
+                redeemMutation.resetIdempotencyKey();
+                form.handleChange("amount", value);
+              }}
               onBlur={() => form.handleBlur("amount")}
               accessibilityLabel="Withdrawal amount"
               accessibilityHint="Enter the amount you want to withdraw"
@@ -384,14 +536,10 @@ export default function WithdrawScreen(): React.ReactElement {
             </View>
           )}
           <Text style={[styles.inputHint, { color: colors.textMuted }]}>
-            Min: {formatCurrency(selectedMethod.minWithdrawal)} • Max:{" "}
-            {formatCurrency(
-              Math.min(selectedMethod.maxWithdrawal, walletBalance)
-            )}
+            Min: {formatCurrency(minAmount)} • Max: {formatCurrency(Math.max(0, maxAmount))}
           </Text>
         </View>
 
-        {/* Phone Number Input */}
         <View style={styles.inputGroup}>
           <Text style={[styles.inputLabel, { color: colors.text }]}>
             Phone Number *
@@ -408,19 +556,36 @@ export default function WithdrawScreen(): React.ReactElement {
               },
             ]}
           >
-            <Phone size={20} color={colors.textMuted} strokeWidth={1.5} />
+            <Text style={[styles.currencyPrefix, { color: colors.textMuted }]}>
+              +256
+            </Text>
             <TextInput
               style={[styles.input, { color: colors.text }]}
-              placeholder="+256 XXX XXX XXX"
+              placeholder="7XX XXX XXX"
               placeholderTextColor={colors.textMuted}
               keyboardType="phone-pad"
               autoComplete="tel"
               textContentType="telephoneNumber"
+              maxLength={15}
               value={form.values.phoneNumber}
-              onChangeText={(value) => form.handleChange("phoneNumber", value)}
+              onChangeText={(value) => {
+                hasUserEditedPhoneRef.current = true;
+                redeemMutation.resetIdempotencyKey();
+                const cleaned = stripUgandaPrefixForInput(value);
+                form.handleChange("phoneNumber", cleaned);
+                const detected = detectUgandaProvider(cleaned);
+                if (detected) {
+                  const match = (paymentMethods as PaymentMethod[]).find(
+                    (m) => m.id.toUpperCase() === detected,
+                  );
+                  if (match && match.id !== selectedMethod.id) {
+                    setSelectedMethod(match);
+                  }
+                }
+              }}
               onBlur={() => form.handleBlur("phoneNumber")}
               accessibilityLabel="Phone number"
-              accessibilityHint="Enter the mobile money phone number"
+              accessibilityHint="Enter your 9-digit Uganda mobile money phone number"
             />
           </View>
           {form.errors.phoneNumber && form.touched.phoneNumber && (
@@ -433,7 +598,6 @@ export default function WithdrawScreen(): React.ReactElement {
           )}
         </View>
 
-        {/* Actions */}
         <View style={styles.actionsRow}>
           <TouchableOpacity
             style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}
@@ -445,8 +609,15 @@ export default function WithdrawScreen(): React.ReactElement {
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.primaryButton, { backgroundColor: colors.primary }]}
+            style={[
+              styles.primaryButton,
+              {
+                backgroundColor: hasEnoughBalance ? colors.primary : colors.border,
+                opacity: hasEnoughBalance ? 1 : 0.6,
+              },
+            ]}
             onPress={handleSubmit}
+            disabled={!hasEnoughBalance}
             accessibilityRole="button"
             accessibilityLabel="Continue to confirmation"
           >
@@ -461,6 +632,14 @@ export default function WithdrawScreen(): React.ReactElement {
 
   const renderStep3 = (): React.ReactElement | null => {
     if (!selectedMethod) return null;
+    const requestedAmount = parseFloat(form.values.amount) || 0;
+    const pointsNeeded = ugxToPoints(requestedAmount, effectiveConfig);
+    const derivedCashUGX = pointsToUgx(pointsNeeded, effectiveConfig);
+    const remainingPoints = Math.max(0, userPoints - pointsNeeded);
+    const remainingCashUGX = pointsToUgx(remainingPoints, effectiveConfig);
+    const normalized = normalizeUgandaPhone(form.values.phoneNumber);
+    const formattedPhone = normalized ? normalized.display : form.values.phoneNumber;
+    const wasRounded = requestedAmount > 0 && derivedCashUGX !== requestedAmount;
 
     return (
       <View>
@@ -469,18 +648,30 @@ export default function WithdrawScreen(): React.ReactElement {
         </Text>
 
         <View style={[styles.confirmCard, { backgroundColor: colors.card }]}>
-          {/* Amount */}
           <View style={styles.confirmAmount}>
             <Text style={[styles.confirmLabel, { color: colors.textMuted }]}>
               Withdrawal Amount
             </Text>
             <Text style={[styles.confirmValue, { color: colors.text }]}>
-              {formatCurrency(parseFloat(form.values.amount) || 0)}
+              {formatCurrency(derivedCashUGX)}
             </Text>
+            {wasRounded && (
+              <Text style={[styles.inputHint, { color: colors.textMuted }]}>
+                Rounded to {pointsNeeded} pts ({formatCurrency(derivedCashUGX)}) from {formatCurrency(requestedAmount)}
+              </Text>
+            )}
           </View>
 
-          {/* Details */}
           <View style={styles.confirmDetails}>
+            <View style={styles.confirmRow}>
+              <Text style={[styles.confirmDetailLabel, { color: colors.textMuted }]}>
+                Payout Type
+              </Text>
+              <Text style={[styles.confirmDetailValue, { color: colors.text }]}>
+                {payoutCopy.receiptLabel}
+              </Text>
+            </View>
+
             <View style={styles.confirmRow}>
               <Text style={[styles.confirmDetailLabel, { color: colors.textMuted }]}>
                 Payment Method
@@ -495,7 +686,7 @@ export default function WithdrawScreen(): React.ReactElement {
                 Phone Number
               </Text>
               <Text style={[styles.confirmDetailValue, { color: colors.text }]}>
-                {form.values.phoneNumber}
+                {formattedPhone}
               </Text>
             </View>
 
@@ -515,35 +706,37 @@ export default function WithdrawScreen(): React.ReactElement {
                 New Balance
               </Text>
               <Text style={[styles.confirmTotalValue, { color: colors.text }]}>
-                {formatCurrency(
-                  Math.max(0, walletBalance -
-                    (cashToPoints(parseFloat(form.values.amount || "0"), rewardConfig ?? undefined)))
-                )}
+                {formatCurrency(remainingCashUGX)}
               </Text>
             </View>
 
-            {/* Show approximate UGX value of remaining balance */}
-            {rewardConfig && (
-              <View style={styles.confirmRow}>
-                <Text style={[styles.confirmDetailLabel, { color: colors.textMuted }]}>
-                  Points after withdrawal
-                </Text>
-                <Text
-                  style={[styles.confirmDetailValue, { color: colors.textMuted }]}
-                  accessibilityLiveRegion="polite"
-                >
-                  {Math.max(0, userPoints - (cashToPoints(parseFloat(form.values.amount || "0"), rewardConfig ?? undefined)))} pts
-                </Text>
-              </View>
-            )}
+            <View style={styles.confirmRow}>
+              <Text style={[styles.confirmDetailLabel, { color: colors.textMuted }]}>
+                Points after withdrawal
+              </Text>
+              <Text
+                style={[styles.confirmDetailValue, { color: colors.textMuted }]}
+                accessibilityLiveRegion="polite"
+              >
+                {remainingPoints} pts
+              </Text>
+            </View>
           </View>
+
+          {payoutType === 'AIRTIME' && (
+            <Text style={[styles.disclosureNote, { color: colors.textMuted }]}>
+              {payoutCopy.confirmNotice}
+            </Text>
+          )}
         </View>
 
-        {/* Actions */}
         <View style={styles.actionsRow}>
           <TouchableOpacity
             style={[styles.secondaryButton, { backgroundColor: colors.secondary }]}
-            onPress={() => setStep(2)}
+            onPress={() => {
+              redeemMutation.resetIdempotencyKey();
+              setStep(2);
+            }}
             disabled={redeemMutation.isPending}
             accessibilityRole="button"
             accessibilityLabel="Back to enter details"
@@ -571,20 +764,34 @@ export default function WithdrawScreen(): React.ReactElement {
     );
   };
 
+  const renderVerifyPhone = (): React.ReactElement => {
+    const normalized = normalizeUgandaPhone(form.values.phoneNumber);
+    const canonicalPhone = normalized?.canonical ?? form.values.phoneNumber;
+
+    return (
+      <View style={[styles.confirmCard, { backgroundColor: colors.card }]}>
+        <PhoneVerificationOtpPanel
+          phoneNumber={canonicalPhone}
+          maskedPhone={verificationMaskedPhone || maskUgandaPhone(canonicalPhone)}
+          onVerified={() => {
+            setStep(3);
+            void handleConfirm();
+          }}
+          onBack={() => setStep(3)}
+          autoSendOnMount
+        />
+      </View>
+    );
+  };
+
   const renderStep4 = (): React.ReactElement | null => {
     if (!selectedMethod) return null;
     const withdrawnAmount = confirmedCashValue ?? (parseFloat(form.values.amount) || 0);
-    const maskedPhone =
-      form.values.phoneNumber.length >= 4
-        ? `***${form.values.phoneNumber.slice(-4)}`
-        : form.values.phoneNumber;
-
-    // Use the optimistically-updated walletBalance (already deducted by onMutate)
-    const displayBalance = walletBalance;
+    const maskedPhone = maskUgandaPhone(form.values.phoneNumber);
+    const deductedPoints = confirmedPointsDeducted ?? ugxToPoints(parseFloat(form.values.amount || "0"), effectiveConfig);
 
     return (
       <Animated.View entering={FadeIn.duration(350)} style={styles.successContainer}>
-        {/* Success icon with animated pulsing ring */}
         <View style={styles.successIconWrapper}>
           <SuccessPulseRing color={colors.success} />
           <View style={[styles.successIcon, { backgroundColor: `${colors.success}20` }]} importantForAccessibility="no">
@@ -600,26 +807,30 @@ export default function WithdrawScreen(): React.ReactElement {
           Withdrawal Initiated
         </Text>
 
-        {/* Amount hero */}
         <Text style={[styles.successHeroAmount, { color: colors.text }]}>
           {formatCurrency(withdrawnAmount)}
         </Text>
 
-        {/* Pending status badge */}
         <View style={[styles.pendingBadge, { backgroundColor: `${colors.warning}15` }]}>
           <Clock size={14} color={colors.warning} strokeWidth={2} />
           <Text style={[styles.pendingText, { color: colors.warning }]}>
-            Processing — arrives within {selectedMethod.processingTime}
+            {payoutType === 'AIRTIME'
+              ? `Processing — sent to your ${selectedMethod.name} wallet for airtime (${payoutCopy.ussdTip})`
+              : `Processing — arrives within ${selectedMethod.processingTime}`}
           </Text>
         </View>
 
-        {/* Mini receipt */}
         <Animated.View
           entering={FadeInDown.delay(150).duration(300)}
           style={[styles.receiptCard, { backgroundColor: colors.card, borderColor: colors.border }]}
           accessibilityRole="summary"
           accessibilityLabel={`Receipt: ${formatCurrency(withdrawnAmount)} to ${selectedMethod.name} ${maskedPhone}`}
         >
+          <View style={styles.receiptRow}>
+            <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>Payout Type</Text>
+            <Text style={[styles.receiptValue, { color: colors.text }]}>{payoutCopy.receiptLabel}</Text>
+          </View>
+          <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
           <View style={styles.receiptRow}>
             <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>Method</Text>
             <Text style={[styles.receiptValue, { color: colors.text }]}>{selectedMethod.name}</Text>
@@ -635,9 +846,9 @@ export default function WithdrawScreen(): React.ReactElement {
             <Text
               style={[styles.receiptValue, { color: colors.error }]}
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`Points deducted: ${confirmedPointsDeducted ?? cashToPoints(parseFloat(form.values.amount || "0"), rewardConfig ?? undefined)}`}
+              accessibilityLabel={`Points deducted: ${deductedPoints}`}
             >
-              -{confirmedPointsDeducted ?? cashToPoints(parseFloat(form.values.amount || "0"), rewardConfig ?? undefined)} pts
+              -{deductedPoints} pts
             </Text>
           </View>
           <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
@@ -646,9 +857,9 @@ export default function WithdrawScreen(): React.ReactElement {
             <Text
               style={[styles.receiptValue, { color: colors.text }]}
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`Remaining balance: ${displayBalance} points`}
+              accessibilityLabel={`Remaining balance: ${userPoints} points, approximately ${formatCurrency(availableCashUGX)}`}
             >
-              {displayBalance} pts
+              {userPoints} pts (≈ {formatCurrency(availableCashUGX)})
             </Text>
           </View>
           {transactionRef && (
@@ -716,7 +927,7 @@ export default function WithdrawScreen(): React.ReactElement {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
         keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 50 : 0}
       >
         <ScrollView
@@ -731,7 +942,6 @@ export default function WithdrawScreen(): React.ReactElement {
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerRow}>
               <Text style={[styles.headerTitle, { color: colors.text }]}>
@@ -745,19 +955,18 @@ export default function WithdrawScreen(): React.ReactElement {
             <Text
               style={[styles.headerSubtitle, { color: colors.textMuted }]}
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`Available balance: ${userPoints} points${pointsCashValue > 0 ? `, worth approximately ${formatCurrency(pointsCashValue)}` : ''}`}
+              accessibilityLabel={`Available balance: ${userPoints} points, worth approximately ${formatCurrency(availableCashUGX)}`}
             >
-              Available: {userPoints} pts {pointsCashValue > 0 ? `(\u2248 ${formatCurrency(pointsCashValue)})` : ''}
+              Available: {userPoints} pts (≈ {formatCurrency(availableCashUGX)})
             </Text>
           </View>
 
-          {/* Step Indicator */}
           {renderStepIndicator()}
 
-          {/* Step Content */}
           {step === 1 && renderStep1()}
           {step === 2 && renderStep2()}
           {step === 3 && renderStep3()}
+          {step === 'VERIFY_PHONE' && renderVerifyPhone()}
           {step === 4 && renderStep4()}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -806,6 +1015,48 @@ const styles = StyleSheet.create({
   },
   stepContent: {
     gap: 12,
+  },
+  payoutTypeRow: {
+    flexDirection: "row",
+    gap: 12,
+    marginBottom: 8,
+  },
+  payoutTypeCard: {
+    flex: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    gap: 4,
+  },
+  payoutTypeTitle: {
+    fontFamily: "Roboto_700Bold",
+    fontSize: 14,
+  },
+  payoutTypeDesc: {
+    fontFamily: "Roboto_400Regular",
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  insufficientBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    marginBottom: 16,
+  },
+  insufficientText: {
+    flex: 1,
+    fontFamily: "Roboto_500Medium",
+    fontSize: 13,
+  },
+  disclosureNote: {
+    fontFamily: "Roboto_400Regular",
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 16,
+    textAlign: "center",
   },
   stepTitle: {
     fontFamily: "Roboto_700Bold",

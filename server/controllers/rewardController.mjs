@@ -49,6 +49,26 @@ function classifyDisbursementOutcome(result) {
   return 'FAILED';
 }
 
+function formatRedemptionMessage(type, cashValue, provider, outcome) {
+  const amt = cashValue.toLocaleString();
+  if (type === 'AIRTIME') {
+    if (outcome === 'SUCCESSFUL') {
+      return `${amt} UGX has been sent to your ${provider} Mobile Money wallet so you can buy airtime right away!`;
+    }
+    if (outcome === 'PENDING') {
+      return `${amt} UGX airtime payout (via ${provider} Mobile Money) is being processed. You'll be notified when complete.`;
+    }
+    return `${amt} UGX airtime payout (via ${provider} Mobile Money) queued for processing. You'll be notified when complete.`;
+  }
+  if (outcome === 'SUCCESSFUL') {
+    return `${amt} UGX has been sent to your ${provider} Mobile Money number!`;
+  }
+  if (outcome === 'PENDING') {
+    return `${amt} UGX Mobile Money payout is being processed. You'll be notified when complete.`;
+  }
+  return `${amt} UGX withdrawal queued for processing. You'll be notified when complete.`;
+}
+
 function isPhoneVerified(verifiedJson, canonicalPhone, rawDigits) {
   if (!Array.isArray(verifiedJson)) return false;
   return verifiedJson.includes(canonicalPhone) || (rawDigits ? verifiedJson.includes(rawDigits) : false);
@@ -547,7 +567,7 @@ export const redeemRewards = async (req, res) => {
     return res.status(202).json({
       success: true,
       queued: enqueued.queued,
-      message: `${cashValue.toLocaleString()} UGX withdrawal queued for processing. You'll be notified when complete.`,
+      message: formatRedemptionMessage(type, cashValue, provider, 'QUEUED'),
       redemptionId: redemption.id,
       transactionRef: redemption.transactionRef,
       pointsDeducted: pointsRequired,
@@ -558,6 +578,10 @@ export const redeemRewards = async (req, res) => {
   }
 
   const { processMtnPayment, processAirtelPayment } = await import('./paymentController.mjs');
+  const disbursementReason =
+    type === 'AIRTIME'
+      ? 'DelipuCash airtime reward (via Mobile Money)'
+      : 'DelipuCash reward redemption';
   let paymentResult;
   try {
     paymentResult =
@@ -566,14 +590,14 @@ export const redeemRewards = async (req, res) => {
             amount: cashValue,
             phoneNumber: normalizedPhone.canonical,
             userId,
-            reason: 'DelipuCash reward redemption',
+            reason: disbursementReason,
             referenceId: redemption.transactionRef,
           })
         : await processAirtelPayment({
             amount: cashValue,
             phoneNumber: normalizedPhone.canonical,
             userId,
-            reason: 'DelipuCash reward redemption',
+            reason: disbursementReason,
             referenceId: redemption.transactionRef,
           });
   } catch (paymentError) {
@@ -638,7 +662,7 @@ export const redeemRewards = async (req, res) => {
       return res.json({
         success: true,
         transactionRef: paymentResult.reference,
-        message: `${cashValue.toLocaleString()} UGX has been sent to your ${provider} number!`,
+        message: formatRedemptionMessage(type, cashValue, provider, 'SUCCESSFUL'),
         pointsDeducted: pointsRequired,
         cashValue,
         provider,
@@ -672,7 +696,7 @@ export const redeemRewards = async (req, res) => {
     return res.json({
       success: true,
       transactionRef: paymentResult.reference,
-      message: `${cashValue.toLocaleString()} UGX has been sent to your ${provider} number!`,
+      message: formatRedemptionMessage(type, cashValue, provider, 'SUCCESSFUL'),
       pointsDeducted: pointsRequired,
       cashValue,
       provider,
@@ -684,7 +708,7 @@ export const redeemRewards = async (req, res) => {
     return res.status(202).json({
       success: true,
       transactionRef: paymentResult.reference || redemption.transactionRef,
-      message: `${cashValue.toLocaleString()} UGX payment is being processed. You'll be notified when complete.`,
+      message: formatRedemptionMessage(type, cashValue, provider, 'PENDING'),
       pointsDeducted: pointsRequired,
       cashValue,
       provider,
@@ -781,6 +805,12 @@ export const sendPhoneVerificationCode = async (req, res) => {
     select: { email: true, firstName: true, twoFactorLockedUntil: true, deletedAt: true },
   });
   if (!user || user.deletedAt) return res.status(404).json({ success: false, message: 'Account not found' });
+  if (!user.email) {
+    return res.status(400).json({
+      success: false,
+      message: 'No email address is linked to your account for verification codes.',
+    });
+  }
   if (user.twoFactorLockedUntil && new Date() < user.twoFactorLockedUntil) {
     const waitSeconds = Math.ceil((user.twoFactorLockedUntil.getTime() - Date.now()) / 1000);
     return res.status(429).json({ success: false, message: `Too many attempts. Try again in ${waitSeconds} seconds.` });
@@ -793,11 +823,30 @@ export const sendPhoneVerificationCode = async (req, res) => {
     data: {
       twoFactorCode: codeHash,
       twoFactorCodeExpiry: new Date(Date.now() + 3 * 60 * 1000),
+      twoFactorAttempts: 0,
     },
   });
 
-  if (user.email) {
-    send2FACode(user.email, code, user.firstName || '', 3).catch(() => {});
+  let emailResult;
+  try {
+    emailResult = await send2FACode(user.email, code, user.firstName || '', 3);
+  } catch (err) {
+    log.error('OTP email delivery threw', { userId, error: err.message });
+    emailResult = { success: false };
+  }
+
+  if (!emailResult?.success) {
+    await prisma.appUser.update({
+      where: { id: userId },
+      data: {
+        twoFactorCode: null,
+        twoFactorCodeExpiry: null,
+      },
+    }).catch(() => {});
+    return res.status(502).json({
+      success: false,
+      message: 'Could not send verification email right now. Please try again.',
+    });
   }
 
   return res.json({ success: true, message: 'Verification code sent', expiresIn: 180 });

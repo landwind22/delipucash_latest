@@ -333,6 +333,9 @@ export const API_ROUTES = {
     claim: (id: string) => `/api/rewards/${id}/claim`,
     daily: "/api/rewards/daily",
     redeem: "/api/rewards/redeem",
+    verifyPhoneSend: "/api/rewards/verify-phone-send",
+    verifyPhone: "/api/rewards/verify-phone",
+    integrityNonce: "/api/rewards/integrity-nonce",
   },
   // Ads
   ads: {
@@ -1263,15 +1266,46 @@ export const rewardsApi = {
       phoneNumber: string;
       type: string;
       idempotencyKey?: string;
+      extraHeaders?: Record<string, string>;
     },
-  ): Promise<ApiResponse<{ success: boolean; transactionRef?: string; message?: string; error?: string; pointsDeducted?: number; cashValue?: number }>> {
-    const { cashValue, pointsToRedeem, provider, phoneNumber, type, idempotencyKey } = params;
+  ): Promise<ApiResponse<{
+    success: boolean;
+    transactionRef?: string;
+    message?: string;
+    error?: string;
+    pointsDeducted?: number;
+    cashValue?: number;
+    requiresVerification?: boolean;
+    phoneNumber?: string;
+    status?: 'SUCCESSFUL' | 'PENDING' | 'FAILED';
+  }>> {
+    const { cashValue, pointsToRedeem, provider, phoneNumber, type, idempotencyKey, extraHeaders } = params;
     return fetchJson(API_ROUTES.rewards.redeem, {
       method: 'POST',
+      headers: extraHeaders,
       body: JSON.stringify({
         ...(pointsToRedeem ? { pointsToRedeem } : { cashValue }),
         provider, phoneNumber, type, idempotencyKey,
       }),
+    });
+  },
+
+  async sendPhoneVerificationCode(
+    phoneNumber: string,
+  ): Promise<ApiResponse<{ success: boolean; message?: string; expiresIn?: number }>> {
+    return fetchJson(API_ROUTES.rewards.verifyPhoneSend, {
+      method: 'POST',
+      body: JSON.stringify({ phoneNumber }),
+    });
+  },
+
+  async verifyPhoneCode(
+    phoneNumber: string,
+    code: string,
+  ): Promise<ApiResponse<{ success: boolean; message?: string; verifiedNumber?: string }>> {
+    return fetchJson(API_ROUTES.rewards.verifyPhone, {
+      method: 'POST',
+      body: JSON.stringify({ phoneNumber, code }),
     });
   },
 

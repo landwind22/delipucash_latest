@@ -10,14 +10,13 @@ export {
   OptionButton,
   TextInputAnswer,
   AnswerFeedback,
-  SessionSummaryCard,
 } from './QuizComponents';
 
 // Instant Reward Session Components
 export { RewardSessionSummary } from './RewardSessionSummary';
-export { RedemptionModal } from './RedemptionModal';
+export { RedemptionModal, type RedemptionModalResult } from './RedemptionModal';
 export { AnswerResultOverlay } from './AnswerResultOverlay';
 export { QuestionTimer, CompactQuestionTimer } from './QuestionTimer';
 export { SessionClosedModal } from './SessionClosedModal';
-export { RedemptionOptions } from './RedemptionOptions';
+export { PhoneVerificationOtpPanel } from './PhoneVerificationOtpPanel';
 export { SpotsStatus, SpotsInlineBadge } from './SpotsStatus';
