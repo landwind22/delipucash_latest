@@ -76,6 +76,7 @@ import {
   ICON_SIZE,
   COMPONENT_SIZE,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { AccessibleText } from './AccessibleText';
 
 const AVATAR_SIZE = 100;
@@ -143,6 +144,7 @@ export interface FormFieldProps {
   icon: React.ReactNode;
   readOnly?: boolean;
   readOnlyHint?: string;
+  editable?: boolean;
   required?: boolean;
   keyboardType?: TextInput['props']['keyboardType'];
   autoCapitalize?: TextInput['props']['autoCapitalize'];
@@ -167,6 +169,7 @@ export function FormField({
   icon,
   readOnly = false,
   readOnlyHint,
+  editable = true,
   required = false,
   keyboardType,
   autoCapitalize = 'none',
@@ -181,17 +184,24 @@ export function FormField({
   accessibilityHint,
   colors,
 }: FormFieldProps): React.ReactElement {
+  const reduceMotion = useReducedMotion();
   const [isFocused, setIsFocused] = useState(false);
   const focusAnim = useSharedValue(0);
   const errorAnim = useSharedValue(0);
 
   useEffect(() => {
-    focusAnim.value = withSpring(isFocused ? 1 : 0, { damping: 15, stiffness: 300 });
-  }, [isFocused, focusAnim]);
+    focusAnim.value = reduceMotion
+      ? (isFocused ? 1 : 0)
+      : withSpring(isFocused ? 1 : 0, { damping: 15, stiffness: 300 });
+  }, [isFocused, reduceMotion, focusAnim]);
 
   useEffect(() => {
-    errorAnim.value = error ? withSpring(1, { damping: 12, stiffness: 200 }) : withTiming(0, { duration: 150 });
-  }, [error, errorAnim]);
+    errorAnim.value = reduceMotion
+      ? (error ? 1 : 0)
+      : error
+        ? withSpring(1, { damping: 12, stiffness: 200 })
+        : withTiming(0, { duration: 150 });
+  }, [error, reduceMotion, errorAnim]);
 
   const containerAnimStyle = useAnimatedStyle(() => {
     const borderColor = error
@@ -263,7 +273,7 @@ export function FormField({
             formFieldStyles.textInput,
             { color: readOnly ? colors.textMuted : colors.text },
           ]}
-          editable={!readOnly}
+          editable={!readOnly && editable}
           autoCapitalize={autoCapitalize}
           autoCorrect={false}
           keyboardType={keyboardType}
@@ -276,7 +286,7 @@ export function FormField({
           onBlur={() => setIsFocused(false)}
           accessibilityLabel={accessibilityLabel}
           accessibilityHint={readOnly ? readOnlyHint || 'This field cannot be edited' : accessibilityHint}
-          accessibilityState={{ disabled: readOnly }}
+          accessibilityState={{ disabled: readOnly || !editable }}
           selectionColor={colors.primary}
         />
         {rightElement}
@@ -375,6 +385,7 @@ export function EditProfileModal({
 }: EditProfileModalProps): React.ReactElement {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
   // Refs for sequential keyboard navigation
   const firstNameRef = useRef<TextInput | null>(null);
@@ -383,12 +394,16 @@ export function EditProfileModal({
   const scrollRef = useRef<ScrollView>(null);
   const saveCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isVisibleRef = useRef(visible);
+  const isSavingRef = useRef(false);
 
   useEffect(() => {
     isVisibleRef.current = visible;
-    if (!visible && saveCloseTimerRef.current) {
-      clearTimeout(saveCloseTimerRef.current);
-      saveCloseTimerRef.current = null;
+    if (!visible) {
+      isSavingRef.current = false;
+      if (saveCloseTimerRef.current) {
+        clearTimeout(saveCloseTimerRef.current);
+        saveCloseTimerRef.current = null;
+      }
     }
     return () => {
       isVisibleRef.current = false;
@@ -462,6 +477,7 @@ export function EditProfileModal({
   }, [formData, user]);
 
   const hasChanges = changedFieldCount > 0;
+  const isFormLocked = isSaving || showSuccessCheck;
 
   // Validate individual field
   const validateField = useCallback((field: keyof FormErrors, value: string): string | undefined => {
@@ -502,6 +518,7 @@ export function EditProfileModal({
 
   // Handle input change with inline validation
   const handleChange = useCallback((field: keyof EditProfileData, value: string) => {
+    if (isFormLocked || isSavingRef.current) return;
     setFormData(prev => ({ ...prev, [field]: value }));
     setIsDirty(true);
 
@@ -510,10 +527,11 @@ export function EditProfileModal({
     if (errors[errorField]) {
       setErrors(prev => ({ ...prev, [errorField]: undefined }));
     }
-  }, [errors]);
+  }, [errors, isFormLocked]);
 
   // Handle avatar picker
   const handlePickAvatar = useCallback(async () => {
+    if (isFormLocked || isSavingRef.current) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     /**
@@ -579,16 +597,19 @@ export function EditProfileModal({
       },
       { text: 'Cancel', style: 'cancel' },
     ]);
-  }, []);
+  }, [isFormLocked]);
 
   // Handle save — shows success animation then auto-closes (Instagram pattern)
   const handleSave = useCallback(async () => {
+    if (isSaving || isSavingRef.current) return;
+
     if (!validateForm()) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       AccessibilityInfo.announceForAccessibility('Please fix the errors in the form before saving.');
       return;
     }
 
+    isSavingRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
@@ -599,24 +620,31 @@ export function EditProfileModal({
       setShowSuccessCheck(true);
       AccessibilityInfo.announceForAccessibility('Profile updated successfully.');
 
-      if (!isVisibleRef.current) return;
+      if (!isVisibleRef.current) {
+        isSavingRef.current = false;
+        return;
+      }
       if (saveCloseTimerRef.current) {
         clearTimeout(saveCloseTimerRef.current);
       }
       saveCloseTimerRef.current = setTimeout(() => {
         saveCloseTimerRef.current = null;
+        isSavingRef.current = false;
         if (!isVisibleRef.current) return;
         setShowSuccessCheck(false);
         onClose();
       }, 1200);
     } catch {
+      isSavingRef.current = false;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       // Error handling is done in parent
     }
-  }, [formData, onSave, onClose, validateForm]);
+  }, [isSaving, formData, onSave, onClose, validateForm]);
 
   // Handle close with unsaved changes warning
   const handleClose = useCallback(() => {
+    if (isSaving || isSavingRef.current) return;
+
     if (hasChanges && isDirty) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       Alert.alert(
@@ -638,18 +666,20 @@ export function EditProfileModal({
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       onClose();
     }
-  }, [hasChanges, isDirty, onClose]);
+  }, [isSaving, hasChanges, isDirty, onClose]);
 
   const saveAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: saveScale.value }],
   }));
 
   const handleSavePressIn = () => {
-    saveScale.value = withSpring(0.93, { damping: 15, stiffness: 400 });
+    if (!reduceMotion) {
+      saveScale.value = withSpring(0.93, { damping: 15, stiffness: 400 });
+    }
   };
 
   const handleSavePressOut = () => {
-    saveScale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    saveScale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 400 });
   };
 
   const initials = useMemo(() => {
@@ -667,21 +697,23 @@ export function EditProfileModal({
       transparent
       onRequestClose={handleClose}
       testID={testID}
+      statusBarTranslucent
+      navigationBarTranslucent
       accessibilityViewIsModal
     >
       <Animated.View
-        entering={FadeIn.duration(200).reduceMotion(ReduceMotion.System)}
-        exiting={FadeOut.duration(200).reduceMotion(ReduceMotion.System)}
+        entering={reduceMotion ? undefined : FadeIn.duration(200).reduceMotion(ReduceMotion.System)}
+        exiting={reduceMotion ? undefined : FadeOut.duration(200).reduceMotion(ReduceMotion.System)}
         style={[styles.overlay, { backgroundColor: withAlpha('#000', 0.5) }]}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior="padding"
           style={styles.keyboardView}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+          keyboardVerticalOffset={0}
         >
           <Animated.View
-            entering={SlideInDown.springify().damping(15).reduceMotion(ReduceMotion.System)}
-            exiting={SlideOutDown.springify().reduceMotion(ReduceMotion.System)}
+            entering={reduceMotion ? undefined : SlideInDown.springify().damping(15).reduceMotion(ReduceMotion.System)}
+            exiting={reduceMotion ? undefined : SlideOutDown.springify().reduceMotion(ReduceMotion.System)}
             style={[
               styles.container,
               {
@@ -725,7 +757,7 @@ export function EditProfileModal({
                 onPressIn={handleSavePressIn}
                 onPressOut={handleSavePressOut}
                 onPress={handleSave}
-                disabled={isSaving || !hasChanges}
+                disabled={isFormLocked || !hasChanges}
                 style={[
                   styles.saveButton,
                   {
@@ -743,7 +775,7 @@ export function EditProfileModal({
                     : 'No changes to save'
                 }
                 accessibilityRole="button"
-                accessibilityState={{ disabled: isSaving || !hasChanges }}
+                accessibilityState={{ disabled: isFormLocked || !hasChanges, busy: isSaving }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
                 {isSaving ? (
@@ -765,6 +797,7 @@ export function EditProfileModal({
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
+              automaticallyAdjustKeyboardInsets
             >
               {/* Avatar Section */}
               <Animated.View
@@ -773,6 +806,7 @@ export function EditProfileModal({
               >
                 <TouchableOpacity
                   onPress={handlePickAvatar}
+                  disabled={isFormLocked}
                   style={styles.avatarContainer}
                   accessibilityLabel="Change profile photo"
                   accessibilityRole="button"
@@ -831,6 +865,7 @@ export function EditProfileModal({
                   placeholder="Enter your first name"
                   error={errors.firstName}
                   icon={<User size={ICON_SIZE.base} color={colors.textMuted} strokeWidth={1.5} />}
+                  editable={!isFormLocked}
                   required
                   autoCapitalize="words"
                   returnKeyType="next"
@@ -851,6 +886,7 @@ export function EditProfileModal({
                   placeholder="Enter your last name"
                   error={errors.lastName}
                   icon={<User size={ICON_SIZE.base} color={colors.textMuted} strokeWidth={1.5} />}
+                  editable={!isFormLocked}
                   required
                   autoCapitalize="words"
                   returnKeyType="next"
@@ -886,6 +922,7 @@ export function EditProfileModal({
                   placeholder="+256 700 000 000"
                   error={errors.telephone}
                   icon={<Phone size={ICON_SIZE.base} color={colors.textMuted} strokeWidth={1.5} />}
+                  editable={!isFormLocked}
                   keyboardType="phone-pad"
                   returnKeyType="done"
                   onSubmitEditing={handleSave}
