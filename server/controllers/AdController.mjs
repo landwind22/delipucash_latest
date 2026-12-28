@@ -434,6 +434,12 @@ export const createAd = async (req, res) => {
           message: 'Budget, bid amount, and daily budget limit must be finite non-negative numbers',
         });
       }
+      if (parsedDailyLimit.value !== null && parsedDailyLimit.value > parsedTotalBudget.value) {
+        return res.status(400).json({
+          success: false,
+          message: 'dailyBudgetLimit cannot exceed totalBudget',
+        });
+      }
 
       const parsedPriority = parseStrictNumber(priority, { fallback: 5 });
       if (!parsedPriority.ok || !Number.isInteger(parsedPriority.value) || parsedPriority.value < 1 || parsedPriority.value > 10) {
@@ -916,14 +922,19 @@ export const updateAd = async (req, res) => {
       }
       updateData.dailyBudgetLimit = parsed.value;
     }
-    const effectiveTotalBudget = Object.prototype.hasOwnProperty.call(updateData, 'totalBudget')
-      ? updateData.totalBudget
-      : Number(ad.totalBudget);
-    const effectiveDailyLimit = Object.prototype.hasOwnProperty.call(updateData, 'dailyBudgetLimit')
-      ? updateData.dailyBudgetLimit
-      : (ad.dailyBudgetLimit !== null && ad.dailyBudgetLimit !== undefined ? Number(ad.dailyBudgetLimit) : null);
-    if (effectiveDailyLimit !== null && Number.isFinite(effectiveTotalBudget) && effectiveDailyLimit > effectiveTotalBudget) {
-      return res.status(400).json({ success: false, message: 'dailyBudgetLimit cannot exceed totalBudget' });
+    const budgetFieldsChanged =
+      Object.prototype.hasOwnProperty.call(updateData, 'totalBudget') ||
+      Object.prototype.hasOwnProperty.call(updateData, 'dailyBudgetLimit');
+    if (budgetFieldsChanged) {
+      const effectiveTotalBudget = Object.prototype.hasOwnProperty.call(updateData, 'totalBudget')
+        ? updateData.totalBudget
+        : Number(ad.totalBudget);
+      const effectiveDailyLimit = Object.prototype.hasOwnProperty.call(updateData, 'dailyBudgetLimit')
+        ? updateData.dailyBudgetLimit
+        : (ad.dailyBudgetLimit !== null && ad.dailyBudgetLimit !== undefined ? Number(ad.dailyBudgetLimit) : null);
+      if (effectiveDailyLimit !== null && Number.isFinite(effectiveTotalBudget) && effectiveDailyLimit > effectiveTotalBudget) {
+        return res.status(400).json({ success: false, message: 'dailyBudgetLimit cannot exceed totalBudget' });
+      }
     }
     if (Object.prototype.hasOwnProperty.call(updateData, 'priority')) {
       const parsed = parseStrictNumber(updateData.priority, { allowNull: false });

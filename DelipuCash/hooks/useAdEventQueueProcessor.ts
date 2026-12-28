@@ -49,13 +49,20 @@ export function useAdEventQueueProcessor() {
       if (!onlineManager.isOnline()) return;
 
       useAdEventQueueStore.getState().pruneExpired();
-      const pending = [...useAdEventQueueStore.getState().pending];
+      const { pending: snapshot, generation: startGen } = useAdEventQueueStore.getState();
+      const pending = [...snapshot];
       if (pending.length === 0) return;
 
       isProcessingRef.current = true;
       try {
         for (const ev of pending) {
-          if (disposed || !onlineManager.isOnline()) break;
+          if (
+            disposed ||
+            !onlineManager.isOnline() ||
+            useAdEventQueueStore.getState().generation !== startGen
+          ) {
+            break;
+          }
 
           let outcome: SendOutcome = { ok: false, retryable: true };
           try {
@@ -65,6 +72,8 @@ export function useAdEventQueueProcessor() {
           }
 
           const store = useAdEventQueueStore.getState();
+          if (store.generation !== startGen) break;
+
           if (outcome.ok || !outcome.retryable) {
             store.remove(ev.eventId);
           } else if (!onlineManager.isOnline()) {
@@ -77,8 +86,13 @@ export function useAdEventQueueProcessor() {
         }
       } finally {
         isProcessingRef.current = false;
-        if (needsRerun && !disposed && onlineManager.isOnline()) {
-          needsRerun = false;
+        const shouldRerun =
+          needsRerun &&
+          !disposed &&
+          onlineManager.isOnline() &&
+          useAdEventQueueStore.getState().pending.length > 0;
+        needsRerun = false;
+        if (shouldRerun) {
           flush();
         }
       }

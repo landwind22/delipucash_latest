@@ -217,12 +217,14 @@ export function useRandomAd(
   });
 }
 
-/**
- * Consolidated ad data for a screen — fetches feed, banner, and featured
- * ads in a single query to avoid 3 parallel requests on mount.
- */
 export interface ScreenAdsData {
   feedAds: Ad[];
+  bannerAds: Ad[];
+  featuredAds: Ad[];
+}
+
+interface ScreenAdsPool {
+  placementAds: Ad[];
   bannerAds: Ad[];
   featuredAds: Ad[];
 }
@@ -235,29 +237,44 @@ export function useScreenAds(
   const blockedAdvertisers = useAdUIStore(useShallow((s) => s.preferences.blockedAdvertisers));
   const dismissedAdIds = useAdUIStore(useShallow((s) => s.dismissedAdIds));
 
-  const selectScreenAds = useCallback(
-    (allAds: Ad[]): ScreenAdsData => {
-      const eligible = allAds.filter(
+  const filterEligible = useCallback(
+    (ads: Ad[]): Ad[] =>
+      ads.filter(
         (ad) =>
           !blockedAdvertisers.includes(ad.userId) &&
           !dismissedAdIds.includes(ad.id) &&
           !AdFrequencyManager.isAdvertiserBlocked(ad.userId) &&
           !AdFrequencyManager.isDismissedOrReported(ad.id)
-      );
-      return {
-        feedAds: eligible.filter((ad) => ad.placement === placement).slice(0, feedLimit),
-        bannerAds: eligible.filter((ad) => ad.type === 'banner').slice(0, bannerLimit),
-        featuredAds: eligible.filter((ad) => ad.type === 'featured').slice(0, featuredLimit),
-      };
-    },
-    [blockedAdvertisers, dismissedAdIds, placement, feedLimit, bannerLimit, featuredLimit]
+      ),
+    [blockedAdvertisers, dismissedAdIds]
   );
 
-  return useQuery<Ad[], Error, ScreenAdsData>({
-    queryKey: [...adQueryKeys.lists(), 'screenPool'],
-    queryFn: async (): Promise<Ad[]> => {
-      const response = await adApi.fetchAds({ limit: 100 });
-      return response.data?.all ?? response.data?.ads ?? [];
+  const selectScreenAds = useCallback(
+    (pool: ScreenAdsPool): ScreenAdsData => ({
+      feedAds: filterEligible(pool.placementAds).slice(0, feedLimit),
+      bannerAds: filterEligible(pool.bannerAds).slice(0, bannerLimit),
+      featuredAds: filterEligible(pool.featuredAds).slice(0, featuredLimit),
+    }),
+    [filterEligible, feedLimit, bannerLimit, featuredLimit]
+  );
+
+  const fetchFeedLimit = Math.max(feedLimit * 3, 20);
+  const fetchBannerLimit = Math.max(bannerLimit * 3, 15);
+  const fetchFeaturedLimit = Math.max(featuredLimit * 3, 15);
+
+  return useQuery<ScreenAdsPool, Error, ScreenAdsData>({
+    queryKey: [...adQueryKeys.lists(), 'screenPool', placement, fetchFeedLimit, fetchBannerLimit, fetchFeaturedLimit],
+    queryFn: async (): Promise<ScreenAdsPool> => {
+      const [placementRes, bannerAds, featuredAds] = await Promise.all([
+        adApi.fetchAds({ placement, limit: fetchFeedLimit }),
+        adApi.fetchBannerAds(fetchBannerLimit),
+        adApi.fetchFeaturedAds(fetchFeaturedLimit),
+      ]);
+      return {
+        placementAds: placementRes.data?.all ?? placementRes.data?.ads ?? [],
+        bannerAds,
+        featuredAds,
+      };
     },
     select: selectScreenAds,
     enabled,
@@ -434,20 +451,25 @@ export function useRecordAdClick() {
       eventId?: string;
       deviceInfo?: { platform: string; version: string };
     }) => {
-      // Record locally in UI store
       recordClick(payload.adId);
 
-      // Send to server (idempotency key dedups retries server-side)
+      const startGen = useAdEventQueueStore.getState().generation;
       const eventId = payload.eventId ?? generateEventId();
       const fullPayload = { ...payload, eventId, timestamp: new Date().toISOString() };
       try {
         const result = await adApi.recordAdClick(fullPayload);
-        if (!result?.success && result?.retryable !== false) {
+        if (
+          !result?.success &&
+          result?.retryable !== false &&
+          useAdEventQueueStore.getState().generation === startGen
+        ) {
           useAdEventQueueStore.getState().enqueue({ kind: 'click', eventId, payload: fullPayload });
         }
         return result;
       } catch (err) {
-        useAdEventQueueStore.getState().enqueue({ kind: 'click', eventId, payload: fullPayload });
+        if (useAdEventQueueStore.getState().generation === startGen) {
+          useAdEventQueueStore.getState().enqueue({ kind: 'click', eventId, payload: fullPayload });
+        }
         throw err;
       }
     },
@@ -473,7 +495,6 @@ export function useRecordAdImpression() {
       wasVisible?: boolean;
       viewportPercentage?: number;
     }) => {
-      // Record locally in UI store
       recordImpression({
         adId: payload.adId,
         placement: payload.placement,
@@ -482,7 +503,7 @@ export function useRecordAdImpression() {
         wasCompleted: false,
       });
 
-      // Send to server (idempotency key dedups retries server-side)
+      const startGen = useAdEventQueueStore.getState().generation;
       const eventId = payload.eventId ?? generateEventId();
       const fullPayload = {
         ...payload,
@@ -493,12 +514,18 @@ export function useRecordAdImpression() {
       };
       try {
         const result = await adApi.recordAdImpression(fullPayload);
-        if (!result?.success && result?.retryable !== false) {
+        if (
+          !result?.success &&
+          result?.retryable !== false &&
+          useAdEventQueueStore.getState().generation === startGen
+        ) {
           useAdEventQueueStore.getState().enqueue({ kind: 'impression', eventId, payload: fullPayload });
         }
         return result;
       } catch (err) {
-        useAdEventQueueStore.getState().enqueue({ kind: 'impression', eventId, payload: fullPayload });
+        if (useAdEventQueueStore.getState().generation === startGen) {
+          useAdEventQueueStore.getState().enqueue({ kind: 'impression', eventId, payload: fullPayload });
+        }
         throw err;
       }
     },

@@ -161,7 +161,7 @@ export function useQuizAdPlacement({
 
   const trackPostAnswerImpression = useCallback(async () => {
     if (!adsEnabled || !postAnswerAd) return;
-    const dedupKey = `post:${postAnswerAd.id}:${sharedCounter.questionsAnswered}`;
+    const dedupKey = `post:${postAnswerAd.id}:${sharedCounter.questionsAnswered}:${sharedCounter.resetVersion}`;
     if (firedImpressionsRef.current.has(dedupKey)) return;
     firedImpressionsRef.current.add(dedupKey);
     pendingLastAdShownAt = sharedCounter.questionsAnswered;
@@ -177,7 +177,7 @@ export function useQuizAdPlacement({
 
   const trackSessionImpression = useCallback(async () => {
     if (!adsEnabled || !sessionSummaryAd) return;
-    const dedupKey = `session:${sessionSummaryAd.id}:${sharedCounter.questionsAnswered}`;
+    const dedupKey = `session:${sessionSummaryAd.id}:${sharedCounter.questionsAnswered}:${sharedCounter.resetVersion}`;
     if (firedImpressionsRef.current.has(dedupKey)) return;
     firedImpressionsRef.current.add(dedupKey);
     await trackSessionPlacementImpression();

@@ -248,17 +248,17 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
   }, [contextType, maxAdsPerContext, minContextInterval]);
 
   const shouldShowAd = useMemo(() => {
+    if (!enabled) return false;
     if (forceShow) return true;
     if (!canShowAd) return false;
 
-    // Check position probability for feed placements
     if (placementType === 'feed' || placementType === 'native') {
       const probability = calculatePositionProbability(position, placementType);
       return probability > 0;
     }
 
     return true;
-  }, [canShowAd, forceShow, placementType, position]);
+  }, [enabled, canShowAd, forceShow, placementType, position]);
 
   const recommendedDelay = calculateRecommendedDelay(
     placementType,

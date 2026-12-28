@@ -18,7 +18,7 @@ const prismaMock = {
 
 mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
 
-const { trackAdImpression, updateAd, deleteAd } = await import('../controllers/AdController.mjs');
+const { createAd, trackAdImpression, updateAd, deleteAd } = await import('../controllers/AdController.mjs');
 
 function makeRes() {
   return {
@@ -196,4 +196,51 @@ test('admin/moderator may update an ad they do not own', async () => {
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.success, true);
+});
+
+test('createAd rejects dailyBudgetLimit > totalBudget', async () => {
+  const res = makeRes();
+  await createAd(
+    {
+      user: { id: 'owner' },
+      body: {
+        title: 'Bad Budget Ad',
+        description: 'Valid ad description copy',
+        imageUrl: 'https://cdn.example.com/a.jpg',
+        totalBudget: 100,
+        dailyBudgetLimit: 200,
+      },
+    },
+    res,
+    () => {},
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /dailyBudgetLimit cannot exceed totalBudget/i);
+});
+
+test('updateAd allows title-only edit on legacy campaign with dailyBudgetLimit > totalBudget, rejects budget edit', async () => {
+  prismaMock.ad.findUnique = mock.fn(async () => ({
+    id: 'ad-legacy',
+    userId: 'owner',
+    totalBudget: 100,
+    dailyBudgetLimit: 200,
+  }));
+  prismaMock.ad.update = mock.fn(async (args) => ({ id: 'ad-legacy', ...args.data }));
+
+  const titleRes = makeRes();
+  await updateAd(
+    { params: { adId: 'ad-legacy' }, body: { title: 'Renamed' }, user: { id: 'owner' } },
+    titleRes,
+    () => {},
+  );
+  assert.equal(titleRes.statusCode, 200);
+
+  const budgetRes = makeRes();
+  await updateAd(
+    { params: { adId: 'ad-legacy' }, body: { totalBudget: 120 }, user: { id: 'owner' } },
+    budgetRes,
+    () => {},
+  );
+  assert.equal(budgetRes.statusCode, 400);
+  assert.match(budgetRes.body.message, /dailyBudgetLimit cannot exceed totalBudget/i);
 });

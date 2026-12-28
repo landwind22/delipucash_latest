@@ -326,7 +326,6 @@ class AdFrequencyManagerClass {
     const epoch = this.resetEpoch;
     this.initPromise = (async () => {
       try {
-        const preState = this.state;
         const [stateJson, sessionStartStr] = await Promise.all([
           AsyncStorage.getItem(STORAGE_KEYS.USER_AD_STATE),
           AsyncStorage.getItem(STORAGE_KEYS.SESSION_START),
@@ -334,6 +333,7 @@ class AdFrequencyManagerClass {
 
         if (epoch !== this.resetEpoch) return;
 
+        const preState = this.state;
         const now = Date.now();
         const dayAgo = now - DISMISSAL_TTL_MS;
 
@@ -413,6 +413,7 @@ class AdFrequencyManagerClass {
   }
 
   private async persistState(): Promise<void> {
+    if (!this.initialized) return;
     try {
       await AsyncStorage.setItem(
         STORAGE_KEYS.USER_AD_STATE,

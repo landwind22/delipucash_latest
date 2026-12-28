@@ -18,6 +18,9 @@ import {
   recordVideoProgress,
 } from '@/services/adApi';
 import { resetQuizAdCounter, useQuizAdPlacement } from '@/hooks/useQuizAdPlacement';
+import { useScreenAds, useRecordAdClick } from '@/services/adHooksRefactored';
+import { useSmartAdPlacement } from '@/services/useSmartAdPlacement';
+import { getPresignedUploadUrl } from '@/services/r2UploadService';
 import { createProvidersWrapper, createTestQueryClient } from '@/test-utils';
 import AdRegistrationScreen from '@/app/ad-registration';
 
@@ -144,6 +147,60 @@ describe('AdEventQueueStore TTL and processor behavior', () => {
     await waitFor(() => expect(useAdEventQueueStore.getState().pending).toHaveLength(0));
     expect(apiPost).toHaveBeenCalledTimes(1);
   });
+
+  it('stops draining remaining events and skips enqueue after clear() increments generation', async () => {
+    let resolveFirst!: (val: unknown) => void;
+    apiPost.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirst = resolve; })
+    );
+
+    useAdEventQueueStore.getState().enqueue({
+      kind: 'click',
+      eventId: 'evt-1',
+      payload: { adId: 'ad-1', eventId: 'evt-1', timestamp: '', placement: 'feed' },
+    });
+    useAdEventQueueStore.getState().enqueue({
+      kind: 'click',
+      eventId: 'evt-2',
+      payload: { adId: 'ad-1', eventId: 'evt-2', timestamp: '', placement: 'feed' },
+    });
+
+    renderHook(() => useAdEventQueueProcessor());
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      useAdEventQueueStore.getState().clear();
+    });
+    await act(async () => {
+      resolveFirst({ data: { success: true } });
+    });
+
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(useAdEventQueueStore.getState().pending).toHaveLength(0);
+
+    let rejectClick!: (err: Error) => void;
+    apiPost.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectClick = reject; })
+    );
+    const qc = createTestQueryClient();
+    const clickHook = renderHook(() => useRecordAdClick(), { wrapper: createProvidersWrapper(qc) });
+
+    let promise!: Promise<unknown>;
+    act(() => {
+      promise = clickHook.result.current.mutateAsync({ adId: 'ad-1', placement: 'feed' }).catch(() => {});
+    });
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(2));
+
+    act(() => {
+      useAdEventQueueStore.getState().clear();
+    });
+    await act(async () => {
+      rejectClick(new Error('offline'));
+      await promise;
+    });
+
+    expect(useAdEventQueueStore.getState().pending).toHaveLength(0);
+  });
 });
 
 describe('adApi response parsing and error classification', () => {
@@ -264,6 +321,86 @@ describe('AdFrequencyManager hardening', () => {
     rerender({});
     expect(result.current).toBe(firstRef);
   });
+
+  it('does not double-count pre-initialization recordImpression when initialize() reads storage', async () => {
+    const store = new Map<string, string>();
+    const getItemSpy = jest.spyOn(AsyncStorage, 'getItem').mockImplementation(async (k) => store.get(k) ?? null);
+    const setItemSpy = jest.spyOn(AsyncStorage, 'setItem').mockImplementation(async (k, v) => {
+      store.set(k, v);
+    });
+
+    await AdFrequencyManager.reset();
+    const mgr = AdFrequencyManager as unknown as { initialized: boolean; initialize: () => Promise<void> };
+    mgr.initialized = false;
+
+    await AdFrequencyManager.recordImpression('ad-pre', 'feed');
+    await mgr.initialize();
+
+    expect(AdFrequencyManager.getStats().totalAdsViewed).toBe(1);
+    expect(AdFrequencyManager.getStats().hourlyImpressions).toBe(1);
+
+    getItemSpy.mockRestore();
+    setItemSpy.mockRestore();
+  });
+});
+
+describe('useScreenAds, useSmartAdPlacement, and presign abort', () => {
+  beforeEach(() => {
+    apiGet.mockReset();
+  });
+
+  it('fetches placement, banner, and featured groups separately before global limits apply', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('type=banner')) {
+        return { data: { success: true, data: { ads: [], all: [{ id: 'b-1', type: 'banner', placement: 'home', userId: 'u1' }] } } };
+      }
+      if (url.includes('type=featured')) {
+        return { data: { success: true, data: { ads: [], all: [{ id: 'f-1', type: 'featured', placement: 'home', userId: 'u1' }] } } };
+      }
+      return { data: { success: true, data: { ads: [], all: [{ id: 's-1', type: 'regular', placement: 'survey', userId: 'u1' }] } } };
+    });
+
+    const qc = createTestQueryClient();
+    const { result } = renderHook(
+      () => useScreenAds('survey', { feedLimit: 2, bannerLimit: 1, featuredLimit: 1 }),
+      { wrapper: createProvidersWrapper(qc) }
+    );
+
+    await waitFor(() => expect(result.current.data?.feedAds.map((a) => a.id)).toEqual(['s-1']));
+    expect(result.current.data?.bannerAds.map((a) => a.id)).toEqual(['b-1']);
+    expect(result.current.data?.featuredAds.map((a) => a.id)).toEqual(['f-1']);
+    expect(apiGet.mock.calls.some(([u]) => String(u).includes('placement=survey'))).toBe(true);
+    expect(apiGet.mock.calls.some(([u]) => String(u).includes('type=banner'))).toBe(true);
+    expect(apiGet.mock.calls.some(([u]) => String(u).includes('type=featured'))).toBe(true);
+  });
+
+  it('returns shouldShowAd=false when enabled=false even with forceShow=true', () => {
+    const { result } = renderHook(() =>
+      useSmartAdPlacement({ placementType: 'banner', contextType: 'home', enabled: false, forceShow: true })
+    );
+    expect(result.current.shouldShowAd).toBe(false);
+    expect(result.current.canShowAd).toBe(false);
+  });
+
+  it('cancels a pending presign fetch promptly when AbortSignal fires', async () => {
+    const origFetch = global.fetch;
+    global.fetch = jest.fn((_url: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        });
+      })
+    ) as unknown as typeof fetch;
+
+    const controller = new AbortController();
+    const pending = getPresignedUploadUrl('ad.mp4', 'video/mp4', 'u1', 'video', 1234, controller.signal);
+    controller.abort();
+    const res = await pending;
+
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Upload was cancelled');
+    global.fetch = origFetch;
+  });
 });
 
 describe('useQuizAdPlacement shared counter', () => {
@@ -332,6 +469,29 @@ describe('useQuizAdPlacement shared counter', () => {
     );
     await waitFor(() => expect(third.result.current.postAnswerAd?.id).toBe('q-ad-1'));
     expect(third.result.current.shouldShowPostAnswerAd).toBe(false);
+  });
+
+  it('scopes impression dedup to resetVersion when hook stays mounted across resetQuizAdCounter()', async () => {
+    const qc = createTestQueryClient();
+    const wrapper = createProvidersWrapper(qc);
+    const { result } = renderHook(
+      () => useQuizAdPlacement({ contextType: 'questions', hasSubmitted: true }),
+      { wrapper }
+    );
+    await waitFor(() => expect(result.current.postAnswerAd?.id).toBe('q-ad-1'));
+
+    await act(async () => {
+      await result.current.trackPostAnswerImpression();
+    });
+    expect(apiPost).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      resetQuizAdCounter();
+    });
+    await act(async () => {
+      await result.current.trackPostAnswerImpression();
+    });
+    expect(apiPost).toHaveBeenCalledTimes(2);
   });
 });
 

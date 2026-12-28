@@ -559,8 +559,16 @@ export async function getPresignedUploadUrl(
   mimeType: string,
   userId: string,
   type: 'video' | 'thumbnail' = 'video',
-  fileSize?: number
+  fileSize?: number,
+  signal?: AbortSignal
 ): Promise<ApiResponse<PresignedUploadResult>> {
+  if (signal?.aborted) {
+    return {
+      success: false,
+      data: {} as PresignedUploadResult,
+      error: 'Upload was cancelled',
+    };
+  }
   try {
     const doRequest = () =>
       fetch(`${API_BASE_URL}/api/r2/presign/upload`, {
@@ -573,11 +581,19 @@ export async function getPresignedUploadUrl(
           type,
           fileSize,
         }),
+        signal,
       });
 
     let response = await doRequest();
     if (isTokenExpiredResponse(response.status)) {
       const refreshed = await silentRefresh();
+      if (signal?.aborted) {
+        return {
+          success: false,
+          data: {} as PresignedUploadResult,
+          error: 'Upload was cancelled',
+        };
+      }
       if (refreshed) {
         response = await doRequest();
       }
@@ -598,6 +614,13 @@ export async function getPresignedUploadUrl(
       data: data as PresignedUploadResult,
     };
   } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      return {
+        success: false,
+        data: {} as PresignedUploadResult,
+        error: 'Upload was cancelled',
+      };
+    }
     return {
       success: false,
       data: {} as PresignedUploadResult,
@@ -721,7 +744,14 @@ async function uploadFileWithFreshPresign(
   for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt++) {
     if (options.signal?.aborted) throw new Error('Upload was cancelled');
     try {
-      const presignResult = await getPresignedUploadUrl(fileName, mimeType, userId, type, fileSize);
+      const presignResult = await getPresignedUploadUrl(
+        fileName,
+        mimeType,
+        userId,
+        type,
+        fileSize,
+        options.signal
+      );
       if (!presignResult.success) {
         throw new Error(presignResult.error || 'Failed to get upload URL');
       }

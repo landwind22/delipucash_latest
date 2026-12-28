@@ -28,6 +28,7 @@ export const MAX_AD_EVENT_AGE_MS = 24 * 60 * 60 * 1000;
 
 interface AdEventQueueState {
   pending: QueuedAdEvent[];
+  generation: number;
   enqueue: (e: { kind: QueuedAdEventKind; eventId: string; payload: AdImpressionPayload | AdClickPayload }) => void;
   remove: (eventId: string) => void;
   bumpRetry: (eventId: string) => void;
@@ -42,6 +43,7 @@ export const useAdEventQueueStore = create<AdEventQueueState>()(
   persist(
     (set, get) => ({
       pending: [],
+      generation: 0,
 
       enqueue: ({ kind, eventId, payload }) => {
         const now = Date.now();
@@ -71,8 +73,12 @@ export const useAdEventQueueStore = create<AdEventQueueState>()(
         }
       },
 
-      clear: () => set({ pending: [] }),
+      clear: () => set({ pending: [], generation: get().generation + 1 }),
     }),
-    { name: 'ad-event-queue', storage: createJSONStorage(() => AsyncStorage) }
+    {
+      name: 'ad-event-queue',
+      storage: createJSONStorage(() => AsyncStorage),
+      partialize: (state) => ({ pending: state.pending }),
+    }
   )
 );
