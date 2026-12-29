@@ -680,8 +680,23 @@ describe('Emulator Regression Phase 2 Fixes', () => {
       await waitFor(() => {
         expect(screen.getByText('No feature breakdown in this range.')).toBeOnTheScreen();
       });
-      const chip = screen.getByRole('radio', { name: '30D time range' });
-      expect(StyleSheet.flatten(chip.props.style)?.minHeight).toBe(48);
+      const allChips = [
+        '7D time range',
+        '30D time range',
+        '90D time range',
+        'All time range',
+        'All channel',
+        'Google Play channel',
+        'MTN channel',
+        'Airtel channel',
+      ];
+      for (const name of allChips) {
+        const chipStyle = StyleSheet.flatten(screen.getByRole('radio', { name }).props.style);
+        expect(chipStyle?.minHeight).toBe(48);
+        expect(chipStyle?.minWidth).toBe(48);
+        expect(chipStyle?.alignItems).toBe('center');
+        expect(chipStyle?.justifyContent).toBe('center');
+      }
       adminView.unmount();
 
       act(() => {
@@ -746,6 +761,11 @@ describe('Emulator Regression Phase 2 Fixes', () => {
 
       const allChip = screen.getByRole('button', { name: 'Filter by All' });
       expect(StyleSheet.flatten(allChip.props.style)?.minHeight).toBe(48);
+      const bellStyle = StyleSheet.flatten(
+        screen.getByRole('button', { name: 'Open notifications' }).props.style,
+      );
+      expect(bellStyle?.width).toBe(48);
+      expect(bellStyle?.height).toBe(48);
 
       await act(async () => {
         fireEvent.press(listRetry);

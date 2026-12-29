@@ -8,7 +8,7 @@ import {
   ViewStyle,
 } from "react-native";
 import { Bell } from "lucide-react-native";
-import { useTheme, RADIUS, SPACING, TYPOGRAPHY } from "@/utils/theme";
+import { useTheme, COMPONENT_SIZE, RADIUS, SPACING, TYPOGRAPHY } from "@/utils/theme";
 import { usePushNotifications } from "@/utils/usePushNotifications";
 import { triggerHaptic } from "@/utils/quiz-utils";
 
@@ -74,8 +74,8 @@ function NotificationBellComponent({
 
 const styles = StyleSheet.create({
   button: {
-    width: 44,
-    height: 44,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     borderWidth: 1,
     alignItems: "center",

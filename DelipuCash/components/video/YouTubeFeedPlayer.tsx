@@ -406,6 +406,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     return (
       <View
         style={styles.container}
+        collapsable={false}
         pointerEvents="none"
         importantForAccessibility="no-hide-descendants"
         accessibilityElementsHidden
@@ -427,6 +428,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
           setDisplayZoomControls={false}
           androidLayerType="hardware"
           importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
           bounces={false}
           overScrollMode="never"
           setSupportMultipleWindows={false}
