@@ -249,22 +249,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
 
   const [statusTick, setStatusTick] = useState(0);
 
-  useEffect(() => {
-    const now = Date.now();
-    const startMs = currentSurvey?.startDate ? new Date(currentSurvey.startDate).getTime() : NaN;
-    const endMs = currentSurvey?.endDate ? new Date(currentSurvey.endDate).getTime() : NaN;
-    const nextBoundary = [startMs, Number.isFinite(endMs) ? endMs + 1 : NaN]
-      .filter((ts) => Number.isFinite(ts) && ts > now)
-      .sort((a, b) => a - b)[0];
-    if (nextBoundary === undefined) return;
-    const delay = Math.min(Math.max(1, nextBoundary - now), 2_147_483_647);
-    const timer = setTimeout(() => setStatusTick((t) => t + 1), delay);
-    return () => clearTimeout(timer);
-  }, [currentSurvey?.startDate, currentSurvey?.endDate, statusTick]);
-
-  const surveyStatus = useMemo(
-    () =>
-      deriveSurveyStatus(
+  const { surveyStatus, statusEvaluatedAtMs } = useMemo(() => {
+    const now = statusTick >= 0 ? Date.now() : Date.now();
+    return {
+      statusEvaluatedAtMs: now,
+      surveyStatus: deriveSurveyStatus(
         currentSurvey
           ? {
               ...currentSurvey,
@@ -277,10 +266,29 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                 responses?.length,
             }
           : null,
-        statusTick >= 0 ? Date.now() : Date.now(),
+        now,
       ),
-    [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length, statusTick],
-  );
+    };
+  }, [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length, statusTick]);
+
+  useEffect(() => {
+    const now = Date.now();
+    const startMs = currentSurvey?.startDate ? new Date(currentSurvey.startDate).getTime() : NaN;
+    const endMs = currentSurvey?.endDate ? new Date(currentSurvey.endDate).getTime() : NaN;
+    const boundaries = [startMs, Number.isFinite(endMs) ? endMs + 1 : NaN].filter(Number.isFinite);
+    const crossedSinceRender = boundaries.some((ts) => ts > statusEvaluatedAtMs && ts <= now);
+    if (crossedSinceRender) {
+      const timer = setTimeout(() => setStatusTick((t) => t + 1), 0);
+      return () => clearTimeout(timer);
+    }
+    const nextBoundary = boundaries
+      .filter((ts) => ts > now)
+      .sort((a, b) => a - b)[0];
+    if (nextBoundary === undefined) return;
+    const delay = Math.min(Math.max(1, nextBoundary - now), 2_147_483_647);
+    const timer = setTimeout(() => setStatusTick((t) => t + 1), delay);
+    return () => clearTimeout(timer);
+  }, [currentSurvey?.startDate, currentSurvey?.endDate, statusEvaluatedAtMs]);
 
   // Update last sync time when data is fetched
   const lastSyncedAt = useMemo(() => {
