@@ -9,8 +9,18 @@
  * and the file-upload question (expo-document-picker) are stubbed so the screen renders in jsdom.
  */
 import React from 'react';
-import { Alert, Text as MockText, TouchableOpacity as MockTouchableOpacity } from 'react-native';
+import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  StyleSheet,
+  Text as MockText,
+  TouchableOpacity as MockTouchableOpacity,
+} from 'react-native';
+import { onlineManager } from '@tanstack/react-query';
 import { renderWithProviders, screen, fireEvent, act } from '@/test-utils';
+import { surveyApi } from '@/services/surveyApi';
+import { DARK_COLORS } from '@/utils/theme';
 import { useSurvey, useCheckSurveyAttempt, useSubmitSurvey } from '@/services/hooks';
 import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
 import {
@@ -21,10 +31,12 @@ import {
 } from '@/__tests__/fixtures/survey.factory';
 import SurveyAttemptScreen from '@/app/survey/[id]';
 
+let mockSurveyId = 's-1';
+
 jest.mock('expo-router', () => ({
   __esModule: true,
   router: { push: jest.fn(), back: jest.fn(), replace: jest.fn() },
-  useLocalSearchParams: () => ({ id: 's-1' }),
+  useLocalSearchParams: () => ({ id: mockSurveyId }),
 }));
 jest.mock('@/services/hooks', () => ({
   ...jest.requireActual('@/services/hooks'),
@@ -109,6 +121,7 @@ async function render(detailQuery: ReturnType<typeof makeSurveyDetailQuery>, att
 let alertSpy: jest.SpyInstance;
 
 beforeEach(() => {
+  mockSurveyId = 's-1';
   useSurveyAttemptStore.getState().reset();
   submitMutate.mockClear();
   mockUseSubmit.mockReturnValue({ mutate: submitMutate, isPending: false });
@@ -368,5 +381,184 @@ describe('SurveyAttemptScreen — answer encoding', () => {
     expect(screen.getByRole('radio', { name: 'Rate 10 of 10' })).toBeOnTheScreen();
     fireEvent.press(screen.getByRole('radio', { name: 'Rate 8 of 10' }));
     expect(screen.getByRole('button', { name: 'Review & Submit' })).toBeEnabled();
+  });
+});
+
+describe('SurveyAttemptScreen — Android keyboard, offline guard & post-submit regressions', () => {
+  it('preserves awarded points on SurveyCompletionOverlay when surveyData refetches post-submit', async () => {
+    const initialSurvey = makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })]);
+    const utils = await render(
+      makeSurveyDetailQuery(initialSurvey),
+      makeAttemptStatus({ data: { hasAttempted: false, attemptedAt: null } })
+    );
+
+    fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+    });
+    expect(screen.getByText('Completed: 500 pts')).toBeOnTheScreen();
+
+    mockUseSurvey.mockReturnValue(
+      makeSurveyDetailQuery({ ...initialSurvey, responsesSubmitted: 1 })
+    );
+    mockUseCheckAttempt.mockReturnValue(
+      makeAttemptStatus({ data: { hasAttempted: false, attemptedAt: null } })
+    );
+    await act(async () => {
+      utils.rerender(<SurveyAttemptScreen />);
+    });
+
+    expect(screen.getByText('Completed: 500 pts')).toBeOnTheScreen();
+    expect(useSurveyAttemptStore.getState().submissionStatus).toBe('submitted');
+    expect(useSurveyAttemptStore.getState().submittedReward).toBe(500);
+  });
+
+  it('blocks submission while offline without flipping submissionStatus to submitting', async () => {
+    onlineManager.setOnline(false);
+    try {
+      await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+
+      fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+      fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+      });
+
+      expect(alertSpy).toHaveBeenCalledWith('Offline', expect.stringMatching(/offline/i));
+      expect(submitMutate).not.toHaveBeenCalled();
+      expect(useSurveyAttemptStore.getState().submissionStatus).toBe('idle');
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it('disables KeyboardAvoidingView on Android when the keyboard is hidden and uses padding offset 0', async () => {
+    const originalOS = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    try {
+      const utils = await render(
+        makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })]))
+      );
+      const kav = utils.UNSAFE_getByType(KeyboardAvoidingView);
+      expect(kav.props.behavior).toBe('padding');
+      expect(kav.props.keyboardVerticalOffset).toBe(0);
+      expect(kav.props.enabled).toBe(false);
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+    }
+  });
+
+  it('uses DARK_COLORS.primaryAccent for active step numeral and question badge in dark mode', async () => {
+    await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+
+    const stepNum = screen.getByText('1');
+    const questionBadge = screen.getByText('Question 1');
+    expect(StyleSheet.flatten(stepNum.props.style).color).toBe(DARK_COLORS.primaryAccent);
+    expect(StyleSheet.flatten(questionBadge.props.style).color).toBe(DARK_COLORS.primaryAccent);
+  });
+
+  it('clears active submitted session on unmount without re-creating a draft', async () => {
+    const utils = await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+
+    fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+    });
+    expect(useSurveyAttemptStore.getState().submissionStatus).toBe('submitted');
+
+    utils.unmount();
+
+    expect(useSurveyAttemptStore.getState().activeSurveyId).toBeNull();
+    expect(useSurveyAttemptStore.getState().submissionStatus).toBe('idle');
+    expect(useSurveyAttemptStore.getState().drafts['s-1']).toBeUndefined();
+  });
+
+  it('does not flash the previous survey completion overlay when switching id without unmounting', async () => {
+    const s1 = makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })], { id: 's-1' });
+    const s2 = makeSurveyWithQuestions([radio({ id: 'q2', text: 'Q two' })], { id: 's-2' });
+    const utils = await render(makeSurveyDetailQuery(s1));
+
+    fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+    });
+    expect(screen.getByText('Completed: 500 pts')).toBeOnTheScreen();
+
+    mockSurveyId = 's-2';
+    mockUseSurvey.mockReturnValue(makeSurveyDetailQuery(s2));
+    mockUseCheckAttempt.mockReturnValue(makeAttemptStatus());
+    await act(async () => {
+      utils.rerender(<SurveyAttemptScreen />);
+    });
+
+    expect(screen.queryByText('Completed: 500 pts')).toBeNull();
+    expect(screen.getByText('Q two')).toBeOnTheScreen();
+  });
+
+  it('reconciles a timed-out submission via checkAttempt without claiming cached reward points', async () => {
+    const timeoutMutate = jest.fn((_args: unknown, opts?: { onError?: (err: Error) => Promise<void> | void }) => {
+      return opts?.onError?.(new Error('Request timed out. Please check your connection and try again.'));
+    });
+    mockUseSubmit.mockReturnValue({ mutate: timeoutMutate, isPending: false });
+    const checkAttemptSpy = jest.spyOn(surveyApi, 'checkAttempt').mockResolvedValueOnce({
+      success: true,
+      data: { hasAttempted: true, attemptedAt: '2026-12-29T12:00:00.000Z', message: 'already completed' },
+    });
+
+    try {
+      await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+
+      fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+      fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+      });
+
+      expect(checkAttemptSpy).toHaveBeenCalledWith('s-1', 'u-1');
+      expect(alertSpy).not.toHaveBeenCalledWith('Submission Failed', expect.anything(), expect.anything());
+      expect(screen.getByText('Completed: 0 pts')).toBeOnTheScreen();
+    } finally {
+      checkAttemptSpy.mockRestore();
+    }
+  });
+
+  it('ignores stale timeout reconciliation after leaving survey A and starting survey B', async () => {
+    let resolveCheck!: (val: { success: true; data: { hasAttempted: true; attemptedAt: string; message: string } }) => void;
+    const timeoutMutate = jest.fn((_args: unknown, opts?: { onError?: (err: Error) => Promise<void> | void }) => {
+      return opts?.onError?.(new Error('Request timed out. Please check your connection and try again.'));
+    });
+    mockUseSubmit.mockReturnValue({ mutate: timeoutMutate, isPending: false });
+    const checkAttemptSpy = jest.spyOn(surveyApi, 'checkAttempt').mockImplementationOnce(
+      () => new Promise((resolve) => { resolveCheck = resolve; })
+    );
+
+    try {
+      const utils = await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+      fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+      fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+      });
+
+      utils.unmount();
+      useSurveyAttemptStore.getState().startAttempt('s-b', 1);
+      useSurveyAttemptStore.getState().setAnswer('qb-1', 'draft B');
+
+      await act(async () => {
+        resolveCheck({
+          success: true,
+          data: { hasAttempted: true, attemptedAt: '2026-12-29T12:00:00.000Z', message: 'already completed' },
+        });
+      });
+
+      expect(useSurveyAttemptStore.getState().activeSurveyId).toBe('s-b');
+      expect(useSurveyAttemptStore.getState().submissionStatus).toBe('idle');
+      expect(useSurveyAttemptStore.getState().answers).toEqual({ 'qb-1': 'draft B' });
+    } finally {
+      checkAttemptSpy.mockRestore();
+    }
   });
 });

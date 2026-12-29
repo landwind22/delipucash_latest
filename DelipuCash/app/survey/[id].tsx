@@ -19,8 +19,9 @@ import {
 } from "react-native";
 import { useReducedMotion } from "@/utils/accessibility";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StatusBar } from "expo-status-bar";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   Calendar,
   CheckCircle2,
@@ -43,8 +44,12 @@ import DateTimePicker, { DateTimePickerEvent } from "@react-native-community/dat
 import * as Haptics from "@/utils/haptics";
 import { PrimaryButton } from "@/components";
 import { formatCurrency } from "@/services";
-import { useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
-import { useRewardConfig, formatRespondentSurveyReward } from "@/services/configHooks";
+import { queryKeys, useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
+import { surveyApi } from "@/services/surveyApi";
+import {
+  useRewardConfig,
+  formatRespondentSurveyReward,
+} from "@/services/configHooks";
 import { useSurveyAttemptStore } from "@/store/SurveyAttemptStore";
 import { useShallow } from "zustand/react/shallow";
 import { UploadSurvey } from "@/types";
@@ -237,7 +242,9 @@ const getNumberValidationError = (
 const SurveyAttemptScreen = (): React.ReactElement => {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  const queryClient = useQueryClient();
+  useStatusBar();
 
   // Auth state for single attempt enforcement
   const { auth } = useAuth();
@@ -305,14 +312,14 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const storeSetSubmitted = useSurveyAttemptStore((s) => s.setSubmitted);
   const storeSetSubmissionError = useSurveyAttemptStore((s) => s.setSubmissionError);
   const storeResetSubmission = useSurveyAttemptStore((s) => s.resetSubmission);
-  const storeReset = useSurveyAttemptStore((s) => s.reset);
   const storeSetCurrentIndex = useSurveyAttemptStore((s) => s.setCurrentIndex);
   const storeSetTotalQuestions = useSurveyAttemptStore((s) => s.setTotalQuestions);
 
   const [showReview, setShowReview] = useState(false);
-  const [showSuccess, setShowSuccess] = useState(false);
+  const [completedSurveyId, setCompletedSurveyId] = useState<string | null>(null);
+  const showSuccess = Boolean(id && completedSurveyId === id);
+  const [submittedPoints, setSubmittedPoints] = useState(0);
   const [submittedCash, setSubmittedCash] = useState(0);
-  const [navBarHeight, setNavBarHeight] = useState(88);
   const [showDropdownModal, setShowDropdownModal] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showTimePicker, setShowTimePicker] = useState(false);
@@ -323,6 +330,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   
   const scrollViewRef = useRef<ScrollView>(null);
   const textInputRef = useRef<TextInput>(null);
+  const attemptEpochRef = useRef(0);
+  const currentUserIdRef = useRef(userId);
+  currentUserIdRef.current = userId;
 
   const slideAnim = useRef(new Animated.Value(0)).current;
   const modalOpacity = useRef(new Animated.Value(0)).current;
@@ -330,11 +340,14 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
 
   useEffect(() => {
+    attemptEpochRef.current += 1;
     setDraftRestored(false);
+    setSubmittedPoints(0);
+    setSubmittedCash(0);
+    setCompletedSurveyId(null);
     return () => {
-      if (useSurveyAttemptStore.getState().submissionStatus !== 'submitted') {
-        useSurveyAttemptStore.getState().abandonAttempt();
-      }
+      attemptEpochRef.current += 1;
+      useSurveyAttemptStore.getState().abandonAttempt();
     };
   }, [id]);
 
@@ -343,21 +356,21 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       !checkingAttempt &&
       !isPlaceholderData &&
       !isAttemptError &&
+      !showSuccess &&
       surveyData &&
       id &&
       attemptStatus?.hasAttempted !== true
     ) {
       const totalQ = surveyData.uploads?.length || 0;
       const attemptState = useSurveyAttemptStore.getState();
-      const hasUnfinishedMatchingAttempt =
-        attemptState.activeSurveyId === id && attemptState.submissionStatus !== 'submitted';
-      if (totalQ > 0 && !hasUnfinishedMatchingAttempt) {
+      const hasMatchingAttempt = attemptState.activeSurveyId === id;
+      if (totalQ > 0 && !hasMatchingAttempt) {
         storeStartAttempt(id, totalQ);
         const restoredAnswers = useSurveyAttemptStore.getState().answers;
         setDraftRestored(Object.keys(restoredAnswers).length > 0);
       }
     }
-  }, [checkingAttempt, isPlaceholderData, isAttemptError, surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
+  }, [checkingAttempt, isPlaceholderData, isAttemptError, showSuccess, surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
 
   useEffect(() => {
     const keyboardDidShowListener = Keyboard.addListener(
@@ -609,27 +622,79 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       return;
     }
 
+    if (!onlineManager.isOnline()) {
+      const msg = "You appear to be offline. Please reconnect to the internet and try again.";
+      AccessibilityInfo.announceForAccessibility(msg);
+      Alert.alert("Offline", msg);
+      return;
+    }
+
+    const submitSurveyId = survey.id;
+    const submitUserId = userId;
+    const submitEpoch = attemptEpochRef.current;
+
     storeSetSubmitting();
 
     submitSurveyMutation.mutate(
       {
-        surveyId: survey.id,
+        surveyId: submitSurveyId,
         responses: payloadResponses,
         startedAt: useSurveyAttemptStore.getState().startedAt ?? undefined,
       },
       {
         onSuccess: (data) => {
+          if (
+            attemptEpochRef.current !== submitEpoch ||
+            currentUserIdRef.current !== submitUserId ||
+            useSurveyAttemptStore.getState().activeSurveyId !== submitSurveyId
+          ) {
+            return;
+          }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          const awarded = data.pointsAwarded || data.reward || 0;
+          setSubmittedPoints(awarded);
           setSubmittedCash(data.cashEquivalent ?? 0);
-          storeSetSubmitted(data.pointsAwarded || data.reward || 0);
+          storeSetSubmitted(awarded);
           closeReviewModal();
-          setShowSuccess(true);
+          setCompletedSurveyId(submitSurveyId);
         },
-        onError: (err) => {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        onError: async (err) => {
           const message = err.message || "Failed to submit survey. Please try again.";
-          
-          // Check for already attempted error
+          const isStillOwner = () =>
+            attemptEpochRef.current === submitEpoch &&
+            currentUserIdRef.current === submitUserId &&
+            useSurveyAttemptStore.getState().activeSurveyId === submitSurveyId;
+
+          if (/timed out/i.test(message)) {
+            const attemptCheck = await surveyApi.checkAttempt(submitSurveyId, submitUserId).catch(() => null);
+            if (!isStillOwner()) {
+              return;
+            }
+            if (attemptCheck?.success && attemptCheck.data?.hasAttempted) {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              setSubmittedPoints(0);
+              setSubmittedCash(0);
+              storeSetSubmitted(0);
+              closeReviewModal();
+              setCompletedSurveyId(submitSurveyId);
+              queryClient.invalidateQueries({ queryKey: queryKeys.surveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.runningSurveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.survey(submitSurveyId) });
+              queryClient.invalidateQueries({ queryKey: queryKeys.userStats });
+              queryClient.invalidateQueries({ queryKey: queryKeys.user });
+              queryClient.invalidateQueries({ queryKey: ["surveyAttempt", submitSurveyId] });
+              return;
+            }
+          }
+
+          if (!isStillOwner()) {
+            return;
+          }
+
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+
           if (message.toLowerCase().includes('already completed') || message.toLowerCase().includes('already attempted')) {
             storeSetSubmissionError(message);
             closeReviewModal();
@@ -722,11 +787,11 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     return (
       <SurveyCompletionOverlay
         visible={showSuccess}
-        pointsEarned={submittedReward ?? 0}
+        pointsEarned={submittedPoints || submittedReward || 0}
         cashEquivalent={submittedCash}
         completedSurveyId={id || ''}
         onBackToSurveys={() => {
-          storeReset();
+          useSurveyAttemptStore.getState().abandonAttempt();
           router.back();
         }}
       />
@@ -740,7 +805,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   if (!isOfflinePaused && (isLoading || checkingAttempt || isPlaceholderData)) {
     return (
       <View style={[styles.stateContainer, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
         <Text style={[styles.stateText, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
           {checkingAttempt ? "Checking eligibility..." : "Loading survey..."}
@@ -753,7 +817,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   if (attemptStatus?.hasAttempted) {
     return (
       <View style={[styles.stateContainer, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <View style={[styles.alreadyAttemptedIcon, { backgroundColor: withAlpha(colors.warning, 0.12) }]}>
           <Lock size={48} color={colors.warning} strokeWidth={1.5} />
         </View>
@@ -787,7 +850,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
         : "We could not load this survey right now.";
     return (
       <View style={[styles.stateContainer, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <FileText size={48} color={colors.textMuted} strokeWidth={1.5} />
         <Text style={[styles.stateTitle, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.heading}>
           Survey unavailable
@@ -1011,9 +1073,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
             >
               <ToggleRight
                 size={24}
-                color={value === "true" ? colors.primary : colors.textMuted}
+                color={value === "true" ? colors.primaryAccent : colors.textMuted}
               />
-              <Text style={[styles.booleanLabel, { color: value === "true" ? colors.primary : colors.text }]}>
+              <Text style={[styles.booleanLabel, { color: value === "true" ? colors.primaryAccent : colors.text }]}>
                 {labels.yesLabel}
               </Text>
             </TouchableOpacity>
@@ -1036,9 +1098,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
             >
               <ToggleLeft
                 size={24}
-                color={value === "false" ? colors.primary : colors.textMuted}
+                color={value === "false" ? colors.primaryAccent : colors.textMuted}
               />
-              <Text style={[styles.booleanLabel, { color: value === "false" ? colors.primary : colors.text }]}>
+              <Text style={[styles.booleanLabel, { color: value === "false" ? colors.primaryAccent : colors.text }]}>
                 {labels.noLabel}
               </Text>
             </TouchableOpacity>
@@ -1098,7 +1160,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                     accessibilityRole="button"
                     accessibilityLabel="Done selecting date"
                   >
-                    <Text style={[styles.dateDoneText, { color: colors.primary }]}>Done</Text>
+                    <Text style={[styles.dateDoneText, { color: colors.primaryAccent }]}>Done</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -1172,7 +1234,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                     accessibilityRole="button"
                     accessibilityLabel="Done selecting time"
                   >
-                    <Text style={[styles.dateDoneText, { color: colors.primary }]}>Done</Text>
+                    <Text style={[styles.dateDoneText, { color: colors.primaryAccent }]}>Done</Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -1400,19 +1462,16 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   };
 
   return (
-    <KeyboardAvoidingView 
+    <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.background }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+      behavior="padding"
+      keyboardVerticalOffset={0}
+      enabled={Platform.OS === 'ios' || isKeyboardVisible}
     >
-      <StatusBar style={statusBarStyle} />
-
       <ScrollView
         ref={scrollViewRef}
         style={styles.scroll}
-        contentContainerStyle={{
-          paddingBottom: Math.max(insets.bottom + SPACING["4xl"], navBarHeight + SPACING.lg) + (isKeyboardVisible ? 100 : 0),
-        }}
+        contentContainerStyle={{ paddingBottom: SPACING.xl }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
@@ -1442,8 +1501,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
             <View style={styles.heroChips}>
               <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.primary, 0.16) }]}>
-                <Shield size={14} color={colors.primary} strokeWidth={1.5} />
-                <Text style={[styles.metaText, { color: colors.primary }]}>Secure response</Text>
+                <Shield size={14} color={colors.primaryAccent} strokeWidth={1.5} />
+                <Text style={[styles.metaText, { color: colors.primaryAccent }]}>Secure response</Text>
               </View>
               <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.textMuted, 0.1) }]}>
                 <Clock size={14} color={colors.text} strokeWidth={1.5} />
@@ -1467,8 +1526,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
           <View style={styles.rewardRow}>
             <View style={[styles.rewardPill, { backgroundColor: colors.card, borderColor: withAlpha(colors.primary, 0.2) }]}>
-              <CheckCircle2 size={16} color={colors.primary} strokeWidth={1.5} />
-              <Text style={[styles.rewardText, { color: colors.primary }]}>Earn {earnLabel}</Text>
+              <CheckCircle2 size={16} color={colors.primaryAccent} strokeWidth={1.5} />
+              <Text style={[styles.rewardText, { color: colors.primaryAccent }]}>Earn {earnLabel}</Text>
             </View>
             <View style={[styles.rewardPill, { backgroundColor: colors.card, borderColor: withAlpha(colors.textMuted, 0.25) }]}>
               <ListChecks size={16} color={colors.text} strokeWidth={1.5} />
@@ -1513,7 +1572,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                 accessibilityRole="button"
                 accessibilityLabel={`Go to question ${idx + 1}`}
               >
-                <Text style={[styles.stepNumber, { color: idx === currentQuestionIndex ? colors.primary : colors.text }]}>
+                <Text style={[styles.stepNumber, { color: idx === currentQuestionIndex ? colors.primaryAccent : colors.text }]}>
                   {idx + 1}
                 </Text>
                 <View style={[styles.stepStatus, { backgroundColor: answered ? withAlpha(colors.primary, 0.8) : withAlpha(colors.textMuted, 0.15) }]} />
@@ -1535,7 +1594,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
         >
           <View style={styles.questionHeader}>
             <View style={[styles.questionBadge, { backgroundColor: withAlpha(colors.primary, 0.14) }]}>
-              <Text style={[styles.questionBadgeText, { color: colors.primary }]}>Question {currentQuestionIndex + 1}</Text>
+              <Text style={[styles.questionBadgeText, { color: colors.primaryAccent }]}>Question {currentQuestionIndex + 1}</Text>
             </View>
             {question?.required && (
               <View style={[styles.requiredPill, { backgroundColor: withAlpha(colors.error, 0.12) }]}>
@@ -1558,11 +1617,10 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       </ScrollView>
 
       <View
-        onLayout={(e) => setNavBarHeight(e.nativeEvent.layout.height)}
         style={[
           styles.navBar,
           {
-            paddingBottom: insets.bottom + SPACING.sm,
+            paddingBottom: isKeyboardVisible ? SPACING.sm : insets.bottom + SPACING.sm,
             borderTopColor: colors.border,
             backgroundColor: colors.card,
           },
@@ -1611,7 +1669,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
           >
             <View style={styles.modalHeader}>
               <View style={[styles.modalIcon, { backgroundColor: withAlpha(colors.primary, 0.18) }]}>
-                <ListChecks size={22} color={colors.primary} strokeWidth={1.6} />
+                <ListChecks size={22} color={colors.primaryAccent} strokeWidth={1.6} />
               </View>
               <View style={styles.modalHeaderText}>
                 <Text style={[styles.modalTitle, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.heading}>Review your responses</Text>
@@ -1623,7 +1681,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
             <View style={[styles.modalStats, { backgroundColor: withAlpha(colors.text, 0.04) }]}>
               <View style={styles.modalStatRow}>
-                <CheckCircle2 size={18} color={colors.primary} strokeWidth={1.5} />
+                <CheckCircle2 size={18} color={colors.primaryAccent} strokeWidth={1.5} />
                 <Text style={[styles.modalStatText, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.body}>
                   Earn on completion: {earnLabel}
                 </Text>
@@ -1947,10 +2005,6 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.lg,
   },
   navBar: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    bottom: 0,
     flexDirection: "row",
     gap: SPACING.sm,
     paddingHorizontal: SPACING.base,

@@ -29,7 +29,7 @@ import {
   Keyboard,
 } from 'react-native';
 import { useReducedMotion } from '@/utils/accessibility';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import * as Haptics from '@/utils/haptics';
 import { useRouter, useLocalSearchParams, Href } from 'expo-router';
 import { useBuilderActions, useSurveyBuilderStore } from '@/store/SurveyBuilderStore';
@@ -128,8 +128,25 @@ const useResponsive = () => {
 const CreateSurveyScreen: React.FC = () => {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const responsive = useResponsive();
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    const showListener = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => setIsKeyboardVisible(true)
+    );
+    const hideListener = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setIsKeyboardVisible(false)
+    );
+    return () => {
+      showListener.remove();
+      hideListener.remove();
+    };
+  }, []);
 
   // Auth & Subscription state
   const { isAuthenticated, isReady: authReady, auth } = useAuth();
@@ -738,7 +755,6 @@ const CreateSurveyScreen: React.FC = () => {
         style={[styles.container, { backgroundColor: colors.background }]}
         edges={['left', 'right']}
       >
-        <StatusBar style={statusBarStyle} />
         {renderHeader()}
         {renderLoadingState()}
       </SafeAreaView>
@@ -752,7 +768,6 @@ const CreateSurveyScreen: React.FC = () => {
         style={[styles.container, { backgroundColor: colors.background }]}
         edges={['left', 'right']}
       >
-        <StatusBar style={statusBarStyle} />
         {renderHeader()}
         {renderAccessDenied()}
       </SafeAreaView>
@@ -766,7 +781,6 @@ const CreateSurveyScreen: React.FC = () => {
         style={[styles.container, { backgroundColor: colors.background }]}
         edges={['left', 'right']}
       >
-        <StatusBar style={statusBarStyle} />
         {renderHeader()}
         {renderAccessDenied()}
       </SafeAreaView>
@@ -778,14 +792,13 @@ const CreateSurveyScreen: React.FC = () => {
       style={[styles.container, { backgroundColor: colors.background }]}
       edges={['left', 'right']}
     >
-      <StatusBar style={statusBarStyle} />
-
       {renderHeader()}
 
       <KeyboardAvoidingView
         style={styles.keyboardView}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+        behavior="padding"
+        keyboardVerticalOffset={0}
+        enabled={Platform.OS === 'ios' || isKeyboardVisible}
       >
         {renderContent()}
       </KeyboardAvoidingView>

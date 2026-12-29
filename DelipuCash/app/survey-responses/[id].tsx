@@ -35,7 +35,7 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { generateSurveyShareUrl } from '@/utils/share';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { router, useLocalSearchParams } from 'expo-router';
 import * as Print from 'expo-print';
 import * as Haptics from '@/utils/haptics';
@@ -143,7 +143,8 @@ const getResponsiveValue = <T,>(
 const SurveyResponsesScreen = (): React.ReactElement => {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { auth } = useAuth();
   const { id } = useLocalSearchParams<{ id?: string }>();
   const surveyId = Array.isArray(id) ? id?.[0] : id;
@@ -1279,7 +1280,6 @@ const SurveyResponsesScreen = (): React.ReactElement => {
         style={[styles.errorContainer, { backgroundColor: colors.background, paddingTop: insets.top }]}
         accessibilityRole="alert"
       >
-        <StatusBar style={statusBarStyle} />
         <TouchableOpacity
           style={styles.backButtonAbsolute}
           onPress={() => router.back()}
@@ -1311,7 +1311,6 @@ const SurveyResponsesScreen = (): React.ReactElement => {
         accessibilityRole="progressbar"
         accessibilityLabel="Loading survey responses"
       >
-        <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
         <Text style={[styles.loadingText, { color: colors.textSecondary }]}>
           Loading survey responses...
@@ -1343,7 +1342,6 @@ const SurveyResponsesScreen = (): React.ReactElement => {
         style={[styles.errorContainer, { backgroundColor: colors.background, paddingTop: insets.top }]}
         accessibilityRole="alert"
       >
-        <StatusBar style={statusBarStyle} />
         <TouchableOpacity
           style={styles.backButtonAbsolute}
           onPress={() => router.back()}
@@ -1384,8 +1382,6 @@ const SurveyResponsesScreen = (): React.ReactElement => {
       style={[styles.container, { backgroundColor: colors.background }]}
       accessibilityLabel="Survey Responses Screen"
     >
-      <StatusBar style={statusBarStyle} />
-
       <View style={[styles.pageWidth, { maxWidth: pageMaxWidth }]}>
         {renderHeader()}
 

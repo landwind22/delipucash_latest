@@ -124,4 +124,25 @@ describe('SurveyAttemptStore — numeric 0/negative answers and progress clamp',
     expect(store().getAnsweredCount()).toBe(3);
     expect(store().getProgress()).toBe(100);
   });
+
+  it('clears active session on abandonAttempt after submit without re-saving submitted draft or losing other drafts', () => {
+    jest.useFakeTimers();
+    try {
+      store().startAttempt('s-other', 1);
+      store().setAnswer('q-o', 'keep me');
+      jest.advanceTimersByTime(600);
+
+      store().startAttempt('s-done', 1);
+      store().setAnswer('q-d', 'submitted answer');
+      store().setSubmitted(10);
+      store().abandonAttempt();
+
+      expect(store().activeSurveyId).toBeNull();
+      expect(store().submissionStatus).toBe('idle');
+      expect(store().drafts['s-done']).toBeUndefined();
+      expect(store().drafts['s-other']?.answers).toEqual({ 'q-o': 'keep me' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
