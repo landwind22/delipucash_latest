@@ -102,6 +102,8 @@ function StatCardComponent({
           { color: colors.text },
         ]}
         numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.72}
       >
         {isNumeric ? animatedDisplay : value}
       </Text>
@@ -121,7 +123,7 @@ function StatCardComponent({
             styles.subtitle,
             { color: subtitleColor || colors.textSecondary },
           ]}
-          numberOfLines={1}
+          numberOfLines={2}
         >
           {subtitle}
         </Text>
@@ -132,6 +134,7 @@ function StatCardComponent({
   if (onPress) {
     return (
       <Pressable
+        style={styles.pressable}
         onPress={() => {
           triggerHaptic('light');
           onPress();
@@ -150,6 +153,9 @@ function StatCardComponent({
 }
 
 const styles = StyleSheet.create({
+  pressable: {
+    flex: 1,
+  },
   container: {
     flex: 1,
     borderRadius: RADIUS.lg,

@@ -15,6 +15,10 @@ import { useShallow } from "zustand/react/shallow";
 import { useAuth } from "@/utils/auth/useAuth";
 import { canManageRewards } from "@/utils/permissions";
 import { triggerHaptic } from "@/utils/quiz-utils";
+import {
+    hydrateMissingServerAttempts,
+    resolveDisplayedRewardEarned,
+} from "@/utils/reward-attempts";
 import { useToast } from "@/components/ui/Toast";
 import { useChainedModal } from "@/hooks/useChainedModal";
 import { RewardSessionSummary, RedemptionModal, SessionClosedModal, type RedemptionModalResult } from "@/components/quiz";
@@ -366,27 +370,11 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
     }
   }, [user?.points, rewardConfig, updateWalletBalance]);
 
-  // Hydrate local store from server-provided attempts so the UI stays in sync
-  // even after app restarts or store clears.
   useEffect(() => {
     if (!serverAttempts.length) return;
-    for (const sa of serverAttempts) {
-      if (!hasAttemptedQuestion(sa.rewardQuestionId)) {
-        markQuestionAttempted({
-          questionId: sa.rewardQuestionId,
-          isCorrect: sa.isCorrect,
-          selectedAnswer: sa.selectedAnswer,
-          rewardEarned: 0,
-          pointsEarned: 0,
-          isWinner: false,
-          position: null,
-          paymentStatus: null,
-        });
-      }
-    }
+    hydrateMissingServerAttempts(serverAttempts, hasAttemptedQuestion, markQuestionAttempted);
   }, [serverAttempts, hasAttemptedQuestion, markQuestionAttempted]);
 
-  // Build a fast lookup of server-side attempted question IDs
   const serverAttemptMap = useMemo(() => {
     const map = new Map<string, UserAttemptRecord>();
     for (const a of serverAttempts) map.set(a.rewardQuestionId, a);
@@ -405,21 +393,27 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
       .map((q) => {
         const localAttempt = getAttemptedQuestion(q.id);
         const serverAttempt = serverAttemptMap.get(q.id);
-        // Question is answered if EITHER the server or local store says so
         const isAnswered = hasAttemptedQuestion(q.id) || !!serverAttempt;
+        const isCorrect = localAttempt?.isCorrect ?? serverAttempt?.isCorrect ?? false;
+        const resolvedRewardAmount = q.rewardAmount || REWARD_CONSTANTS.INSTANT_REWARD_AMOUNT;
+        const rewardEarned = resolveDisplayedRewardEarned({
+          isCorrect,
+          rewardAmount: resolvedRewardAmount,
+          localAttempt,
+        });
         const spots = Math.max(q.maxWinners - q.winnersCount, 0);
         return {
           id: q.id,
           text: q.text,
-          rewardAmount: q.rewardAmount || REWARD_CONSTANTS.INSTANT_REWARD_AMOUNT,
+          rewardAmount: resolvedRewardAmount,
           expiryTime: q.expiryTime,
           maxWinners: q.maxWinners,
           winnersCount: q.winnersCount,
           isInstantReward: true,
           createdAt: q.createdAt,
           isAnswered,
-          isCorrect: localAttempt?.isCorrect ?? serverAttempt?.isCorrect ?? false,
-          rewardEarned: localAttempt?.rewardEarned ?? 0,
+          isCorrect,
+          rewardEarned,
           spotsLeft: spots,
           isFull: spots <= 0 || q.isCompleted,
           isExpiringSoon: checkExpiringSoon(q.expiryTime),
@@ -807,18 +801,21 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
         <Text style={[styles.heroSubtitle, { color: colors.textMuted }]}>Earn {formatCurrency(displayRewardAmount)} ({REWARD_CONSTANTS.INSTANT_REWARD_POINTS} points) per correct answer. One attempt only!</Text>
         <View style={styles.heroStats}>
           <StatCard
+            variant="compact"
             icon={<Circle size={ICON_SIZE.sm} color={colors.primary} strokeWidth={1.5} />}
             title="Open"
             value={openQuestions.length}
             subtitle="Spots available"
           />
           <StatCard
+            variant="compact"
             icon={<Lock size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />}
             title="Closed"
             value={closedQuestions.length}
             subtitle="Spots filled"
           />
           <StatCard
+            variant="compact"
             icon={<Trophy size={ICON_SIZE.sm} color={colors.success} strokeWidth={1.5} />}
             title="Earned"
             value={formatCurrency(totalRewardsEarned)}

@@ -78,6 +78,30 @@ const VIEWABILITY_CONFIG = {
 
 /** Base height of the bottom tab bar (excludes safe-area inset) */
 const TAB_BAR_BASE_HEIGHT = 60;
+const ANDROID_DRAG_SNAP_DISTANCE_RATIO = 0.15;
+const ANDROID_DRAG_SNAP_VELOCITY = 0.35;
+
+export function resolveAndroidDragSnapTarget(
+  startY: number,
+  endY: number,
+  velocityY: number,
+  itemHeight: number,
+  itemCount: number,
+): number | null {
+  if (itemCount <= 1 || itemHeight <= 0) return null;
+  const dy = endY - startY;
+  const scrollVelocityY = -velocityY;
+  const distanceTriggered = Math.abs(dy) >= itemHeight * ANDROID_DRAG_SNAP_DISTANCE_RATIO;
+  const velocityTriggered = Math.abs(scrollVelocityY) >= ANDROID_DRAG_SNAP_VELOCITY;
+  if (!distanceTriggered && !velocityTriggered) return null;
+
+  const baseIndex = Math.max(0, Math.min(itemCount - 1, Math.round(startY / itemHeight)));
+  const direction = distanceTriggered ? (dy > 0 ? 1 : -1) : (scrollVelocityY > 0 ? 1 : -1);
+  if (baseIndex === 0 && dy <= 0 && direction < 0) return null;
+
+  const targetIndex = Math.max(0, Math.min(itemCount - 1, baseIndex + direction));
+  return targetIndex !== baseIndex ? targetIndex : null;
+}
 
 /** FlatList optimization settings - tuned for TikTok-style vertical video feeds */
 const LIST_OPTIMIZATION = {
@@ -232,6 +256,8 @@ function VerticalVideoFeedComponent({
   const prevItemHeightRef = useRef(itemHeight);
   const activeVideoIndexRef = useRef(activeVideoIndex);
   const scrollRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragStartOffsetRef = useRef<number | null>(null);
+  const snapFrameRef = useRef<number | null>(null);
   useEffect(() => {
     activeVideoIndexRef.current = activeVideoIndex;
   }, [activeVideoIndex]);
@@ -241,6 +267,10 @@ function VerticalVideoFeedComponent({
       if (scrollRetryTimerRef.current) {
         clearTimeout(scrollRetryTimerRef.current);
         scrollRetryTimerRef.current = null;
+      }
+      if (snapFrameRef.current !== null) {
+        cancelAnimationFrame(snapFrameRef.current);
+        snapFrameRef.current = null;
       }
     };
   }, []);
@@ -282,6 +312,11 @@ function VerticalVideoFeedComponent({
   useEffect(() => {
     if (feedKey === undefined || prevFeedKeyRef.current === feedKey) return;
     prevFeedKeyRef.current = feedKey;
+    if (snapFrameRef.current !== null) {
+      cancelAnimationFrame(snapFrameRef.current);
+      snapFrameRef.current = null;
+    }
+    dragStartOffsetRef.current = null;
     adDwellTimersRef.current.forEach((timer) => clearTimeout(timer));
     adDwellTimersRef.current.clear();
     flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
@@ -330,6 +365,45 @@ function VerticalVideoFeedComponent({
       onScroll?.(offsetY);
     },
     [onScroll]
+  );
+
+  const handleScrollBeginDrag = useCallback(
+    (event: { nativeEvent: { contentOffset: { y: number } } }) => {
+      dragStartOffsetRef.current = event.nativeEvent.contentOffset.y;
+    },
+    [],
+  );
+
+  const handleScrollEndDrag = useCallback(
+    (event: { nativeEvent: { contentOffset: { y: number }; velocity?: { y: number } } }) => {
+      if (Platform.OS !== 'android' || dragStartOffsetRef.current === null) {
+        dragStartOffsetRef.current = null;
+        return;
+      }
+
+      const startY = dragStartOffsetRef.current;
+      dragStartOffsetRef.current = null;
+      const targetIndex = resolveAndroidDragSnapTarget(
+        startY,
+        event.nativeEvent.contentOffset.y,
+        event.nativeEvent.velocity?.y ?? 0,
+        itemHeight,
+        videos.length,
+      );
+      if (targetIndex === null) return;
+
+      if (snapFrameRef.current !== null) {
+        cancelAnimationFrame(snapFrameRef.current);
+      }
+      snapFrameRef.current = requestAnimationFrame(() => {
+        snapFrameRef.current = null;
+        flatListRef.current?.scrollToOffset({
+          offset: targetIndex * itemHeight,
+          animated: !reducedMotionEnabled,
+        });
+      });
+    },
+    [videos.length, itemHeight, reducedMotionEnabled],
   );
 
   // Handle viewable items change (core auto-play logic)
@@ -617,9 +691,7 @@ function VerticalVideoFeedComponent({
         snapToInterval={itemHeight}
         snapToAlignment="start"
         decelerationRate={reducedMotionEnabled ? 'normal' : 'fast'}
-        // 2026: One-at-a-time snapping — prevents fast swipes from skipping
-        // multiple videos (TikTok/Reels/YouTube Shorts standard)
-        disableIntervalMomentum={true}
+        disableIntervalMomentum={Platform.OS === 'ios'}
         // Viewability configuration
         viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs.current}
         // Performance optimization
@@ -671,6 +743,8 @@ function VerticalVideoFeedComponent({
         ]}
         // Scroll events for header animations
         onScroll={handleScroll}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onScrollEndDrag={handleScrollEndDrag}
         scrollEventThrottle={16}
       />
     </Animated.View>
