@@ -19,13 +19,14 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  ScrollView,
   Platform,
   Animated,
   KeyboardAvoidingView,
   useWindowDimensions,
   ActivityIndicator,
   Alert,
+  BackHandler,
+  Keyboard,
 } from 'react-native';
 import { useReducedMotion } from '@/utils/accessibility';
 import { StatusBar } from 'expo-status-bar';
@@ -160,24 +161,24 @@ const CreateSurveyScreen: React.FC = () => {
     mode?: string;
   }>();
   const builderActions = useBuilderActions();
+  const builderQuestions = useSurveyBuilderStore((s) => s.questions);
+  const existingQuestions = useMemo(
+    () => builderQuestions.map((q) => ({ text: q.text })),
+    [builderQuestions],
+  );
   const hydratedRef = useRef(false);
+  const [importWizardVisible, setImportWizardVisible] = useState(false);
 
-  // State — the FAB's "Conversational (AI)" option routes here with
-  // mode=conversational; open the AI tab for it.
+  // The FAB's "AI Builder" option routes here with mode=conversational.
   const [activeTab, setActiveTab] = useState<TabKey>(
     params.mode === 'conversational' ? 'ai' : params.mode === 'import' ? 'import' : 'build'
   );
   const isReducedMotion = useReducedMotion();
 
-  // Animation refs
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
 
-  // Hydrate the builder from a creation-entry param (template / import), once.
-  // The builder store is global, so loading here is reflected by SurveyForm
-  // (which reads questions/title/description from the same store) and survives
-  // its tab-driven remounts. If the builder already holds the user's own work,
-  // confirm before replacing it.
+  // Hydrate once from creation-entry params; SurveyForm stays mounted across tabs.
   useEffect(() => {
     if (hydratedRef.current) return;
 
@@ -256,19 +257,44 @@ const CreateSurveyScreen: React.FC = () => {
     router.back();
   }, [router]);
 
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (builderHasUserContent(useSurveyBuilderStore.getState().questions)) {
+        handleCancel();
+        return true;
+      }
+      return false;
+    });
+    return () => subscription.remove();
+  }, [handleCancel]);
+
   const handleTabChange = useCallback((tab: TabKey) => {
+    Keyboard.dismiss();
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setActiveTab(tab);
   }, []);
 
-  // AI panel produced a draft — load it into the builder and switch to Build so
-  // the creator reviews/edits before publishing. Never auto-publishes.
   const handleAiGenerated = useCallback(
     (result: { title: string; description: string; questions: Parameters<typeof builderActions.loadQuestions>[0] }) => {
-      if (result.title) builderActions.setSurveyTitle(result.title);
-      if (result.description) builderActions.setSurveyDescription(result.description);
-      builderActions.loadQuestions(result.questions);
-      setActiveTab('build');
+      const applyGenerated = () => {
+        if (result.title) builderActions.setSurveyTitle(result.title);
+        if (result.description) builderActions.setSurveyDescription(result.description);
+        builderActions.loadQuestions(result.questions);
+        setActiveTab('build');
+      };
+
+      if (builderHasUserContent(useSurveyBuilderStore.getState().questions)) {
+        Alert.alert(
+          'Replace current draft?',
+          'Loading AI-generated questions will replace your current draft.',
+          [
+            { text: 'Keep mine', style: 'cancel' },
+            { text: 'Replace', style: 'destructive', onPress: applyGenerated },
+          ],
+        );
+        return;
+      }
+      applyGenerated();
     },
     [builderActions],
   );
@@ -298,8 +324,8 @@ const CreateSurveyScreen: React.FC = () => {
     },
   ];
 
-  // Computed styles
   const horizontalPadding = responsive.getPadding();
+  const contentMaxWidth = responsive.isLargeTablet ? 860 : responsive.isTablet ? 720 : undefined;
   const headerHeight = responsive.getSize(
     COMPONENT_SIZE.header.compact,
     COMPONENT_SIZE.header.standard,
@@ -397,7 +423,9 @@ const CreateSurveyScreen: React.FC = () => {
         ]}>
           <ShieldCheck size={14} color={colors.success} strokeWidth={2} />
           <Text style={[styles.subscriptionBadgeText, { color: colors.success }]}>
-            {remainingDays} {remainingDays === 1 ? 'day' : 'days'} remaining
+            {remainingDays > 0
+              ? `${remainingDays} ${remainingDays === 1 ? 'day' : 'days'} remaining`
+              : 'Active Subscription'}
           </Text>
         </View>
       )}
@@ -441,7 +469,7 @@ const CreateSurveyScreen: React.FC = () => {
               if (needsAuth) {
                 openAuth({ mode: "signin" });
               } else {
-                router.replace("/(tabs)/surveys-new" as Href);
+                router.push("/subscription" as Href);
               }
             }}
             variant="primary"
@@ -576,8 +604,23 @@ const CreateSurveyScreen: React.FC = () => {
       {/* Description */}
       <Text style={[styles.helperText, { color: colors.textMuted }]}>
         Your file will be validated and automatically populate the form fields.
-        Supported formats: JSON, CSV, Excel, and TSV.
+        Supported formats: JSON, CSV, and TSV.
       </Text>
+
+      <TouchableOpacity
+        style={[styles.openImportBtn, { backgroundColor: colors.primary }]}
+        onPress={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+          setImportWizardVisible(true);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel="Open Import Wizard"
+      >
+        <Upload size={18} color={colors.primaryText} />
+        <Text style={[styles.openImportBtnText, { color: colors.primaryText }]}>
+          Open Import Wizard
+        </Text>
+      </TouchableOpacity>
 
       {/* Feature cards */}
       <View style={styles.featureGrid}>
@@ -612,7 +655,6 @@ const CreateSurveyScreen: React.FC = () => {
           {[
             { label: 'JSON', color: colors.primary },
             { label: 'CSV', color: colors.success },
-            { label: 'Excel', color: colors.warning },
             { label: 'TSV', color: colors.info },
           ].map((fmt) => (
             <View key={fmt.label} style={[styles.formatTag, { backgroundColor: withAlpha(fmt.color, 0.1), borderColor: withAlpha(fmt.color, 0.25) }]}>
@@ -634,18 +676,14 @@ const CreateSurveyScreen: React.FC = () => {
         },
       ]}
     >
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={[
-          styles.scrollContent,
+      <View
+        style={[
+          styles.innerContent,
           {
+            maxWidth: contentMaxWidth,
             paddingHorizontal: horizontalPadding,
-            paddingBottom: insets.bottom + SPACING['4xl'],
           },
         ]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        accessibilityLabel="Survey creation form"
       >
         {renderTabBar()}
 
@@ -659,22 +697,33 @@ const CreateSurveyScreen: React.FC = () => {
             },
           ]}
         >
-          {activeTab === 'ai' ? (
-            <AiSurveyPanel onGenerated={handleAiGenerated} />
-          ) : (
-            <>
-              {activeTab === 'import' && renderImportHelper()}
-
-              <SurveyForm
-                key={activeTab}
-                startWithImport={activeTab === 'import'}
-                onSuccess={handleSuccess}
-                onCancel={handleCancel}
-              />
-            </>
+          {activeTab === 'ai' && (
+            <AiSurveyPanel
+              onGenerated={handleAiGenerated}
+              existingQuestions={existingQuestions}
+            />
           )}
+
+          <View
+            style={[
+              styles.formHost,
+              activeTab === 'ai' && styles.hiddenHost,
+            ]}
+            importantForAccessibility={activeTab === 'ai' ? 'no-hide-descendants' : 'auto'}
+            accessibilityElementsHidden={activeTab === 'ai'}
+          >
+            <SurveyForm
+              startWithImport={activeTab === 'import'}
+              importWizardVisible={importWizardVisible}
+              onImportWizardVisibleChange={setImportWizardVisible}
+              onImportComplete={() => setActiveTab('build')}
+              headerBanner={activeTab === 'import' ? renderImportHelper() : undefined}
+              onSuccess={handleSuccess}
+              onCancel={handleCancel}
+            />
+          </View>
         </View>
-      </ScrollView>
+      </View>
     </Animated.View>
   );
 
@@ -822,16 +871,37 @@ const styles = StyleSheet.create({
   contentContainer: {
     flex: 1,
   },
-  scrollView: {
+  innerContent: {
     flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
+    width: '100%',
+    alignSelf: 'center',
   },
   formCard: {
+    flex: 1,
     borderRadius: RADIUS.xl,
     borderWidth: BORDER_WIDTH.thin,
     overflow: 'hidden',
+    marginBottom: SPACING.sm,
+  },
+  formHost: {
+    flex: 1,
+  },
+  hiddenHost: {
+    display: 'none',
+  },
+  openImportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
+    minHeight: 48,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.md,
+    marginBottom: SPACING.lg,
+  },
+  openImportBtnText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
   // Helper Banner - Improved
@@ -892,13 +962,13 @@ const styles = StyleSheet.create({
   },
   featureTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
     marginBottom: 2,
   },
   featureDesc: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
-    fontSize: TYPOGRAPHY.fontSize.xs - 1,
+    fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
   },
   formatInfo: {

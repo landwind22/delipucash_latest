@@ -23,6 +23,7 @@ import {
   Modal,
   StyleSheet,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from '@/utils/haptics';
 import {
   Plus,
@@ -78,15 +79,10 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   visible,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const scrollViewRef = useRef<ScrollView>(null);
   const shouldScrollToEndRef = useRef(false);
-
-  useEffect(() => {
-    if (!visible) {
-      shouldScrollToEndRef.current = false;
-    }
-  }, [visible]);
 
   // Local editing state
   const [rules, setRules] = useState<ConditionalRule[]>(config?.rules || []);
@@ -94,38 +90,100 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   const [showSourcePicker, setShowSourcePicker] = useState<number | null>(null);
   const [showOperatorPicker, setShowOperatorPicker] = useState<number | null>(null);
 
-  // Only questions that come BEFORE this question can be sources
+  useEffect(() => {
+    if (!visible) {
+      shouldScrollToEndRef.current = false;
+      setShowSourcePicker(null);
+      setShowOperatorPicker(null);
+      return;
+    }
+    setRules(config?.rules ? config.rules.map((r) => ({ ...r })) : []);
+    setLogicType(config?.logicType || 'all');
+    setShowSourcePicker(null);
+    setShowOperatorPicker(null);
+  }, [visible, question.id, config]);
+
   const availableSources = useMemo(() => {
     const currentIdx = allQuestions.findIndex((q) => q.id === question.id);
-    return allQuestions.slice(0, currentIdx).filter((q) => q.text.trim());
+    if (currentIdx <= 0) return [];
+    return allQuestions.slice(0, currentIdx);
   }, [allQuestions, question.id]);
+
+  const getQuestionDisplayText = useCallback(
+    (q: BuilderQuestionData) => {
+      const trimmed = q.text.trim();
+      if (trimmed) return trimmed;
+      const idx = allQuestions.findIndex((item) => item.id === q.id);
+      return idx >= 0 ? `Question ${idx + 1} (Untitled)` : 'Untitled Question';
+    },
+    [allQuestions],
+  );
 
   // Validation
   const validationErrors = useMemo(() => {
     if (rules.length === 0) return [];
-    return validateConditionalLogic([
-      { ...question, conditionalLogic: { rules, logicType } },
-    ]);
-  }, [rules, logicType, question]);
+    const candidateQuestions = allQuestions.map((q) =>
+      q.id === question.id ? { ...q, conditionalLogic: { rules, logicType } } : q,
+    );
+    return validateConditionalLogic(candidateQuestions).filter(
+      (err) => err.questionId === question.id,
+    );
+  }, [rules, logicType, question, allQuestions]);
+
+  const getSourceQuestion = useCallback(
+    (sourceId: string) => allQuestions.find((q) => q.id === sourceId),
+    [allQuestions],
+  );
+
+  const getSourceOptions = useCallback(
+    (sourceId: string): { label: string; value: string }[] => {
+      const source = getSourceQuestion(sourceId);
+      if (!source) return [];
+      if (['radio', 'checkbox', 'dropdown'].includes(source.type)) {
+        return source.options
+          .map((o) => o.trim())
+          .filter(Boolean)
+          .map((o) => ({ label: o, value: o }));
+      }
+      if (source.type === 'boolean') {
+        return [
+          { label: source.options[0]?.trim() || 'Yes', value: 'true' },
+          { label: source.options[1]?.trim() || 'No', value: 'false' },
+        ];
+      }
+      return [];
+    },
+    [getSourceQuestion],
+  );
 
   const addRule = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     const firstSource = availableSources[0];
     if (!firstSource) return;
+    const ops = getOperatorsForType(firstSource.type);
+    const nextOp = ops[0] || 'equals';
+    const opts = getSourceOptions(firstSource.id);
+    const defaultValue = operatorRequiresValue(nextOp)
+      ? firstSource.type === 'boolean'
+        ? 'true'
+        : opts[0]?.value ?? ''
+      : '';
     setRules((prev) => [
       ...prev,
       {
         sourceQuestionId: firstSource.id,
-        operator: 'equals',
-        value: '',
+        operator: nextOp,
+        value: defaultValue,
         action: 'show',
       },
     ]);
     shouldScrollToEndRef.current = true;
-  }, [availableSources]);
+  }, [availableSources, getSourceOptions]);
 
   const removeRule = useCallback((index: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setShowSourcePicker(null);
+    setShowOperatorPicker(null);
     setRules((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
@@ -138,7 +196,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   const handleSave = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     if (rules.length === 0) {
-      onSave(null); // Remove conditional logic
+      onSave(null);
     } else {
       onSave({ rules, logicType });
     }
@@ -150,23 +208,6 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
     onSave(null);
     onClose();
   }, [onSave, onClose]);
-
-  const getSourceQuestion = (sourceId: string) =>
-    allQuestions.find((q) => q.id === sourceId);
-
-  const getSourceOptions = (sourceId: string): string[] => {
-    const source = getSourceQuestion(sourceId);
-    if (!source) return [];
-    // For radio/checkbox/dropdown, use their options
-    if (['radio', 'checkbox', 'dropdown'].includes(source.type)) {
-      return source.options;
-    }
-    // For boolean
-    if (source.type === 'boolean') {
-      return [source.options[0] || 'Yes', source.options[1] || 'No'];
-    }
-    return [];
-  };
 
   const renderRuleEditor = (rule: ConditionalRule, index: number) => {
     const sourceQuestion = getSourceQuestion(rule.sourceQuestionId);
@@ -204,7 +245,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
           accessibilityLabel="Select source question"
         >
           <Text style={[styles.pickerText, { color: sourceQuestion ? colors.text : colors.textMuted }]} numberOfLines={1}>
-            {sourceQuestion ? sourceQuestion.text : 'Select a question...'}
+            {sourceQuestion ? getQuestionDisplayText(sourceQuestion) : 'Select a question...'}
           </Text>
           <ChevronDown size={16} color={colors.textMuted} />
         </TouchableOpacity>
@@ -217,12 +258,20 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
                 key={src.id}
                 style={[styles.dropdownItem, rule.sourceQuestionId === src.id && { backgroundColor: withAlpha(colors.primary, 0.08) }]}
                 onPress={() => {
-                  updateRule(index, { sourceQuestionId: src.id, value: '' });
+                  const ops = getOperatorsForType(src.type);
+                  const nextOp = ops.includes(rule.operator) ? rule.operator : ops[0] || 'equals';
+                  const opts = getSourceOptions(src.id);
+                  const defaultValue = operatorRequiresValue(nextOp)
+                    ? src.type === 'boolean'
+                      ? 'true'
+                      : opts[0]?.value ?? ''
+                    : '';
+                  updateRule(index, { sourceQuestionId: src.id, operator: nextOp, value: defaultValue });
                   setShowSourcePicker(null);
                 }}
               >
                 <Text style={[styles.dropdownText, { color: colors.text }]} numberOfLines={1}>
-                  {src.text}
+                  {getQuestionDisplayText(src)}
                 </Text>
                 {rule.sourceQuestionId === src.id && <Check size={14} color={colors.primary} />}
               </TouchableOpacity>
@@ -251,7 +300,18 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
                 key={op}
                 style={[styles.dropdownItem, rule.operator === op && { backgroundColor: withAlpha(colors.primary, 0.08) }]}
                 onPress={() => {
-                  updateRule(index, { operator: op });
+                  const needsVal = operatorRequiresValue(op);
+                  const prevNeedsVal = operatorRequiresValue(rule.operator);
+                  let nextValue = rule.value;
+                  if (!needsVal) {
+                    nextValue = '';
+                  } else if (!prevNeedsVal || String(rule.value ?? '') === '') {
+                    nextValue =
+                      sourceQuestion?.type === 'boolean'
+                        ? 'true'
+                        : sourceOptions[0]?.value ?? '';
+                  }
+                  updateRule(index, { operator: op, value: nextValue });
                   setShowOperatorPicker(null);
                 }}
               >
@@ -270,20 +330,23 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
             {sourceOptions.length > 0 ? (
               // Option-based value picker
               <View style={styles.optionChips}>
-                {sourceOptions.map((opt) => (
+                {sourceOptions.map((opt, optIdx) => (
                   <TouchableOpacity
-                    key={opt}
+                    key={`${opt.value}-${optIdx}`}
                     style={[
                       styles.optionChip,
                       {
-                        backgroundColor: String(rule.value) === opt ? colors.primary : colors.background,
-                        borderColor: String(rule.value) === opt ? colors.primary : colors.border,
+                        backgroundColor: String(rule.value) === opt.value ? colors.primary : colors.background,
+                        borderColor: String(rule.value) === opt.value ? colors.primary : colors.border,
                       },
                     ]}
-                    onPress={() => updateRule(index, { value: opt })}
+                    onPress={() => updateRule(index, { value: opt.value })}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: String(rule.value) === opt.value }}
+                    accessibilityLabel={opt.label}
                   >
-                    <Text style={[styles.optionChipText, { color: String(rule.value) === opt ? colors.primaryText : colors.text }]}>
-                      {opt}
+                    <Text style={[styles.optionChipText, { color: String(rule.value) === opt.value ? colors.primaryText : colors.text }]}>
+                      {opt.label}
                     </Text>
                   </TouchableOpacity>
                 ))}
@@ -320,7 +383,12 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
               <GitBranch size={20} color={colors.primary} />
               <Text style={[styles.headerTitle, { color: colors.text }]}>Conditional Logic</Text>
             </View>
-            <TouchableOpacity onPress={onClose} accessibilityRole="button" accessibilityLabel="Close">
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.closeBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Close"
+            >
               <X size={20} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
@@ -407,7 +475,15 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
           </ScrollView>
 
           {/* Footer actions */}
-          <View style={[styles.footer, { borderTopColor: withAlpha(colors.border, 0.3) }]}>
+          <View
+            style={[
+              styles.footer,
+              {
+                borderTopColor: withAlpha(colors.border, 0.3),
+                paddingBottom: Math.max(SPACING.base, insets.bottom + SPACING.sm),
+              },
+            ]}
+          >
             {rules.length > 0 && (
               <TouchableOpacity
                 style={[styles.clearBtn, { borderColor: colors.border }]}
@@ -419,11 +495,15 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
               </TouchableOpacity>
             )}
             <TouchableOpacity
-              style={[styles.saveBtn, { backgroundColor: colors.primary }]}
+              style={[
+                styles.saveBtn,
+                { backgroundColor: colors.primary, opacity: validationErrors.length > 0 ? 0.5 : 1 },
+              ]}
               onPress={handleSave}
               disabled={validationErrors.length > 0}
               accessibilityRole="button"
               accessibilityLabel="Save conditional logic"
+              accessibilityState={{ disabled: validationErrors.length > 0 }}
             >
               <Text style={[styles.saveText, { color: colors.primaryText }]}>
                 {rules.length > 0 ? 'Save Logic' : 'Done'}
@@ -468,6 +548,12 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.lg,
     fontWeight: '700',
   },
+  closeBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   targetBanner: {
     marginHorizontal: SPACING.lg,
     marginTop: SPACING.base,
@@ -505,6 +591,8 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.sm,
     borderWidth: 1,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   logicButtonText: {
     fontSize: TYPOGRAPHY.fontSize.xs,
@@ -528,7 +616,10 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   deleteRuleBtn: {
-    padding: 4,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pickerButton: {
     flexDirection: 'row',
@@ -538,7 +629,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs + 2,
     borderRadius: RADIUS.sm,
     borderWidth: 1,
-    minHeight: 40,
+    minHeight: 48,
   },
   pickerText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -549,7 +640,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
     borderRadius: RADIUS.sm,
     borderWidth: 1,
-    maxHeight: 160,
+    maxHeight: 200,
   },
   dropdownItem: {
     flexDirection: 'row',
@@ -557,6 +648,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.xs + 2,
+    minHeight: 48,
   },
   dropdownText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -568,10 +660,12 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   optionChip: {
-    paddingHorizontal: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.full,
     borderWidth: 1,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   optionChipText: {
     fontSize: TYPOGRAPHY.fontSize.xs,
@@ -583,7 +677,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.xs + 2,
     fontSize: TYPOGRAPHY.fontSize.sm,
-    minHeight: 40,
+    minHeight: 48,
   },
   errorBanner: {
     padding: SPACING.sm,
@@ -612,6 +706,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.sm,
     borderWidth: 1,
     borderStyle: 'dashed',
+    minHeight: 48,
   },
   addRuleText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -631,6 +726,8 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs + 2,
     borderRadius: RADIUS.sm,
     borderWidth: 1,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   clearText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -640,6 +737,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
     paddingVertical: SPACING.xs + 4,
     borderRadius: RADIUS.sm,
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   saveText: {
     fontSize: TYPOGRAPHY.fontSize.sm,

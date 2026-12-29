@@ -100,4 +100,80 @@ describe('validateBuilderSurvey — accepts', () => {
     }));
     expect(r.error).toBeNull();
   });
+
+  it('a valid backward conditional logic rule when ids are present', () => {
+    const r = validateBuilderSurvey(base({
+      questions: [
+        { id: 'q1', text: 'Use mobile money?', type: 'boolean', options: ['Yes', 'No'] },
+        {
+          id: 'q2',
+          text: 'Which provider?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'q1', operator: 'equals', value: 'true', action: 'show' }],
+          },
+        },
+      ],
+    }));
+    expect(r.error).toBeNull();
+  });
+});
+
+describe('validateBuilderSurvey — conditional logic guards', () => {
+  it('rejects a rule referencing a nonexistent question', () => {
+    const r = validateBuilderSurvey(base({
+      questions: [
+        {
+          id: 'q1',
+          text: 'Follow up?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'ghost', operator: 'is_not_empty', value: '', action: 'show' }],
+          },
+        },
+      ],
+    }));
+    expect(r.error).toMatch(/Question 1:.*no longer exists/i);
+  });
+
+  it('rejects a forward reference to a later question', () => {
+    const r = validateBuilderSurvey(base({
+      questions: [
+        {
+          id: 'q1',
+          text: 'First?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'q2', operator: 'is_not_empty', value: '', action: 'show' }],
+          },
+        },
+        { id: 'q2', text: 'Second?', type: 'text', options: [] },
+      ],
+    }));
+    expect(r.error).toMatch(/Question 1:.*appear before/i);
+  });
+
+  it('rejects a self-referencing rule', () => {
+    const r = validateBuilderSurvey(base({
+      questions: [
+        {
+          id: 'q1',
+          text: 'Self?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'q1', operator: 'is_not_empty', value: '', action: 'show' }],
+          },
+        },
+      ],
+    }));
+    expect(r.error).toMatch(/Question 1:.*itself/i);
+  });
 });

@@ -45,44 +45,51 @@ export const DevicePreviewFrame: React.FC<DevicePreviewFrameProps> = ({
   const frameHeight = frameWidth * 2.1;
 
   return (
-    <View style={[styles.wrapper, { transform: [{ scale }] }]}>
-      <View
-        style={[
-          styles.frame,
-          {
-            width: frameWidth,
-            height: frameHeight,
-            backgroundColor: colors.background,
-            borderColor: withAlpha(colors.text, 0.15),
-          },
-        ]}
-      >
-        {/* Dynamic Island */}
-        <View style={[styles.dynamicIsland, { backgroundColor: withAlpha(colors.text, 0.9) }]} />
-
-        {/* Status bar */}
-        <View style={styles.statusBar}>
-          <Text style={[styles.statusTime, { color: colors.text }]}>9:41</Text>
-        </View>
-
-        {/* Survey content */}
-        <ScrollView
-          style={styles.content}
-          contentContainerStyle={styles.contentContainer}
-          showsVerticalScrollIndicator={false}
-          scrollEnabled
+    <View
+      style={[
+        styles.scaledBox,
+        { width: frameWidth * scale, height: frameHeight * scale },
+      ]}
+    >
+      <View style={[styles.wrapper, { transform: [{ scale }] }]}>
+        <View
+          style={[
+            styles.frame,
+            {
+              width: frameWidth,
+              height: frameHeight,
+              backgroundColor: colors.background,
+              borderColor: withAlpha(colors.text, 0.15),
+            },
+          ]}
         >
-          <Text style={[styles.surveyTitle, { color: colors.text }]}>{title || 'Untitled Survey'}</Text>
-          {description ? (
-            <Text style={[styles.surveyDescription, { color: colors.textMuted }]}>{description}</Text>
-          ) : null}
+          {/* Dynamic Island */}
+          <View style={[styles.dynamicIsland, { backgroundColor: withAlpha(colors.text, 0.9) }]} />
 
-          {children}
-        </ScrollView>
+          {/* Status bar */}
+          <View style={styles.statusBar}>
+            <Text style={[styles.statusTime, { color: colors.text }]}>9:41</Text>
+          </View>
 
-        {/* Home indicator */}
-        <View style={styles.homeIndicatorArea}>
-          <View style={[styles.homeIndicator, { backgroundColor: withAlpha(colors.text, 0.3) }]} />
+          {/* Survey content */}
+          <ScrollView
+            style={styles.content}
+            contentContainerStyle={styles.contentContainer}
+            showsVerticalScrollIndicator={false}
+            scrollEnabled
+          >
+            <Text style={[styles.surveyTitle, { color: colors.text }]}>{title || 'Untitled Survey'}</Text>
+            {description ? (
+              <Text style={[styles.surveyDescription, { color: colors.textMuted }]}>{description}</Text>
+            ) : null}
+
+            {children}
+          </ScrollView>
+
+          {/* Home indicator */}
+          <View style={styles.homeIndicatorArea}>
+            <View style={[styles.homeIndicator, { backgroundColor: withAlpha(colors.text, 0.3) }]} />
+          </View>
         </View>
       </View>
     </View>
@@ -94,6 +101,11 @@ export const DevicePreviewFrame: React.FC<DevicePreviewFrameProps> = ({
 // ============================================================================
 
 const styles = StyleSheet.create({
+  scaledBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
   wrapper: {
     alignItems: 'center',
     justifyContent: 'center',

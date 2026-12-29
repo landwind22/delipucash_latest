@@ -256,28 +256,28 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
     {
       mode: 'blank',
       label: 'Blank Survey',
-      icon: <FileText size={22} />,
+      icon: <FileText size={22} color={colors.primaryText} />,
       color: colors.primary,
       description: 'Start from scratch',
     },
     {
       mode: 'template',
       label: 'Template',
-      icon: <LayoutTemplate size={22} />,
+      icon: <LayoutTemplate size={22} color={colors.onSuccess} />,
       color: colors.success,
       description: 'Use a template',
     },
     {
       mode: 'import',
       label: 'Import File',
-      icon: <Upload size={22} />,
+      icon: <Upload size={22} color={colors.onWarning} />,
       color: colors.warning,
-      description: 'JSON, CSV, Excel, TSV',
+      description: 'JSON, CSV, TSV',
     },
     {
       mode: 'conversational',
       label: 'AI Builder',
-      icon: <MessageSquarePlus size={22} />,
+      icon: <MessageSquarePlus size={22} color={colors.onInfo} />,
       color: colors.info,
       description: 'Conversational mode',
     },
@@ -319,23 +319,22 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
       withTiming(1, { duration: 100 })
     );
 
-    // Collapse all
     setIsExpanded(false);
-    fabRotation.value = withTiming(0, { duration: 150 });
-    backdropOpacity.value = withTiming(0, { duration: 150 });
+    const collapseDur = reduceMotion ? 0 : 150;
+    fabRotation.value = withTiming(0, { duration: collapseDur });
+    backdropOpacity.value = withTiming(0, { duration: collapseDur });
     optionAnimations.forEach((anim) => {
-      anim.value = withTiming(0, { duration: 100 });
+      anim.value = withTiming(0, { duration: reduceMotion ? 0 : 100 });
     });
 
-    // Callback after collapse animation settles
     if (selectTimerRef.current) {
       clearTimeout(selectTimerRef.current);
     }
     selectTimerRef.current = setTimeout(() => {
       selectTimerRef.current = null;
       onSelect(mode);
-    }, 160);
-  }, [onSelect, scaleAnim, fabRotation, backdropOpacity, optionAnimations]);
+    }, reduceMotion ? 0 : 160);
+  }, [onSelect, reduceMotion, scaleAnim, fabRotation, backdropOpacity, optionAnimations]);
 
   const triggerPrimaryAction = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -454,6 +453,8 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
       <View
         style={[styles.optionsContainer, { bottom: optionsBottom }]}
         pointerEvents={isExpanded ? 'auto' : 'none'}
+        importantForAccessibility={isExpanded ? 'auto' : 'no-hide-descendants'}
+        accessibilityElementsHidden={!isExpanded}
       >
         {options.map((option, index) => (
           <AnimatedOptionItem
@@ -632,38 +633,41 @@ export const CreationModeSelector: React.FC<CreationModeSelectorProps> = ({
   onSelect,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const slideProgress = useSharedValue(0);
 
   useEffect(() => {
-    slideProgress.value = withSpring(visible ? 1 : 0, { stiffness: 65, damping: 11 });
-  }, [visible, slideProgress]);
+    slideProgress.value = reduceMotion
+      ? (visible ? 1 : 0)
+      : withSpring(visible ? 1 : 0, { stiffness: 65, damping: 11 });
+  }, [visible, reduceMotion, slideProgress]);
 
   const options: FABOption[] = [
     {
       mode: 'blank',
       label: 'Blank Survey',
-      icon: <FileText size={24} />,
+      icon: <FileText size={24} color={colors.primaryText} />,
       color: colors.primary,
       description: 'Start with a fresh canvas and add questions manually',
     },
     {
       mode: 'template',
       label: 'From Template',
-      icon: <LayoutTemplate size={24} />,
+      icon: <LayoutTemplate size={24} color={colors.onSuccess} />,
       color: colors.success,
       description: 'Choose from professionally designed templates',
     },
     {
       mode: 'import',
       label: 'Import Questions',
-      icon: <Upload size={24} />,
+      icon: <Upload size={24} color={colors.onWarning} />,
       color: colors.warning,
-      description: 'Import from JSON, CSV, Excel, or TSV files',
+      description: 'Import from JSON, CSV, or TSV files',
     },
     {
       mode: 'conversational',
       label: 'AI-Powered Builder',
-      icon: <MessageSquarePlus size={24} />,
+      icon: <MessageSquarePlus size={24} color={colors.onInfo} />,
       color: colors.info,
       description: 'Build your survey in a conversational flow',
     },

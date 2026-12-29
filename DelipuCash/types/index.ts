@@ -260,6 +260,8 @@ export interface SurveyResponse {
   responses: string;
   user?: AppUser;
   survey?: Survey;
+  startedAt?: string | null;
+  completedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

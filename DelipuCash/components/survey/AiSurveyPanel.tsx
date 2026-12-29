@@ -19,6 +19,7 @@ import {
 import { Sparkles, AlertCircle } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, BORDER_WIDTH, withAlpha } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { generateAiSurvey, type AiGenerateResult } from '@/services/aiSurveyApi';
 
 interface AiSurveyPanelProps {
@@ -72,8 +73,8 @@ export const AiSurveyPanel: React.FC<AiSurveyPanelProps> = ({ onGenerated, exist
     <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
       <View style={[styles.hero, { backgroundColor: withAlpha(colors.primary, 0.08), borderColor: withAlpha(colors.primary, 0.2) }]}>
         <Sparkles size={22} color={colors.primary} />
-        <Text style={[styles.heroTitle, { color: colors.text }]}>Describe your survey</Text>
-        <Text style={[styles.heroSub, { color: colors.textMuted }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.heroTitle, { color: colors.text }]}>Describe your survey</Text>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.heroSub, { color: colors.textMuted }]}>
           Tell us the topic and goal — we&apos;ll draft questions you can edit before publishing.
         </Text>
       </View>
@@ -89,7 +90,7 @@ export const AiSurveyPanel: React.FC<AiSurveyPanelProps> = ({ onGenerated, exist
         style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]}
         accessibilityLabel="Describe the survey you want to generate"
       />
-      <Text style={[styles.counter, { color: colors.textMuted }]}>{prompt.length}/{MAX_PROMPT}</Text>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.counter, { color: colors.textMuted }]}>{prompt.length}/{MAX_PROMPT}</Text>
 
       <View style={styles.examplesRow}>
         {EXAMPLES.map((ex) => (
@@ -101,7 +102,7 @@ export const AiSurveyPanel: React.FC<AiSurveyPanelProps> = ({ onGenerated, exist
             accessibilityRole="button"
             accessibilityLabel={`Use example: ${ex}`}
           >
-            <Text style={[styles.chipText, { color: colors.textSecondary }]} numberOfLines={1}>{ex}</Text>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.chipText, { color: colors.textSecondary }]} numberOfLines={2}>{ex}</Text>
           </Pressable>
         ))}
       </View>
@@ -109,7 +110,7 @@ export const AiSurveyPanel: React.FC<AiSurveyPanelProps> = ({ onGenerated, exist
       {error && (
         <View style={[styles.errorBox, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: withAlpha(colors.error, 0.3) }]} accessibilityLiveRegion="assertive">
           <AlertCircle size={16} color={colors.error} />
-          <Text style={[styles.errorText, { color: colors.error }]}>{error}</Text>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.errorText, { color: colors.error }]}>{error}</Text>
         </View>
       )}
 
@@ -127,12 +128,12 @@ export const AiSurveyPanel: React.FC<AiSurveyPanelProps> = ({ onGenerated, exist
         {loading ? (
           <>
             <ActivityIndicator size="small" color={colors.primaryText} />
-            <Text style={[styles.generateText, { color: colors.primaryText }]}>Generating…</Text>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.generateText, { color: colors.primaryText }]}>Generating…</Text>
           </>
         ) : (
           <>
             <Sparkles size={18} color={colors.primaryText} />
-            <Text style={[styles.generateText, { color: colors.primaryText }]}>Generate questions</Text>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.generateText, { color: colors.primaryText }]}>Generate questions</Text>
           </>
         )}
       </Pressable>
@@ -155,7 +156,7 @@ const styles = StyleSheet.create({
   },
   counter: { fontSize: TYPOGRAPHY.fontSize.xs, textAlign: 'right', marginTop: -SPACING.xs },
   examplesRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs },
-  chip: { paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs, borderRadius: RADIUS.full, borderWidth: BORDER_WIDTH.thin, maxWidth: '100%' },
+  chip: { paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs, borderRadius: RADIUS.full, borderWidth: BORDER_WIDTH.thin, maxWidth: '100%', minHeight: 48, justifyContent: 'center' },
   chipText: { fontSize: TYPOGRAPHY.fontSize.xs, fontWeight: '600' },
   errorBox: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, padding: SPACING.md, borderRadius: RADIUS.md, borderWidth: BORDER_WIDTH.thin },
   errorText: { flex: 1, fontSize: TYPOGRAPHY.fontSize.sm },

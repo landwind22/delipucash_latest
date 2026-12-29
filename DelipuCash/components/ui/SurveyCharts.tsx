@@ -103,15 +103,17 @@ export const BarChart: React.FC<BarChartProps> = ({
                   {item.label}
                 </Text>
                 <View style={styles.horizontalBarWrapper}>
-                  <View
-                    style={[
-                      styles.horizontalBar,
-                      {
-                        width: `${barWidth}%`,
-                        backgroundColor: barColor,
-                      },
-                    ]}
-                  />
+                  <View style={styles.horizontalBarTrack}>
+                    <View
+                      style={[
+                        styles.horizontalBar,
+                        {
+                          width: `${Math.min(100, Math.max(0, barWidth))}%`,
+                          backgroundColor: barColor,
+                        },
+                      ]}
+                    />
+                  </View>
                   <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.barValue, { color: colors.text }]}>
                     {showPercentages ? `${percentage}%` : safeVal}
                   </Text>
@@ -674,6 +676,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
+  },
+  horizontalBarTrack: {
+    flex: 1,
+    height: 20,
+    borderRadius: RADIUS.sm,
+    overflow: 'hidden',
   },
   horizontalBar: {
     height: 20,

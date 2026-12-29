@@ -38,6 +38,7 @@ export interface QuestionAggregate {
   answerDistribution: Record<string, number>;
   averageRating?: number;
   ratingDistribution?: number[];
+  maxRating?: number;
   topResponses?: string[];
   wordFrequency?: Record<string, number>;
   yesCount?: number;
@@ -61,6 +62,8 @@ export interface ParsedResponse {
   userId: string;
   userEmail?: string;
   userName?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
   createdAt: string;
   responses: Record<string, unknown>;
   isComplete: boolean;
@@ -128,6 +131,26 @@ const initialState: SurveyResponseUIState = {
 // HELPER FUNCTIONS (exported for use with TanStack Query data)
 // ============================================================================
 
+export const cleanFilters = (filters: ResponseFilters): ResponseFilters => {
+  const cleaned: ResponseFilters = {};
+  if (filters.dateRange?.startDate && filters.dateRange?.endDate) {
+    cleaned.dateRange = filters.dateRange;
+  }
+  if (filters.respondentId?.trim()) {
+    cleaned.respondentId = filters.respondentId.trim();
+  }
+  if (filters.completionStatus && filters.completionStatus !== 'all') {
+    cleaned.completionStatus = filters.completionStatus;
+  }
+  if (filters.searchQuery?.trim()) {
+    cleaned.searchQuery = filters.searchQuery;
+  }
+  return cleaned;
+};
+
+export const hasActiveFilters = (filters: ResponseFilters): boolean =>
+  Object.keys(cleanFilters(filters)).length > 0;
+
 /**
  * Parse raw SurveyResponse into ParsedResponse
  */
@@ -148,6 +171,8 @@ export const parseResponseData = (response: SurveyResponse): ParsedResponse => {
     userId: response.userId,
     userEmail: response.user?.email,
     userName: response.user ? `${response.user.firstName} ${response.user.lastName}` : undefined,
+    startedAt: response.startedAt ?? null,
+    completedAt: response.completedAt ?? null,
     createdAt: response.createdAt,
     responses: parsedResponses,
     isComplete: Object.keys(parsedResponses).length > 0,
@@ -171,11 +196,12 @@ export const filterResponses = (
   let filtered = [...responses];
   
   // Date range filter
-  if (filters.dateRange) {
+  if (filters.dateRange?.startDate && filters.dateRange?.endDate) {
     const start = new Date(filters.dateRange.startDate);
-    const end = new Date(filters.dateRange.endDate);
+    const rawEnd = filters.dateRange.endDate;
+    const end = new Date(rawEnd.includes('T') ? rawEnd : `${rawEnd}T23:59:59.999Z`);
     filtered = filtered.filter((r) => {
-      const date = new Date(r.createdAt);
+      const date = new Date(r.completedAt || r.createdAt);
       return date >= start && date <= end;
     });
   }
@@ -196,10 +222,13 @@ export const filterResponses = (
   if (filters.searchQuery) {
     const query = filters.searchQuery.toLowerCase();
     filtered = filtered.filter((r) => {
-      const responseText = JSON.stringify(r.responses).toLowerCase();
+      const answerValues = Object.values(r.responses)
+        .map((v) => (Array.isArray(v) ? v.join(' ') : String(v ?? '')))
+        .join(' ')
+        .toLowerCase();
       const userName = (r.userName || '').toLowerCase();
       const userEmail = (r.userEmail || '').toLowerCase();
-      return responseText.includes(query) || userName.includes(query) || userEmail.includes(query);
+      return answerValues.includes(query) || userName.includes(query) || userEmail.includes(query);
     });
   }
   
@@ -245,14 +274,18 @@ export const computeQuestionAggregate = (
     }
     
     case 'rating': {
-      const ratings = answers.filter((a) => typeof a === 'number') as number[];
+      const ratings = answers
+        .map((a) => (typeof a === 'number' ? a : typeof a === 'string' && a.trim() !== '' ? Number(a) : NaN))
+        .filter((n) => Number.isFinite(n));
+      const maxRating = Math.max(1, question.maxValue || 5);
+      aggregate.maxRating = maxRating;
       if (ratings.length > 0) {
         aggregate.averageRating = ratings.reduce((sum, r) => sum + r, 0) / ratings.length;
-        const maxRating = question.maxValue || 5;
         aggregate.ratingDistribution = Array(maxRating).fill(0);
         ratings.forEach((r) => {
-          if (r > 0 && r <= maxRating) {
-            aggregate.ratingDistribution![r - 1]++;
+          const rounded = Math.round(r);
+          if (rounded >= 1 && rounded <= maxRating) {
+            aggregate.ratingDistribution![rounded - 1]++;
           }
         });
         ratings.forEach((r) => {
@@ -280,7 +313,9 @@ export const computeQuestionAggregate = (
     }
     
     case 'number': {
-      const numbers = answers.filter((a) => typeof a === 'number') as number[];
+      const numbers = answers
+        .map((a) => (typeof a === 'number' ? a : typeof a === 'string' && a.trim() !== '' ? Number(a) : NaN))
+        .filter((n) => Number.isFinite(n));
       if (numbers.length > 0) {
         aggregate.min = Math.min(...numbers);
         aggregate.max = Math.max(...numbers);
@@ -333,10 +368,10 @@ export const computeAnalytics = (
     computeQuestionAggregate(q, parsedResponses)
   );
   
-  // Compute responses by day
   const responsesByDayMap: Record<string, number> = {};
   parsedResponses.forEach((r) => {
-    const day = r.createdAt.split('T')[0];
+    const submittedAt = r.completedAt || r.createdAt;
+    const day = submittedAt.split('T')[0];
     responsesByDayMap[day] = (responsesByDayMap[day] || 0) + 1;
   });
   
@@ -346,22 +381,61 @@ export const computeAnalytics = (
     .slice(-14);
   
   const completedResponses = parsedResponses.filter((r) => r.isComplete);
-  const maxResponses = survey.maxResponses || 500;
-  
+  const completionRate =
+    survey.maxResponses && survey.maxResponses > 0
+      ? Math.min(100, (completedResponses.length / survey.maxResponses) * 100)
+      : parsedResponses.length > 0
+        ? (completedResponses.length / parsedResponses.length) * 100
+        : 0;
+
+  let durationSum = 0;
+  let durationCount = 0;
+  let lastResponseAt: string | null = null;
+  let lastResponseMs = -Infinity;
+
+  for (const r of parsedResponses) {
+    const submittedIso = r.completedAt || r.createdAt;
+    const submittedMs = new Date(submittedIso).getTime();
+    if (Number.isFinite(submittedMs) && submittedMs > lastResponseMs) {
+      lastResponseMs = submittedMs;
+      lastResponseAt = submittedIso;
+    }
+    const startIso = r.startedAt || (r.completedAt ? r.createdAt : null);
+    if (startIso && r.completedAt) {
+      const startMs = new Date(startIso).getTime();
+      const endMs = new Date(r.completedAt).getTime();
+      if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        const seconds = Math.min(14400, Math.max(0, (endMs - startMs) / 1000));
+        durationSum += seconds;
+        durationCount++;
+      }
+    }
+  }
+
   return {
     surveyId: survey.id,
     totalResponses: parsedResponses.length,
-    completionRate: (completedResponses.length / maxResponses) * 100,
-    averageCompletionTime: 120, // Placeholder
+    completionRate,
+    averageCompletionTime: durationCount > 0 ? Math.round(durationSum / durationCount) : 0,
     responsesByDay,
     questionAggregates,
-    lastResponseAt: parsedResponses.length > 0
-      ? parsedResponses.sort((a, b) => 
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        )[0].createdAt
-      : null,
+    lastResponseAt,
   };
 };
+
+const escapeCsvCell = (value: unknown): string => {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+
+const escapeHtml = (value: unknown): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
 /**
  * Export responses to CSV
@@ -385,13 +459,13 @@ export const exportToCSV = (
     ...questions.map((q) => {
       const answer = r.responses[q.id];
       if (Array.isArray(answer)) return answer.join('; ');
-      return String(answer || '');
+      return answer ?? '';
     }),
   ]);
   
   const csvContent = [
-    headers.join(','),
-    ...rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')),
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
   ].join('\n');
   
   return csvContent;
@@ -449,12 +523,12 @@ export const exportToPDFHtml = (
     });
   };
   
-  const formatAnswer = (answer: unknown, type: string): string => {
+  const formatAnswer = (answer: unknown, type: string, maxValue?: number | null): string => {
     if (answer === null || answer === undefined) return '-';
-    if (Array.isArray(answer)) return answer.join(', ');
+    if (Array.isArray(answer)) return escapeHtml(answer.join(', '));
     if (typeof answer === 'boolean') return answer ? 'Yes' : 'No';
-    if (type === 'rating') return `${answer} / 5 ★`;
-    return String(answer);
+    if (type === 'rating') return `${escapeHtml(answer)} / ${escapeHtml(maxValue || 5)} ★`;
+    return escapeHtml(answer);
   };
   
   const html = `
@@ -462,7 +536,7 @@ export const exportToPDFHtml = (
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>${survey.title} - Survey Responses</title>
+  <title>${escapeHtml(survey.title)} - Survey Responses</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 40px; color: #1a1a1a; line-height: 1.5; }
@@ -497,12 +571,12 @@ export const exportToPDFHtml = (
 </head>
 <body>
   <div class="header">
-    <h1 class="title">${survey.title}</h1>
-    <p class="subtitle">${survey.description || 'Survey Responses Report'}</p>
+    <h1 class="title">${escapeHtml(survey.title)}</h1>
+    <p class="subtitle">${escapeHtml(survey.description || 'Survey Responses Report')}</p>
     <div class="meta">
-      <span class="meta-item"><strong>Exported:</strong> ${formatDate(new Date().toISOString())}</span>
+      <span class="meta-item"><strong>Exported:</strong> ${escapeHtml(formatDate(new Date().toISOString()))}</span>
       <span class="meta-item"><strong>Total Responses:</strong> ${parsedResponses.length}</span>
-      <span class="meta-item"><strong>Status:</strong> ${survey.status || 'Active'}</span>
+      <span class="meta-item"><strong>Status:</strong> ${escapeHtml(survey.status || 'Active')}</span>
     </div>
   </div>
 
@@ -522,7 +596,7 @@ export const exportToPDFHtml = (
         <div class="stat-label">Questions</div>
       </div>
       <div class="stat-card">
-        <div class="stat-value">${analytics?.lastResponseAt ? formatDate(analytics.lastResponseAt).split(',')[0] : '-'}</div>
+        <div class="stat-value">${escapeHtml(analytics?.lastResponseAt ? formatDate(analytics.lastResponseAt).split(',')[0] : '-')}</div>
         <div class="stat-label">Last Response</div>
       </div>
     </div>
@@ -535,13 +609,13 @@ export const exportToPDFHtml = (
       const maxCount = Math.max(...entries.map(([, c]) => c), 1);
       return `
       <div class="question-summary">
-        <div class="question-text">${idx + 1}. ${agg.questionText}</div>
-        <div class="question-type">${agg.questionType} • ${agg.totalResponses} responses${agg.averageRating ? ` • Avg: ${agg.averageRating.toFixed(1)}★` : ''}</div>
+        <div class="question-text">${idx + 1}. ${escapeHtml(agg.questionText)}</div>
+        <div class="question-type">${escapeHtml(agg.questionType)} • ${agg.totalResponses} responses${agg.averageRating ? ` • Avg: ${agg.averageRating.toFixed(1)}★` : ''}</div>
         ${entries.length > 0 ? `
         <div class="answer-dist">
           ${entries.map(([label, count]) => `
           <div class="answer-row">
-            <span class="answer-label">${label}</span>
+            <span class="answer-label">${escapeHtml(label)}</span>
             <div class="answer-bar"><div class="answer-fill" style="width: ${(count / maxCount * 100)}%"></div></div>
             <span class="answer-count">${count}</span>
           </div>
@@ -560,15 +634,15 @@ export const exportToPDFHtml = (
         <tr>
           <th>Timestamp</th>
           <th>Respondent</th>
-          ${questions.map((q) => `<th>${q.text.substring(0, 30)}${q.text.length > 30 ? '...' : ''}</th>`).join('')}
+          ${questions.map((q) => `<th>${escapeHtml(q.text.substring(0, 30))}${q.text.length > 30 ? '...' : ''}</th>`).join('')}
         </tr>
       </thead>
       <tbody>
         ${parsedResponses.slice(0, 50).map((r) => `
         <tr>
-          <td>${formatDate(r.createdAt)}</td>
-          <td>${r.userName || r.userEmail || r.userId}</td>
-          ${questions.map((q) => `<td>${formatAnswer(r.responses[q.id], q.type)}</td>`).join('')}
+          <td>${escapeHtml(formatDate(r.createdAt))}</td>
+          <td>${escapeHtml(r.userName || r.userEmail || r.userId)}</td>
+          ${questions.map((q) => `<td>${formatAnswer(r.responses[q.id], q.type, q.maxValue)}</td>`).join('')}
         </tr>
         `).join('')}
         ${parsedResponses.length > 50 ? `<tr><td colspan="${questions.length + 2}" style="text-align: center; color: #666; font-style: italic;">... and ${parsedResponses.length - 50} more responses</td></tr>` : ''}
@@ -577,7 +651,7 @@ export const exportToPDFHtml = (
   </div>
 
   <div class="footer">
-    <p>Generated by DelipuCash Survey Analytics • ${formatDate(new Date().toISOString())}</p>
+    <p>Generated by DelipuCash Survey Analytics • ${escapeHtml(formatDate(new Date().toISOString()))}</p>
   </div>
 </body>
 </html>
@@ -634,19 +708,19 @@ export const useSurveyResponseUIStore = create<SurveyResponseUIState & SurveyRes
       // Filtering
       setFilters: (newFilters) => {
         set((state) => ({
-          filters: { ...state.filters, ...newFilters },
-          currentResponseIndex: 0, // Reset to first response when filtering
+          filters: cleanFilters({ ...state.filters, ...newFilters }),
+          currentResponseIndex: 0,
         }));
       },
       
       clearFilters: () => {
-        set({ filters: {}, currentResponseIndex: 0 });
+        set({ filters: {}, searchQuery: '', currentResponseIndex: 0 });
       },
       
       setSearchQuery: (searchQuery) => {
         set((state) => ({
           searchQuery,
-          filters: { ...state.filters, searchQuery: searchQuery || undefined },
+          filters: cleanFilters({ ...state.filters, searchQuery: searchQuery || undefined }),
           currentResponseIndex: 0,
         }));
       },
@@ -681,7 +755,7 @@ export const selectSearchQuery = (state: SurveyResponseUIState) => state.searchQ
 export const selectCurrentResponseIndex = (state: SurveyResponseUIState) => state.currentResponseIndex;
 export const selectExpandedQuestionId = (state: SurveyResponseUIState) => state.expandedQuestionId;
 export const selectHasFilters = (state: SurveyResponseUIState) =>
-  Object.keys(state.filters).length > 0;
+  hasActiveFilters(state.filters);
 export const selectPageSize = (state: SurveyResponseUIState) => state.pageSize;
 export const selectLastSyncedAt = (state: SurveyResponseUIState) => state.lastSyncedAt;
 
@@ -698,7 +772,7 @@ export const selectResponseNavigation = (state: SurveyResponseUIState) => ({
 export const selectFilterState = (state: SurveyResponseUIState) => ({
   filters: state.filters,
   searchQuery: state.searchQuery,
-  hasFilters: Object.keys(state.filters).length > 0,
+  hasFilters: hasActiveFilters(state.filters),
 });
 
 // ============================================================================

@@ -12,7 +12,7 @@
  * - Full accessibility support
  */
 
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -23,6 +23,8 @@ import {
   Modal,
   ScrollView,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { router, type Href } from 'expo-router';
 import { useReducedMotion } from '@/utils/accessibility';
 import {
   Search,
@@ -84,7 +86,55 @@ interface TemplatesGalleryProps {
   onClose: () => void;
   onSelectTemplate: (template: SurveyTemplate) => void;
   hasSubscription?: boolean;
+  onUpgrade?: () => void;
 }
+
+interface CategoryChipProps {
+  category: TemplateCategory;
+  selected: boolean;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onPress: (categoryId: string) => void;
+}
+
+const CategoryChip: React.FC<CategoryChipProps> = React.memo(({ category, selected, colors, onPress }) => (
+  <TouchableOpacity
+    style={[
+      styles.categoryChip,
+      {
+        backgroundColor: selected
+          ? withAlpha(colors.primary, 0.15)
+          : colors.card,
+        borderColor: selected ? colors.primary : colors.border,
+      },
+    ]}
+    onPress={() => onPress(category.id)}
+    accessibilityRole="button"
+    accessibilityState={{ selected }}
+    accessibilityLabel={`${category.name} category with ${category.count} templates`}
+  >
+    <View style={[
+      styles.categoryIconBg,
+      { backgroundColor: withAlpha(colors.primary, selected ? 0.2 : 0.08) },
+    ]}>
+      {getCategoryIcon(category.icon, selected ? colors.primary : colors.textSecondary, 16)}
+    </View>
+    <Text
+      style={[
+        styles.categoryChipText,
+        { color: selected ? colors.primary : colors.text },
+      ]}
+      numberOfLines={1}
+    >
+      {category.name}
+    </Text>
+    <View style={[styles.categoryCount, { backgroundColor: withAlpha(colors.text, 0.08) }]}>
+      <Text style={[styles.categoryCountText, { color: colors.textMuted }]}>
+        {category.count}
+      </Text>
+    </View>
+  </TouchableOpacity>
+));
+CategoryChip.displayName = 'CategoryChip';
 
 interface TemplateCardProps {
   template: SurveyTemplate;
@@ -108,8 +158,8 @@ const TemplateCard: React.FC<TemplateCardProps> = React.memo(({ template, colors
       </View>
       {template.isPremium && (
         <View style={[styles.premiumBadge, { backgroundColor: colors.warning }]}>
-          <Sparkles size={10} color="#FFF" />
-          <Text style={styles.premiumBadgeText}>PRO</Text>
+          <Sparkles size={10} color={colors.onWarning} />
+          <Text style={[styles.premiumBadgeText, { color: colors.onWarning }]}>PRO</Text>
         </View>
       )}
     </View>
@@ -159,12 +209,25 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
   onClose,
   onSelectTemplate,
   hasSubscription = false,
+  onUpgrade,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [previewTemplate, setPreviewTemplate] = useState<SurveyTemplate | null>(null);
   const reducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (!visible) {
+      setPreviewTemplate(null);
+    }
+  }, [visible]);
+
+  const visibleCategories = useMemo(
+    () => TEMPLATE_CATEGORIES.filter((category) => category.count > 0),
+    [],
+  );
 
   // Filter templates based on search and category
   const filteredTemplates = useMemo(() => {
@@ -201,60 +264,28 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
     setPreviewTemplate(template);
   }, [reducedMotion]);
 
+  const handleUpgrade = useCallback(() => {
+    setPreviewTemplate(null);
+    if (onUpgrade) {
+      onUpgrade();
+      return;
+    }
+    onClose();
+    router.push('/subscription' as Href);
+  }, [onUpgrade, onClose]);
+
   const handleUseTemplate = useCallback((template: SurveyTemplate) => {
     if (template.isPremium && !hasSubscription) {
-      // Show upgrade prompt
+      handleUpgrade();
       return;
     }
     if (!reducedMotion) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
+    setPreviewTemplate(null);
     onSelectTemplate(template);
     onClose();
-  }, [hasSubscription, onSelectTemplate, onClose, reducedMotion]);
-
-  // Category chip component
-  const CategoryChip: React.FC<{ category: TemplateCategory; selected: boolean }> = ({
-    category,
-    selected,
-  }) => (
-    <TouchableOpacity
-      style={[
-        styles.categoryChip,
-        {
-          backgroundColor: selected
-            ? withAlpha(colors.primary, 0.15)
-            : colors.card,
-          borderColor: selected ? colors.primary : colors.border,
-        },
-      ]}
-      onPress={() => handleCategoryPress(category.id)}
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      accessibilityLabel={`${category.name} category with ${category.count} templates`}
-    >
-      <View style={[
-        styles.categoryIconBg,
-        { backgroundColor: withAlpha(colors.primary, selected ? 0.2 : 0.08) },
-      ]}>
-        {getCategoryIcon(category.icon, selected ? colors.primary : colors.textSecondary, 16)}
-      </View>
-      <Text
-        style={[
-          styles.categoryChipText,
-          { color: selected ? colors.primary : colors.text },
-        ]}
-        numberOfLines={1}
-      >
-        {category.name}
-      </Text>
-      <View style={[styles.categoryCount, { backgroundColor: withAlpha(colors.text, 0.08) }]}>
-        <Text style={[styles.categoryCountText, { color: colors.textMuted }]}>
-          {category.count}
-        </Text>
-      </View>
-    </TouchableOpacity>
-  );
+  }, [hasSubscription, onSelectTemplate, onClose, reducedMotion, handleUpgrade]);
 
   // Stable FlatList callbacks
   const templateKeyExtractor = useCallback((item: SurveyTemplate) => item.id, []);
@@ -279,19 +310,24 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
     [colors]
   );
 
-  // Template preview modal
-  const TemplatePreviewModal: React.FC = () => {
-    if (!previewTemplate) return null;
+  const handleRequestClose = useCallback(() => {
+    if (previewTemplate) {
+      setPreviewTemplate(null);
+      return;
+    }
+    onClose();
+  }, [previewTemplate, onClose]);
 
-    return (
-      <Modal
-        visible={!!previewTemplate}
-        animationType={reducedMotion ? 'none' : 'slide'}
-        presentationStyle="pageSheet"
-        onRequestClose={() => setPreviewTemplate(null)}
-      >
+  return (
+    <Modal
+      visible={visible}
+      animationType={reducedMotion ? 'none' : 'slide'}
+      presentationStyle="pageSheet"
+      onRequestClose={handleRequestClose}
+    >
+      {previewTemplate ? (
         <View style={[styles.previewContainer, { backgroundColor: colors.background }]}>
-          <View style={[styles.previewHeader, { borderBottomColor: colors.border }]}>
+          <View style={[styles.previewHeader, { borderBottomColor: colors.border, paddingTop: Math.max(SPACING.md, insets.top) }]}>
             <TouchableOpacity
               onPress={() => setPreviewTemplate(null)}
               style={styles.previewCloseBtn}
@@ -303,7 +339,7 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
             <Text style={[styles.previewHeaderTitle, { color: colors.text }]}>
               Template Preview
             </Text>
-            <View style={{ width: 40 }} />
+            <View style={{ width: 48 }} />
           </View>
 
           <ScrollView
@@ -320,8 +356,8 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
               </Text>
               {previewTemplate.isPremium && (
                 <View style={[styles.premiumBadgeLarge, { backgroundColor: colors.warning }]}>
-                  <Sparkles size={14} color="#FFF" />
-                  <Text style={styles.premiumBadgeLargeText}>Premium Template</Text>
+                  <Sparkles size={14} color={colors.onWarning} />
+                  <Text style={[styles.premiumBadgeLargeText, { color: colors.onWarning }]}>Premium Template</Text>
                 </View>
               )}
               <Text style={[styles.previewDescription, { color: colors.textSecondary }]}>
@@ -389,15 +425,16 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
           </ScrollView>
 
           {/* Action buttons */}
-          <View style={[styles.previewActions, { borderTopColor: colors.border, backgroundColor: colors.card }]}>
+          <View style={[styles.previewActions, { borderTopColor: colors.border, backgroundColor: colors.card, paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.sm) }]}>
             {previewTemplate.isPremium && !hasSubscription ? (
               <TouchableOpacity
                 style={[styles.actionButton, { backgroundColor: colors.warning }]}
+                onPress={handleUpgrade}
                 accessibilityRole="button"
                 accessibilityLabel="Upgrade to use this premium template"
               >
-                <Lock size={18} color="#FFF" />
-                <Text style={styles.actionButtonText}>Upgrade to Use</Text>
+                <Lock size={18} color={colors.onWarning} />
+                <Text style={[styles.actionButtonText, { color: colors.onWarning }]}>Upgrade to Use</Text>
               </TouchableOpacity>
             ) : (
               <TouchableOpacity
@@ -406,26 +443,16 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
                 accessibilityRole="button"
                 accessibilityLabel="Use this template"
               >
-                <Text style={styles.actionButtonText}>Use This Template</Text>
-                <ChevronRight size={18} color="#FFF" />
+                <Text style={[styles.actionButtonText, { color: colors.primaryText }]}>Use This Template</Text>
+                <ChevronRight size={18} color={colors.primaryText} />
               </TouchableOpacity>
             )}
           </View>
         </View>
-      </Modal>
-    );
-  };
-
-  return (
-    <Modal
-      visible={visible}
-      animationType={reducedMotion ? 'none' : 'slide'}
-      presentationStyle="pageSheet"
-      onRequestClose={onClose}
-    >
+      ) : (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         {/* Header */}
-        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: Math.max(SPACING.md, insets.top) }]}>
           <TouchableOpacity
             onPress={onClose}
             style={styles.closeButton}
@@ -437,7 +464,7 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
           <Text style={[styles.headerTitle, { color: colors.text }]}>
             Templates
           </Text>
-          <View style={{ width: 40 }} />
+          <View style={{ width: 48 }} />
         </View>
 
         {/* Search */}
@@ -458,7 +485,12 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
               accessibilityLabel="Search templates"
             />
             {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <TouchableOpacity
+                onPress={() => setSearchQuery('')}
+                style={styles.searchClearBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+              >
                 <X size={16} color={colors.textMuted} />
               </TouchableOpacity>
             )}
@@ -497,11 +529,13 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
                 All
               </Text>
             </TouchableOpacity>
-            {TEMPLATE_CATEGORIES.map((category) => (
+            {visibleCategories.map((category) => (
               <CategoryChip
                 key={category.id}
                 category={category}
                 selected={selectedCategory === category.id}
+                colors={colors}
+                onPress={handleCategoryPress}
               />
             ))}
           </ScrollView>
@@ -509,24 +543,21 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
 
         {/* Templates Grid */}
         <FlatList
-            data={filteredTemplates}
-            keyExtractor={templateKeyExtractor}
-            numColumns={2}
-            columnWrapperStyle={styles.templateRow}
-            contentContainerStyle={styles.templateList}
-            renderItem={renderTemplate}
-            ListEmptyComponent={templateEmptyComponent}
-            showsVerticalScrollIndicator={false}
-            // Performance optimizations
-            removeClippedSubviews={true}
-            maxToRenderPerBatch={6}
-            windowSize={5}
-            initialNumToRender={4}
-          />
-
-        {/* Template Preview Modal */}
-        <TemplatePreviewModal />
+          data={filteredTemplates}
+          keyExtractor={templateKeyExtractor}
+          numColumns={2}
+          columnWrapperStyle={styles.templateRow}
+          contentContainerStyle={[styles.templateList, { paddingBottom: Math.max(SPACING.xl, insets.bottom + SPACING.md) }]}
+          renderItem={renderTemplate}
+          ListEmptyComponent={templateEmptyComponent}
+          showsVerticalScrollIndicator={false}
+          removeClippedSubviews={true}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          initialNumToRender={4}
+        />
       </View>
+      )}
     </Modal>
   );
 };
@@ -567,7 +598,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: SPACING.md,
-    height: 44,
+    height: 48,
     borderRadius: RADIUS.lg,
     borderWidth: 1,
     gap: SPACING.sm,
@@ -576,6 +607,13 @@ const styles = StyleSheet.create({
     flex: 1,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.base,
+  },
+  searchClearBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -SPACING.sm,
   },
 
   // Categories
@@ -595,12 +633,13 @@ const styles = StyleSheet.create({
   categoryChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.full,
     borderWidth: 1,
     gap: SPACING.xs,
     marginRight: SPACING.xs,
+    minHeight: 48,
   },
   categoryIconBg: {
     width: 24,
@@ -663,7 +702,6 @@ const styles = StyleSheet.create({
   premiumBadgeText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: 9,
-    color: '#FFF',
   },
   templateName: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -786,7 +824,6 @@ const styles = StyleSheet.create({
   premiumBadgeLargeText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.xs,
-    color: '#FFF',
   },
   previewDescription: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
@@ -880,12 +917,12 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.xl,
     gap: SPACING.sm,
+    minHeight: 48,
   },
   actionButtonText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
     letterSpacing: -0.2,
-    color: '#FFF',
   },
   emptyContainer: {
     alignItems: 'center',

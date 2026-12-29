@@ -33,9 +33,9 @@ import {
   Modal,
   Alert,
   ActivityIndicator,
-  FlatList,
   Switch,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   FileJson,
   FileSpreadsheet,
@@ -217,6 +217,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
   useServerParsing = true,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const [step, setStep] = useState<ImportStep>('select');
   const [selectedFileType, setSelectedFileType] = useState<ImportFileType | null>(null);
@@ -610,7 +611,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
           </View>
           {selectedFileType === item.type && (
             <View style={[styles.checkCircle, { backgroundColor: colors.primary }]}>
-              <Check size={14} color="#FFF" />
+              <Check size={14} color={colors.primaryText} />
             </View>
           )}
         </TouchableOpacity>
@@ -658,11 +659,11 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
         accessibilityState={{ disabled: !selectedFileType }}
       >
         {isLoading ? (
-          <ActivityIndicator color="#FFF" size="small" />
+          <ActivityIndicator color={colors.primaryText} size="small" />
         ) : (
           <>
-            <Upload size={20} color="#FFF" />
-            <Text style={styles.uploadBtnText}>Upload File</Text>
+            <Upload size={20} color={colors.primaryText} />
+            <Text style={[styles.uploadBtnText, { color: colors.primaryText }]}>Upload File</Text>
           </>
         )}
       </TouchableOpacity>
@@ -706,11 +707,21 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                       borderColor: item.type === type ? colors.primary : colors.border,
                     },
                   ]}
-                  onPress={() => updateQuestion(index, { type })}
+                  onPress={() => {
+                    if (['radio', 'checkbox', 'dropdown'].includes(type) && item.options.length < 2) {
+                      const seeded = [...item.options];
+                      while (seeded.length < 2) {
+                        seeded.push(`Option ${seeded.length + 1}`);
+                      }
+                      updateQuestion(index, { type, options: seeded });
+                    } else {
+                      updateQuestion(index, { type });
+                    }
+                  }}
                 >
                   <Text style={[
                     styles.typePillText,
-                    { color: item.type === type ? '#FFF' : colors.text },
+                    { color: item.type === type ? colors.primaryText : colors.text },
                   ]}>
                     {QUESTION_TYPE_LABELS[type] || type}
                   </Text>
@@ -775,8 +786,8 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             setEditingQuestionIndex(null);
           }}
         >
-          <Check size={16} color="#FFF" />
-          <Text style={styles.editDoneBtnText}>Done</Text>
+          <Check size={16} color={colors.primaryText} />
+          <Text style={[styles.editDoneBtnText, { color: colors.primaryText }]}>Done</Text>
         </TouchableOpacity>
       </View>
     );
@@ -895,93 +906,90 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
         </View>
 
         {/* Questions list */}
-        <FlatList
-          data={parsedData.questions}
-          keyExtractor={(item) => item.id}
-          style={styles.questionsList}
-          renderItem={({ item, index }) => {
-            const isEditing = editingQuestionIndex === index;
-
-            return (
-              <View>
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.questionPreview,
-                    {
-                      backgroundColor: isEditing ? withAlpha(colors.primary, 0.04) : colors.card,
-                      borderColor: isEditing ? colors.primary : colors.border,
-                      opacity: pressed ? 0.85 : 1,
-                    },
-                  ]}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setEditingQuestionIndex(isEditing ? null : index);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Question ${index + 1}: ${item.text}. Tap to ${isEditing ? 'collapse' : 'edit'}`}
-                >
-                  <View style={[styles.questionNum, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
-                    <Text style={[styles.questionNumText, { color: colors.primary }]}>{index + 1}</Text>
-                  </View>
-                  <View style={styles.questionPreviewContent}>
-                    <Text style={[styles.questionPreviewText, { color: colors.text }]} numberOfLines={isEditing ? undefined : 2}>
-                      {item.text}
-                    </Text>
-                    <View style={styles.questionPreviewMeta}>
-                      <View style={[styles.typeBadge, { backgroundColor: withAlpha(colors.info, 0.1) }]}>
-                        <Text style={[styles.typeBadgeText, { color: colors.info }]}>{item.type}</Text>
-                      </View>
-                      {item.required && (
-                        <View style={[styles.requiredBadge, { backgroundColor: withAlpha(colors.error, 0.1) }]}>
-                          <Text style={[styles.requiredBadgeText, { color: colors.error }]}>Required</Text>
-                        </View>
-                      )}
-                      {(item.points ?? 0) > 0 && (
-                        <View
-                          style={[styles.typeBadge, { backgroundColor: withAlpha(colors.warning, 0.1) }]}
-                          accessibilityLabel={`${item.points} points`}
-                        >
-                          <Text style={[styles.typeBadgeText, { color: colors.warning }]}>{item.points} pts</Text>
-                        </View>
-                      )}
-                    </View>
-                  </View>
-                  <View style={styles.questionActions}>
-                    <TouchableOpacity
-                      onPress={(e) => {
-                        e.stopPropagation?.();
-                        removeQuestion(index);
-                      }}
-                      style={styles.removeQuestionBtn}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove question ${index + 1}`}
-                      hitSlop={HIT_SLOP_8}
-                    >
-                      <Trash2 size={16} color={colors.error} />
-                    </TouchableOpacity>
-                    <View style={[styles.expandIcon, { backgroundColor: withAlpha(colors.text, 0.06) }]}>
-                      {isEditing ? (
-                        <ChevronDown size={14} color={colors.textMuted} style={ROTATE_180} />
-                      ) : (
-                        <ChevronDown size={14} color={colors.textMuted} />
-                      )}
-                    </View>
-                  </View>
-                </Pressable>
-
-                {/* Inline editor */}
-                {isEditing && renderQuestionEditor(item, index)}
-              </View>
-            );
-          }}
-          ListEmptyComponent={
+        <View style={styles.questionsList}>
+          {parsedData.questions.length === 0 ? (
             <View style={styles.emptyPreview}>
               <Text style={[styles.emptyPreviewText, { color: colors.textMuted }]}>
                 No valid questions found
               </Text>
             </View>
-          }
-        />
+          ) : (
+            parsedData.questions.map((item, index) => {
+              const isEditing = editingQuestionIndex === index;
+
+              return (
+                <View key={item.id}>
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.questionPreview,
+                      {
+                        backgroundColor: isEditing ? withAlpha(colors.primary, 0.04) : colors.card,
+                        borderColor: isEditing ? colors.primary : colors.border,
+                        opacity: pressed ? 0.85 : 1,
+                      },
+                    ]}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setEditingQuestionIndex(isEditing ? null : index);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Question ${index + 1}: ${item.text}. Tap to ${isEditing ? 'collapse' : 'edit'}`}
+                  >
+                    <View style={[styles.questionNum, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
+                      <Text style={[styles.questionNumText, { color: colors.primary }]}>{index + 1}</Text>
+                    </View>
+                    <View style={styles.questionPreviewContent}>
+                      <Text style={[styles.questionPreviewText, { color: colors.text }]} numberOfLines={isEditing ? undefined : 2}>
+                        {item.text}
+                      </Text>
+                      <View style={styles.questionPreviewMeta}>
+                        <View style={[styles.typeBadge, { backgroundColor: withAlpha(colors.info, 0.1) }]}>
+                          <Text style={[styles.typeBadgeText, { color: colors.info }]}>{item.type}</Text>
+                        </View>
+                        {item.required && (
+                          <View style={[styles.requiredBadge, { backgroundColor: withAlpha(colors.error, 0.1) }]}>
+                            <Text style={[styles.requiredBadgeText, { color: colors.error }]}>Required</Text>
+                          </View>
+                        )}
+                        {(item.points ?? 0) > 0 && (
+                          <View
+                            style={[styles.typeBadge, { backgroundColor: withAlpha(colors.warning, 0.1) }]}
+                            accessibilityLabel={`${item.points} points`}
+                          >
+                            <Text style={[styles.typeBadgeText, { color: colors.warning }]}>{item.points} pts</Text>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                    <View style={styles.questionActions}>
+                      <TouchableOpacity
+                        onPress={(e) => {
+                          e.stopPropagation?.();
+                          removeQuestion(index);
+                        }}
+                        style={styles.removeQuestionBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove question ${index + 1}`}
+                        hitSlop={HIT_SLOP_8}
+                      >
+                        <Trash2 size={16} color={colors.error} />
+                      </TouchableOpacity>
+                      <View style={[styles.expandIcon, { backgroundColor: withAlpha(colors.text, 0.06) }]}>
+                        {isEditing ? (
+                          <ChevronDown size={14} color={colors.textMuted} style={ROTATE_180} />
+                        ) : (
+                          <ChevronDown size={14} color={colors.textMuted} />
+                        )}
+                      </View>
+                    </View>
+                  </Pressable>
+
+                  {isEditing && renderQuestionEditor(item, index)}
+                </View>
+              );
+            })
+          )}
+        </View>
       </View>
     );
   };
@@ -1039,7 +1047,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
     >
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         {/* Header */}
-        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: Math.max(SPACING.md, insets.top) }]}>
           <TouchableOpacity
             onPress={step === 'select' ? handleClose : () => {
               setStep('select');
@@ -1060,7 +1068,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
             {step === 'preview' && 'Review Import'}
             {step === 'validate' && 'Fix Errors'}
           </Text>
-          <View style={{ width: 44 }} />
+          <View style={{ width: 48 }} />
         </View>
 
         {/* Step progress */}
@@ -1081,7 +1089,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                 ]}
               >
                 {index < ['select', 'preview'].indexOf(step) && (
-                  <Check size={10} color="#FFF" />
+                  <Check size={10} color={colors.primaryText} />
                 )}
               </View>
               {index < 1 && (
@@ -1115,14 +1123,14 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
 
         {/* Footer */}
         {step === 'preview' && parsedData && parsedData.questions.length > 0 && (
-          <View style={[styles.footer, { borderTopColor: colors.border }]}>
+          <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.sm) }]}>
             <TouchableOpacity
-              style={[styles.importBtn, { backgroundColor: colors.primary }]}
+              style={[styles.importBtn, { backgroundColor: colors.primary, flex: 1 }]}
               onPress={handleImportConfirm}
               accessibilityRole="button"
               accessibilityLabel={`Import ${parsedData.questions.length} questions`}
             >
-              <Text style={styles.importBtnText}>
+              <Text style={[styles.importBtnText, { color: colors.primaryText }]}>
                 Import {parsedData.questions.length} Question{parsedData.questions.length !== 1 ? 's' : ''}
               </Text>
               <ChevronRight size={20} color={colors.primaryText} />
@@ -1131,9 +1139,9 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
         )}
 
         {step === 'validate' && parsedData && (
-          <View style={[styles.footer, { borderTopColor: colors.border }]}>
+          <View style={[styles.footer, { borderTopColor: colors.border, paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.sm) }]}>
             <TouchableOpacity
-              style={[styles.retryBtn, { backgroundColor: colors.card, borderColor: colors.border, flex: parsedData.questions.length > 0 ? 1 : undefined }]}
+              style={[styles.retryBtn, { backgroundColor: colors.card, borderColor: colors.border, flex: 1 }]}
               onPress={() => setStep('select')}
               accessibilityRole="button"
               accessibilityLabel="Try again with a different file"
@@ -1147,7 +1155,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
                 accessibilityRole="button"
                 accessibilityLabel={`Continue with ${parsedData.questions.length} valid questions`}
               >
-                <Text style={styles.importBtnText}>
+                <Text style={[styles.importBtnText, { color: colors.primaryText }]}>
                   Continue ({parsedData.questions.length} valid)
                 </Text>
                 <ChevronRight size={20} color={colors.primaryText} />
@@ -1177,8 +1185,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   headerBtn: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1288,6 +1296,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.md,
     borderWidth: 1,
     gap: SPACING.xs,
+    minHeight: 48,
   },
   templateBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -1302,12 +1311,12 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.xl,
     gap: SPACING.sm,
+    minHeight: 48,
   },
   uploadBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
     letterSpacing: -0.2,
-    color: '#FFF',
   },
 
   // Preview
@@ -1457,8 +1466,8 @@ const styles = StyleSheet.create({
     gap: SPACING.xxs,
   },
   removeQuestionBtn: {
-    width: 36,
-    height: 36,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1512,10 +1521,12 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   typePill: {
-    paddingHorizontal: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   typePillText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -1531,6 +1542,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xxs,
+    minHeight: 48,
+    paddingHorizontal: SPACING.xs,
   },
   addOptionText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -1548,10 +1561,13 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.sm,
     padding: SPACING.xs,
     fontSize: TYPOGRAPHY.fontSize.sm,
-    minHeight: 36,
+    minHeight: 48,
   },
   removeOptionBtn: {
-    padding: SPACING.xxs,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   editToggleRow: {
     flexDirection: 'row',
@@ -1566,11 +1582,11 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.md,
     gap: SPACING.xs,
+    minHeight: 48,
   },
   editDoneBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
-    color: '#FFF',
   },
 
   // Validation
@@ -1606,6 +1622,8 @@ const styles = StyleSheet.create({
 
   // Footer
   footer: {
+    flexDirection: 'row',
+    gap: SPACING.sm,
     padding: SPACING.lg,
     borderTopWidth: 1,
   },
@@ -1616,11 +1634,11 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.lg,
     gap: SPACING.sm,
+    minHeight: 48,
   },
   importBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
-    color: '#FFF',
   },
   retryBtn: {
     alignItems: 'center',
@@ -1628,6 +1646,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.lg,
     borderWidth: 1,
+    minHeight: 48,
   },
   retryBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
