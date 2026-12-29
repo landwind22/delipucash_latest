@@ -498,7 +498,7 @@ describe('SurveyAttemptScreen — Android keyboard, offline guard & post-submit 
     expect(screen.getByText('Q two')).toBeOnTheScreen();
   });
 
-  it('reconciles a timed-out submission via checkAttempt before alerting failure', async () => {
+  it('reconciles a timed-out submission via checkAttempt without claiming cached reward points', async () => {
     const timeoutMutate = jest.fn((_args: unknown, opts?: { onError?: (err: Error) => Promise<void> | void }) => {
       return opts?.onError?.(new Error('Request timed out. Please check your connection and try again.'));
     });
@@ -519,7 +519,44 @@ describe('SurveyAttemptScreen — Android keyboard, offline guard & post-submit 
 
       expect(checkAttemptSpy).toHaveBeenCalledWith('s-1', 'u-1');
       expect(alertSpy).not.toHaveBeenCalledWith('Submission Failed', expect.anything(), expect.anything());
-      expect(screen.getByText('Completed: 10 pts')).toBeOnTheScreen();
+      expect(screen.getByText('Completed: 0 pts')).toBeOnTheScreen();
+    } finally {
+      checkAttemptSpy.mockRestore();
+    }
+  });
+
+  it('ignores stale timeout reconciliation after leaving survey A and starting survey B', async () => {
+    let resolveCheck!: (val: { success: true; data: { hasAttempted: true; attemptedAt: string; message: string } }) => void;
+    const timeoutMutate = jest.fn((_args: unknown, opts?: { onError?: (err: Error) => Promise<void> | void }) => {
+      return opts?.onError?.(new Error('Request timed out. Please check your connection and try again.'));
+    });
+    mockUseSubmit.mockReturnValue({ mutate: timeoutMutate, isPending: false });
+    const checkAttemptSpy = jest.spyOn(surveyApi, 'checkAttempt').mockImplementationOnce(
+      () => new Promise((resolve) => { resolveCheck = resolve; })
+    );
+
+    try {
+      const utils = await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+      fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+      fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+      });
+
+      utils.unmount();
+      useSurveyAttemptStore.getState().startAttempt('s-b', 1);
+      useSurveyAttemptStore.getState().setAnswer('qb-1', 'draft B');
+
+      await act(async () => {
+        resolveCheck({
+          success: true,
+          data: { hasAttempted: true, attemptedAt: '2026-12-29T12:00:00.000Z', message: 'already completed' },
+        });
+      });
+
+      expect(useSurveyAttemptStore.getState().activeSurveyId).toBe('s-b');
+      expect(useSurveyAttemptStore.getState().submissionStatus).toBe('idle');
+      expect(useSurveyAttemptStore.getState().answers).toEqual({ 'qb-1': 'draft B' });
     } finally {
       checkAttemptSpy.mockRestore();
     }

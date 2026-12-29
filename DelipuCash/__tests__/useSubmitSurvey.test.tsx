@@ -13,6 +13,7 @@ import { onlineManager } from '@tanstack/react-query';
 import { createProvidersWrapper } from '@/test-utils';
 import { useCreateSurvey, useSubmitSurvey } from '@/services/hooks';
 import { surveyApi } from '@/services/surveyApi';
+import * as tokenRefresh from '@/services/tokenRefresh';
 
 describe('useSubmitSurvey', () => {
   let submitSpy: jest.SpyInstance;
@@ -146,6 +147,40 @@ describe('useSubmitSurvey', () => {
       expect(result.error).toMatch(/timed out/i);
     } finally {
       jest.useRealTimers();
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('refreshes and retries on 401 without waiting for a stalled 401 body', async () => {
+    const originalFetch = global.fetch;
+    const refreshSpy = jest.spyOn(tokenRefresh, 'silentRefresh').mockResolvedValueOnce({
+      token: 'fresh-token',
+      refreshToken: 'fresh-refresh',
+      user: { id: 'u-1' },
+    } as never);
+    try {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 401,
+          headers: { get: () => 'application/json' },
+          json: () => new Promise(() => {}),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 201,
+          headers: { get: () => 'application/json' },
+          json: () => Promise.resolve({ success: true, submitted: true, pointsAwarded: 10 }),
+        } as unknown as Response) as typeof fetch;
+
+      const result = await surveyApi.submitResponse('s-1', { q1: 'yes' });
+
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(result.success).toBe(true);
+      expect(result.data?.pointsAwarded).toBe(10);
+    } finally {
+      refreshSpy.mockRestore();
       global.fetch = originalFetch;
     }
   });

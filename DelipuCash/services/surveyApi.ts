@@ -82,7 +82,8 @@ async function fetchAndParseWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
-): Promise<{ response: Response; looksJson: boolean; json: any }> {
+  skipBodyOnStatus?: (status: number) => boolean,
+): Promise<{ response: Response; looksJson: boolean; json: any; skippedBody: boolean }> {
   const controller = new AbortController();
   let timedOut = false;
   const externalSignal = init.signal;
@@ -118,6 +119,9 @@ async function fetchAndParseWithTimeout(
       fetch(url, { ...init, signal: controller.signal }),
       abortPromise,
     ]);
+    if (skipBodyOnStatus?.(response.status)) {
+      return { response, looksJson: false, json: null, skippedBody: true };
+    }
     const contentType = response.headers?.get?.('content-type');
     const looksJson = !contentType || contentType.includes('application/json');
     const json = await Promise.race([
@@ -129,7 +133,7 @@ async function fetchAndParseWithTimeout(
         : response.text().then((message) => ({ message })),
       abortPromise,
     ]);
-    return { response, looksJson, json };
+    return { response, looksJson, json, skippedBody: false };
   } catch (error) {
     if (timedOut) {
       throw new Error(TIMEOUT_ERROR_MESSAGE);
@@ -156,25 +160,36 @@ async function fetchJson<T>(
       ? (initHeaders as Record<string, string>)
       : {};
 
-  const doFetch = async (token: string | null) => {
+  const doFetch = async (token: string | null, allowRefreshSkip: boolean) => {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json",
       ...safeInitHeaders,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
-    return fetchAndParseWithTimeout(url, { ...initRest, headers }, REQUEST_TIMEOUT_MS);
+    return fetchAndParseWithTimeout(
+      url,
+      { ...initRest, headers },
+      REQUEST_TIMEOUT_MS,
+      allowRefreshSkip ? isTokenExpiredResponse : undefined,
+    );
   };
 
   try {
     const initialToken = authToken !== undefined ? authToken : getAuthToken();
-    let result = await doFetch(initialToken);
+    let result = await doFetch(initialToken, true);
 
-    if (isTokenExpiredResponse(result.response.status)) {
+    if (result.skippedBody) {
       const refreshed = await silentRefresh();
-      if (refreshed) {
-        result = await doFetch(refreshed.token);
+      if (!refreshed) {
+        return {
+          success: false,
+          data: {} as T,
+          status: result.response.status,
+          error: 'Session expired. Please sign in again.',
+        };
       }
+      result = await doFetch(refreshed.token, false);
     }
 
     const { response, looksJson, json } = result;
@@ -511,7 +526,7 @@ export const surveyApi = {
     } as unknown as Blob);
 
     const url = `${API_BASE_URL}${SURVEY_ROUTES.importPreview}`;
-    const doUpload = (authTok: string) =>
+    const doUpload = (authTok: string, allowRefreshSkip: boolean) =>
       fetchAndParseWithTimeout(
         url,
         {
@@ -522,15 +537,22 @@ export const surveyApi = {
           body: formData,
         },
         IMPORT_TIMEOUT_MS,
+        allowRefreshSkip ? isTokenExpiredResponse : undefined,
       );
 
     try {
-      let result = await doUpload(token);
-      if (isTokenExpiredResponse(result.response.status)) {
+      let result = await doUpload(token, true);
+      if (result.skippedBody) {
         const refreshed = await silentRefresh();
-        if (refreshed) {
-          result = await doUpload(refreshed.token);
+        if (!refreshed) {
+          return {
+            success: false,
+            data: {} as ServerImportPreviewResponse,
+            status: result.response.status,
+            error: 'Session expired. Please sign in again.',
+          };
         }
+        result = await doUpload(refreshed.token, false);
       }
       const { response, looksJson, json } = result;
       if (response.status === 403 && json?.code === 'INVALID_TOKEN') {

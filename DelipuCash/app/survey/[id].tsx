@@ -47,8 +47,6 @@ import { formatCurrency } from "@/services";
 import { queryKeys, useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
 import { surveyApi } from "@/services/surveyApi";
 import {
-  DEFAULT_CONFIG,
-  pointsToUgx,
   useRewardConfig,
   formatRespondentSurveyReward,
 } from "@/services/configHooks";
@@ -332,6 +330,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   
   const scrollViewRef = useRef<ScrollView>(null);
   const textInputRef = useRef<TextInput>(null);
+  const attemptEpochRef = useRef(0);
+  const currentUserIdRef = useRef(userId);
+  currentUserIdRef.current = userId;
 
   const slideAnim = useRef(new Animated.Value(0)).current;
   const modalOpacity = useRef(new Animated.Value(0)).current;
@@ -339,11 +340,13 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
 
   useEffect(() => {
+    attemptEpochRef.current += 1;
     setDraftRestored(false);
     setSubmittedPoints(0);
     setSubmittedCash(0);
     setCompletedSurveyId(null);
     return () => {
+      attemptEpochRef.current += 1;
       useSurveyAttemptStore.getState().abandonAttempt();
     };
   }, [id]);
@@ -626,48 +629,68 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       return;
     }
 
+    const submitSurveyId = survey.id;
+    const submitUserId = userId;
+    const submitEpoch = attemptEpochRef.current;
+
     storeSetSubmitting();
 
     submitSurveyMutation.mutate(
       {
-        surveyId: survey.id,
+        surveyId: submitSurveyId,
         responses: payloadResponses,
         startedAt: useSurveyAttemptStore.getState().startedAt ?? undefined,
       },
       {
         onSuccess: (data) => {
+          if (
+            attemptEpochRef.current !== submitEpoch ||
+            currentUserIdRef.current !== submitUserId ||
+            useSurveyAttemptStore.getState().activeSurveyId !== submitSurveyId
+          ) {
+            return;
+          }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
           const awarded = data.pointsAwarded || data.reward || 0;
           setSubmittedPoints(awarded);
           setSubmittedCash(data.cashEquivalent ?? 0);
           storeSetSubmitted(awarded);
           closeReviewModal();
-          setCompletedSurveyId(survey.id);
+          setCompletedSurveyId(submitSurveyId);
         },
         onError: async (err) => {
           const message = err.message || "Failed to submit survey. Please try again.";
+          const isStillOwner = () =>
+            attemptEpochRef.current === submitEpoch &&
+            currentUserIdRef.current === submitUserId &&
+            useSurveyAttemptStore.getState().activeSurveyId === submitSurveyId;
 
           if (/timed out/i.test(message)) {
-            const attemptCheck = await surveyApi.checkAttempt(survey.id, userId).catch(() => null);
+            const attemptCheck = await surveyApi.checkAttempt(submitSurveyId, submitUserId).catch(() => null);
+            if (!isStillOwner()) {
+              return;
+            }
             if (attemptCheck?.success && attemptCheck.data?.hasAttempted) {
-              const awarded = rewardConfig?.surveyCompletionPoints ?? DEFAULT_CONFIG.surveyCompletionPoints;
-              const cash = rewardConfig ? pointsToUgx(awarded, rewardConfig) : 0;
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-              setSubmittedPoints(awarded);
-              setSubmittedCash(cash);
-              storeSetSubmitted(awarded);
+              setSubmittedPoints(0);
+              setSubmittedCash(0);
+              storeSetSubmitted(0);
               closeReviewModal();
-              setCompletedSurveyId(survey.id);
+              setCompletedSurveyId(submitSurveyId);
               queryClient.invalidateQueries({ queryKey: queryKeys.surveys });
               queryClient.invalidateQueries({ queryKey: queryKeys.runningSurveys });
               queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
               queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
-              queryClient.invalidateQueries({ queryKey: queryKeys.survey(survey.id) });
+              queryClient.invalidateQueries({ queryKey: queryKeys.survey(submitSurveyId) });
               queryClient.invalidateQueries({ queryKey: queryKeys.userStats });
               queryClient.invalidateQueries({ queryKey: queryKeys.user });
-              queryClient.invalidateQueries({ queryKey: ["surveyAttempt", survey.id] });
+              queryClient.invalidateQueries({ queryKey: ["surveyAttempt", submitSurveyId] });
               return;
             }
+          }
+
+          if (!isStillOwner()) {
+            return;
           }
 
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
