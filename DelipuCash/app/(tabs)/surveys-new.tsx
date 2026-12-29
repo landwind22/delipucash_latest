@@ -68,6 +68,7 @@ import {
   withAlpha,
 } from "@/utils/theme";
 import { Href, router } from "expo-router";
+import { LinearGradient } from "expo-linear-gradient";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   BarChart3,
@@ -248,6 +249,13 @@ export default function SurveysScreen(): React.ReactElement {
   const [searchOverlayVisible, setSearchOverlayVisible] = useState(false);
 
   const flatListRef = useRef<FlatList>(null);
+  const tabsScrollRef = useRef<ScrollView>(null);
+  const tabsViewportWidthRef = useRef(0);
+  const tabsContentWidthRef = useRef(0);
+  const tabsScrollXRef = useRef(0);
+  const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const [showLeftFade, setShowLeftFade] = useState(false);
+  const [showRightFade, setShowRightFade] = useState(false);
   const premiumSectionRef = useRef<InlinePremiumSectionRef>(null);
   const pendingScrollTaskRef = useRef<{ cancel: () => void } | null>(null);
   const scrollOffsets = useRef<Record<TabKey, number>>({
@@ -580,6 +588,22 @@ export default function SurveysScreen(): React.ReactElement {
       pendingScrollTaskRef.current?.cancel();
     };
   }, []);
+
+  const updateTabEdgeFades = useCallback((scrollX: number) => {
+    const viewport = tabsViewportWidthRef.current;
+    const content = tabsContentWidthRef.current;
+    tabsScrollXRef.current = scrollX;
+    setShowLeftFade(scrollX > 4);
+    setShowRightFade(content - viewport - scrollX > 4);
+  }, []);
+
+  useEffect(() => {
+    const layoutInfo = tabLayoutsRef.current[activeTab];
+    const viewport = tabsViewportWidthRef.current;
+    if (!layoutInfo || viewport <= 0) return;
+    const targetX = Math.max(0, layoutInfo.x - (viewport - layoutInfo.width) / 2);
+    tabsScrollRef.current?.scrollTo({ x: targetX, animated: !prefersReducedMotion });
+  }, [activeTab, prefersReducedMotion]);
 
   const handleTabChange = useCallback((key: TabKey) => {
     if (!prefersReducedMotion) {
@@ -1091,63 +1115,110 @@ export default function SurveysScreen(): React.ReactElement {
         style={[styles.tabsContainer, { backgroundColor: colors.card, borderColor: colors.border }]}
         accessibilityRole="tablist"
       >
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.tabsScroll}
-        >
-          {tabs.map((tab) => {
-            const isActive = activeTab === tab.key;
-            return (
-              <TouchableOpacity
-                key={tab.key}
-                style={[
-                  styles.tab,
-                  {
-                    backgroundColor: isActive ? withAlpha(colors.primary, 0.14) : 'transparent',
-                    borderColor: isActive ? withAlpha(colors.primary, 0.35) : 'transparent',
-                  },
-                ]}
-                onPress={() => handleTabChange(tab.key)}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: isActive }}
-                accessibilityLabel={`${tab.label}${tab.count !== undefined ? `, ${tab.count} items` : ''}`}
-              >
-                {React.cloneElement(tab.icon as React.ReactElement<{ color: string }>, {
-                  color: isActive ? colors.primary : colors.textMuted,
-                })}
-                <Text
+        <View style={styles.tabsScrollWrapper}>
+          <ScrollView
+            ref={tabsScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.tabsScroll}
+            scrollEventThrottle={16}
+            onLayout={(e) => {
+              tabsViewportWidthRef.current = e.nativeEvent.layout.width;
+              updateTabEdgeFades(tabsScrollXRef.current);
+            }}
+            onContentSizeChange={(width) => {
+              tabsContentWidthRef.current = width;
+              updateTabEdgeFades(tabsScrollXRef.current);
+            }}
+            onScroll={(e) => {
+              updateTabEdgeFades(e.nativeEvent.contentOffset.x);
+            }}
+          >
+            {tabs.map((tab) => {
+              const isActive = activeTab === tab.key;
+              return (
+                <TouchableOpacity
+                  key={tab.key}
+                  onLayout={(e) => {
+                    const layoutInfo = {
+                      x: e.nativeEvent.layout.x,
+                      width: e.nativeEvent.layout.width,
+                    };
+                    tabLayoutsRef.current[tab.key] = layoutInfo;
+                    const viewport = tabsViewportWidthRef.current;
+                    if (tab.key === activeTab && viewport > 0 && tabsScrollXRef.current === 0) {
+                      const targetX = Math.max(0, layoutInfo.x - (viewport - layoutInfo.width) / 2);
+                      if (targetX > 0) {
+                        tabsScrollRef.current?.scrollTo({ x: targetX, animated: false });
+                      }
+                    }
+                  }}
                   style={[
-                    styles.tabLabel,
-                    { color: isActive ? colors.primary : colors.textMuted },
-                    isActive && styles.tabLabelActive,
+                    styles.tab,
+                    {
+                      backgroundColor: isActive ? withAlpha(colors.primary, 0.14) : 'transparent',
+                      borderColor: isActive ? withAlpha(colors.primary, 0.35) : 'transparent',
+                    },
                   ]}
-                  maxFontSizeMultiplier={FONT_SCALE.body}
+                  onPress={() => handleTabChange(tab.key)}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: isActive }}
+                  accessibilityLabel={`${tab.label}${tab.count !== undefined ? `, ${tab.count} items` : ''}`}
                 >
-                  {tab.label}
-                </Text>
-                {tab.count !== undefined && tab.count > 0 && (
-                  <View
+                  {React.cloneElement(tab.icon as React.ReactElement<{ color: string }>, {
+                    color: isActive ? colors.primaryAccent : colors.textMuted,
+                  })}
+                  <Text
                     style={[
-                      styles.tabBadge,
-                      { backgroundColor: isActive ? colors.primary : withAlpha(colors.text, 0.1) },
+                      styles.tabLabel,
+                      { color: isActive ? colors.primaryAccent : colors.textMuted },
+                      isActive && styles.tabLabelActive,
                     ]}
+                    maxFontSizeMultiplier={FONT_SCALE.body}
                   >
-                    <Text
+                    {tab.label}
+                  </Text>
+                  {tab.count !== undefined && tab.count > 0 && (
+                    <View
                       style={[
-                        styles.tabBadgeText,
-                        { color: isActive ? colors.primaryText : colors.textMuted },
+                        styles.tabBadge,
+                        { backgroundColor: isActive ? colors.primary : withAlpha(colors.text, 0.1) },
                       ]}
-                      maxFontSizeMultiplier={FONT_SCALE.body}
                     >
-                      {tab.count}
-                    </Text>
-                  </View>
-                )}
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+                      <Text
+                        style={[
+                          styles.tabBadgeText,
+                          { color: isActive ? colors.primaryText : colors.textMuted },
+                        ]}
+                        maxFontSizeMultiplier={FONT_SCALE.body}
+                      >
+                        {tab.count}
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          {showLeftFade && (
+            <LinearGradient
+              pointerEvents="none"
+              colors={[colors.card, 'transparent']}
+              start={{ x: 0, y: 0.5 }}
+              end={{ x: 1, y: 0.5 }}
+              style={[styles.tabEdgeFade, styles.tabEdgeFadeLeft]}
+            />
+          )}
+          {showRightFade && (
+            <LinearGradient
+              pointerEvents="none"
+              colors={['transparent', colors.card]}
+              start={{ x: 0, y: 0.5 }}
+              end={{ x: 1, y: 0.5 }}
+              style={[styles.tabEdgeFade, styles.tabEdgeFadeRight]}
+            />
+          )}
+        </View>
 
         {/* View mode toggle (tablet only) */}
         {isTablet && (
@@ -1195,8 +1266,8 @@ export default function SurveysScreen(): React.ReactElement {
   ), [
     authReady, clearSearch, colors, currentSurveys.length, activeTab, handleTabChange,
     isAdmin, isAuthenticated, isSearching, isTablet, refetchSubscription,
-    search, searchHasNoResults, setCardViewStyle,
-    tabs, cardViewStyle,
+    search, searchHasNoResults, setCardViewStyle, showLeftFade, showRightFade,
+    tabs, cardViewStyle, updateTabEdgeFades,
   ]);
 
   // Key extractor
@@ -1456,15 +1527,32 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.lg,
     overflow: "hidden",
   },
+  tabsScrollWrapper: {
+    flex: 1,
+    position: "relative",
+  },
   tabsScroll: {
     paddingVertical: SPACING.xs,
-    paddingHorizontal: SPACING.sm,
+    paddingLeft: SPACING.sm,
+    paddingRight: SPACING.xl,
     gap: SPACING.xs,
+  },
+  tabEdgeFade: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    width: 28,
+  },
+  tabEdgeFadeLeft: {
+    left: 0,
+  },
+  tabEdgeFadeRight: {
+    right: 0,
   },
   tab: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 40,
+    minHeight: 44,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.lg,
@@ -1498,6 +1586,10 @@ const styles = StyleSheet.create({
     marginRight: SPACING.xs,
   },
   cardViewStyleBtn: {
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    alignItems: "center",
+    justifyContent: "center",
     padding: SPACING.sm,
     borderRadius: RADIUS.md,
   },

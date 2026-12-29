@@ -8,7 +8,7 @@ import {
   RefreshControl,
   Alert,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { router, type Href } from 'expo-router';
 import {
@@ -36,7 +36,7 @@ import {
   COMPONENT_SIZE,
   withAlpha,
 } from '@/utils/theme';
-import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   InlinePremiumSection,
   type InlinePremiumSectionRef,
@@ -75,6 +75,7 @@ interface StatusCardProps {
   planType: string | null;
   expirationDate: string | null;
   accentColor: string;
+  highlights?: string;
   onUpgradePress: () => void;
   colors: ReturnType<typeof useTheme>['colors'];
 }
@@ -87,6 +88,7 @@ function SubscriptionStatusCard({
   planType,
   expirationDate,
   accentColor,
+  highlights,
   onUpgradePress,
   colors,
 }: StatusCardProps) {
@@ -141,6 +143,12 @@ function SubscriptionStatusCard({
         </View>
       </View>
 
+      {isPremium && source === 'ADMIN' && highlights && (
+        <Text style={[styles.expiryText, { color: colors.textSecondary }]}>
+          {highlights}
+        </Text>
+      )}
+
       {isPremium && expirationDate && source !== 'ADMIN' && (
         <Text style={[styles.expiryText, { color: colors.textSecondary }]}>
           {isPlay ? 'Renews / expires ' : 'Expires '}
@@ -165,7 +173,7 @@ function SubscriptionStatusCard({
             </Text>
           </Pressable>
         ) : (
-          !isPremium && (
+          !isPremium && source !== 'ADMIN' && (
             <Pressable
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -188,6 +196,8 @@ function SubscriptionStatusCard({
 
 export default function SubscriptionScreen() {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { contentMaxWidth } = useResponsiveLayout();
   const isAuthenticated = useAuthStore((s) => Boolean(s.auth?.token));
   const surveyPremium = useSurveyPremium();
   const videoPremium = useVideoPremium();
@@ -209,13 +219,13 @@ export default function SubscriptionScreen() {
     setRefreshing(true);
     try {
       await Promise.allSettled([
-        surveyPremium.isLoading ? Promise.resolve() : refetchBillingStatus(),
+        isAuthenticated ? refetchBillingStatus() : Promise.resolve(),
         isAuthenticated ? syncNow(undefined) : Promise.resolve(),
       ]);
     } finally {
       setRefreshing(false);
     }
-  }, [surveyPremium.isLoading, refetchBillingStatus, isAuthenticated, syncNow]);
+  }, [refetchBillingStatus, isAuthenticated, syncNow]);
 
   const handleRestore = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
@@ -268,7 +278,15 @@ export default function SubscriptionScreen() {
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingBottom: insets.bottom + SPACING['2xl'],
+            maxWidth: contentMaxWidth,
+            alignSelf: 'center',
+            width: '100%',
+          },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         refreshControl={
@@ -325,6 +343,7 @@ export default function SubscriptionScreen() {
             planType={surveyPremium.planType}
             expirationDate={surveyPremium.expirationDate}
             accentColor={colors.primary}
+            highlights="Unlimited surveys, analytics & export"
             onUpgradePress={() => surveySectionRef.current?.expand()}
             colors={colors}
           />
@@ -336,42 +355,49 @@ export default function SubscriptionScreen() {
             planType={videoPremium.planType}
             expirationDate={videoPremium.expirationDate}
             accentColor={colors.warning}
+            highlights="500 MB uploads, 2h livestreams & 30m recordings"
             onUpgradePress={() => videoSectionRef.current?.expand()}
             colors={colors}
           />
         </View>
 
-        <InlinePremiumSection
-          ref={surveySectionRef}
-          featureType="SURVEY"
-          title="Survey Premium"
-          accentColor={colors.primary}
-          hideRestoreButton
-          features={[
-            { icon: FileText, text: 'Create unlimited surveys' },
-            { icon: BarChart3, text: 'Advanced analytics and data export' },
-            { icon: Shield, text: 'Priority support and ad-free experience' },
-          ]}
-          onPurchaseComplete={() => {
-            refetchBillingStatus().catch(() => {});
-          }}
-        />
+        {surveyPremium.source !== 'ADMIN' &&
+          (!surveyPremium.isPremium || surveyPremium.source === 'MOBILE_MONEY') && (
+            <InlinePremiumSection
+              ref={surveySectionRef}
+              featureType="SURVEY"
+              title="Survey Premium"
+              accentColor={colors.primary}
+              hideRestoreButton
+              features={[
+                { icon: FileText, text: 'Create unlimited surveys' },
+                { icon: BarChart3, text: 'Advanced analytics and data export' },
+                { icon: Shield, text: 'Priority support and ad-free experience' },
+              ]}
+              onPurchaseComplete={() => {
+                refetchBillingStatus().catch(() => {});
+              }}
+            />
+          )}
 
-        <InlinePremiumSection
-          ref={videoSectionRef}
-          featureType="VIDEO"
-          title="Video Premium"
-          accentColor={colors.warning}
-          hideRestoreButton
-          features={[
-            { icon: Upload, text: 'Upload videos up to 500 MB' },
-            { icon: Wifi, text: 'Livestream up to 2 hours' },
-            { icon: Camera, text: 'Record videos up to 30 minutes' },
-          ]}
-          onPurchaseComplete={() => {
-            refetchBillingStatus().catch(() => {});
-          }}
-        />
+        {videoPremium.source !== 'ADMIN' &&
+          (!videoPremium.isPremium || videoPremium.source === 'MOBILE_MONEY') && (
+            <InlinePremiumSection
+              ref={videoSectionRef}
+              featureType="VIDEO"
+              title="Video Premium"
+              accentColor={colors.warning}
+              hideRestoreButton
+              features={[
+                { icon: Upload, text: 'Upload videos up to 500 MB' },
+                { icon: Wifi, text: 'Livestream up to 2 hours' },
+                { icon: Camera, text: 'Record videos up to 30 minutes' },
+              ]}
+              onPurchaseComplete={() => {
+                refetchBillingStatus().catch(() => {});
+              }}
+            />
+          )}
 
         <View style={styles.utilityRow}>
           <Pressable
@@ -388,7 +414,11 @@ export default function SubscriptionScreen() {
             ]}
           >
             <RefreshCw size={16} color={colors.primaryAccent} />
-            <Text style={[styles.utilityBtnText, { color: colors.text }]}>
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.button}
+              style={[styles.utilityBtnText, { color: colors.text }]}
+            >
               {isRestoring ? 'Restoring...' : 'Restore Purchases'}
             </Text>
           </Pressable>
@@ -408,7 +438,11 @@ export default function SubscriptionScreen() {
             ]}
           >
             <ExternalLink size={16} color={colors.primaryAccent} />
-            <Text style={[styles.utilityBtnText, { color: colors.text }]}>
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.button}
+              style={[styles.utilityBtnText, { color: colors.text }]}
+            >
               Google Play
             </Text>
           </Pressable>
@@ -632,12 +666,14 @@ const styles = StyleSheet.create({
   },
   utilityRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: SPACING.sm,
     paddingHorizontal: SPACING.md,
     marginBottom: SPACING.lg,
   },
   utilityBtn: {
     flex: 1,
+    minWidth: 140,
     minHeight: COMPONENT_SIZE.touchTarget,
     borderWidth: BORDER_WIDTH.thin,
     borderRadius: RADIUS.md,

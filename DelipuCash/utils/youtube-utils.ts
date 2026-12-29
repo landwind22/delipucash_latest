@@ -146,8 +146,8 @@ export function buildYouTubePlayerHtml(
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; }
-  #player { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; pointer-events: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #player, iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; touch-action: none; -webkit-user-select: none; user-select: none; }
 </style>
 </head>
 <body>

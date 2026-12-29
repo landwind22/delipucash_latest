@@ -632,6 +632,7 @@ function VideoFeedItemComponent({
 
   // Refs
   const lastTapRef = useRef<number>(0);
+  const wasDoubleTapRef = useRef(false);
   // Guards play/pause when a UI button (mute, like, etc.) was tapped inside the gesture area
   const buttonTappedRef = useRef(false);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1364,6 +1365,8 @@ function VideoFeedItemComponent({
     const timeSinceLastTap = now - lastTapRef.current;
 
     if (timeSinceLastTap < DOUBLE_TAP_DELAY) {
+      wasDoubleTapRef.current = true;
+      lastTapRef.current = 0;
       const screenThird = screenWidth / 3;
 
       if (x < screenThird) {
@@ -1373,12 +1376,18 @@ function VideoFeedItemComponent({
       } else {
         handleDoubleTapLike(x, y);
       }
+      return;
     }
 
+    wasDoubleTapRef.current = false;
     lastTapRef.current = now;
   }, [handleDoubleTapSeek, handleDoubleTapLike, screenWidth]);
 
   const handleTapEnd = useCallback(() => {
+    if (wasDoubleTapRef.current) {
+      wasDoubleTapRef.current = false;
+      return;
+    }
     scheduleTimeout(() => {
       if (buttonTappedRef.current) {
         buttonTappedRef.current = false;
@@ -1399,6 +1408,7 @@ function VideoFeedItemComponent({
     () =>
       Gesture.Tap()
         .maxDuration(250)
+        .maxDistance(16)
         .onStart((event) => {
           runOnJS(handleTapStart)(event.x, event.y, Date.now());
         })
@@ -1412,6 +1422,7 @@ function VideoFeedItemComponent({
     () =>
       Gesture.LongPress()
         .minDuration(LONG_PRESS_DURATION)
+        .maxDistance(16)
         .onStart(() => {
           scale.value = withSpring(0.95, { damping: 15 });
           runOnJS(handleLongPress)();
@@ -1422,9 +1433,11 @@ function VideoFeedItemComponent({
     [handleLongPress, scale]
   );
 
+  const nativeGesture = useMemo(() => Gesture.Native(), []);
+
   const composedGesture = useMemo(
-    () => Gesture.Exclusive(longPressGesture, tapGesture),
-    [longPressGesture, tapGesture],
+    () => Gesture.Simultaneous(nativeGesture, Gesture.Exclusive(longPressGesture, tapGesture)),
+    [nativeGesture, longPressGesture, tapGesture],
   );
 
   // ============================================================================

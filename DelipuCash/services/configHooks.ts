@@ -46,6 +46,44 @@ export function pointsToUgx(points: number, config: RewardConfig): number {
   );
 }
 
+export function formatPoints(points: number): string {
+  const safe = Number.isFinite(points) ? points : 0;
+  return `${Math.round(safe).toLocaleString()} pts`;
+}
+
+export function formatPointsCompact(points: number): string {
+  const safe = Number.isFinite(points) ? points : 0;
+  const abs = Math.abs(safe);
+  if (abs >= 1_000_000) {
+    return `${(safe / 1_000_000).toFixed(1)}M pts`;
+  }
+  if (abs >= 10_000) {
+    return `${(safe / 1_000).toFixed(1)}K pts`;
+  }
+  return formatPoints(safe);
+}
+
+function defaultUgxFormat(amount: number): string {
+  return `UGX ${Math.round(amount).toLocaleString()}`;
+}
+
+export function formatTransactionAmount(
+  amount: number,
+  type: 'reward' | 'withdrawal' | 'deposit' | 'payment',
+  unit?: 'points' | 'UGX',
+  formatCurrencyFn?: (n: number) => string,
+): string {
+  const resolvedUnit = unit ?? (type === 'reward' ? 'points' : 'UGX');
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const absRounded = Math.round(Math.abs(safeAmount));
+  const isNegative = safeAmount < 0 || type === 'withdrawal' || type === 'payment';
+  const sign = absRounded === 0 ? '' : isNegative ? '-' : '+';
+  if (resolvedUnit === 'points') {
+    return `${sign}${absRounded.toLocaleString()} pts`;
+  }
+  return `${sign}${(formatCurrencyFn ?? defaultUgxFormat)(absRounded)}`;
+}
+
 export function formatRespondentSurveyReward(
   config: RewardConfig | undefined,
   formatCurrencyFn: (n: number) => string,

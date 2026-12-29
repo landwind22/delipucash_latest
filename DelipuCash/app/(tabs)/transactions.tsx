@@ -50,6 +50,12 @@ import { useUnreadNotificationCount } from "@/services/notificationHooks";
 import { NotificationBell } from "@/components";
 import { formatCurrency, formatDate } from "@/services/api";
 import {
+  DEFAULT_CONFIG,
+  formatTransactionAmount,
+  pointsToUgx,
+  useRewardConfig,
+} from "@/services/configHooks";
+import {
   useFlatTransactions,
   useTransactionSummary,
   type FlatListItem,
@@ -113,13 +119,13 @@ function getStatusIcon(status: string): LucideIcon {
   }
 }
 
-function getTypeIcon(type: string): LucideIcon {
-  if (type === "reward" || type === "deposit") return ArrowDownLeft;
+function getTypeIcon(type: string, amount: number = 0): LucideIcon {
+  if ((type === "reward" || type === "deposit") && amount >= 0) return ArrowDownLeft;
   return ArrowUpRight;
 }
 
-function getTypeColor(type: string, colors: ThemeColors): string {
-  if (type === "reward" || type === "deposit") return colors.success;
+function getTypeColor(type: string, colors: ThemeColors, amount: number = 0): string {
+  if ((type === "reward" || type === "deposit") && amount >= 0) return colors.success;
   return colors.error;
 }
 
@@ -179,11 +185,12 @@ WalletSkeleton.displayName = "WalletSkeleton";
 
 interface WalletSummaryCardProps {
   summary: TransactionSummary | undefined;
+  cashEquivalentUGX: number;
   colors: ThemeColors;
   isLoading: boolean;
 }
 
-const WalletSummaryCard = memo<WalletSummaryCardProps>(({ summary, colors, isLoading }) => {
+const WalletSummaryCard = memo<WalletSummaryCardProps>(({ summary, cashEquivalentUGX, colors, isLoading }) => {
   if (isLoading || !summary) return <WalletSkeleton colors={colors} />;
 
   return (
@@ -192,8 +199,18 @@ const WalletSummaryCard = memo<WalletSummaryCardProps>(({ summary, colors, isLoa
       style={[styles.walletCard, { backgroundColor: colors.card }]}
     >
       <Text style={[styles.walletLabel, { color: colors.textMuted }]}>Current Balance</Text>
-      <Text style={[styles.walletBalance, { color: colors.text }]}>
+      <Text
+        allowFontScaling
+        style={[styles.walletBalance, { color: colors.text }]}
+        accessibilityLabel={`Current balance: ${summary.currentBalance.toLocaleString()} points, approximately ${formatCurrency(cashEquivalentUGX)}`}
+      >
         {summary.currentBalance.toLocaleString()} pts
+      </Text>
+      <Text
+        allowFontScaling
+        style={[styles.walletCashEquivalent, { color: colors.textMuted }]}
+      >
+        ≈ {formatCurrency(cashEquivalentUGX)}
       </Text>
 
       <View style={styles.walletStats}>
@@ -315,20 +332,27 @@ interface TransactionCardProps {
 }
 
 const TransactionCard = memo<TransactionCardProps>(({ transaction, colors, index, onPress }) => {
-  const typeColor = getTypeColor(transaction.type, colors);
+  const typeColor = getTypeColor(transaction.type, colors, transaction.amount);
   const statusColor = getStatusColor(transaction.status, colors);
   const StatusIconComp = getStatusIcon(transaction.status);
-  const TypeIconComp = getTypeIcon(transaction.type);
+  const TypeIconComp = getTypeIcon(transaction.type, transaction.amount);
   const isPending = transaction.status === "PENDING";
 
   const handlePress = useCallback(() => onPress(transaction.id), [onPress, transaction.id]);
+
+  const formattedAmount = formatTransactionAmount(
+    transaction.amount,
+    transaction.type,
+    transaction.unit,
+    formatCurrency,
+  );
 
   const content = (
     <TouchableOpacity
       style={[styles.transactionCard, { backgroundColor: colors.card }]}
       onPress={handlePress}
       accessibilityRole="button"
-      accessibilityLabel={`${transaction.description}, ${transaction.amount > 0 ? "+" : ""}${formatCurrency(Math.abs(transaction.amount))}, ${transaction.status}`}
+      accessibilityLabel={`${transaction.description}, ${formattedAmount}, ${transaction.status}`}
       activeOpacity={0.7}
     >
       <View style={styles.transactionContent}>
@@ -365,8 +389,7 @@ const TransactionCard = memo<TransactionCardProps>(({ transaction, colors, index
 
         {/* Amount */}
         <Text style={[styles.transactionAmount, { color: typeColor }]}>
-          {transaction.amount > 0 ? "+" : ""}
-          {formatCurrency(Math.abs(transaction.amount))}
+          {formattedAmount}
         </Text>
       </View>
     </TouchableOpacity>
@@ -464,7 +487,7 @@ TransactionDetailSheet.displayName = "TransactionDetailSheet";
 /** Inner content for the detail sheet — separated to keep the BottomSheet always mounted. */
 const TransactionDetailContent = memo<{ transaction: UnifiedTransaction; colors: ThemeColors }>(
   ({ transaction, colors }) => {
-    const typeColor = getTypeColor(transaction.type, colors);
+    const typeColor = getTypeColor(transaction.type, colors, transaction.amount);
     const statusColor = getStatusColor(transaction.status, colors);
     const StatusIconComp = getStatusIcon(transaction.status);
 
@@ -475,29 +498,34 @@ const TransactionDetailContent = memo<{ transaction: UnifiedTransaction; colors:
       Alert.alert("Copied", "Reference ID copied to clipboard");
     }, [transaction.referenceId, transaction.id]);
 
+    const formattedAmount = formatTransactionAmount(
+      transaction.amount,
+      transaction.type,
+      transaction.unit,
+      formatCurrency,
+    );
+
     const handleShare = useCallback(async () => {
-      const amount = `${transaction.amount > 0 ? "+" : ""}${formatCurrency(Math.abs(transaction.amount))}`;
       const status = transaction.status.charAt(0) + transaction.status.slice(1).toLowerCase();
-      const msg = `DelipuCash Transaction\n${transaction.description}\nAmount: ${amount}\nStatus: ${status}\nDate: ${formatDate(transaction.createdAt)}${transaction.referenceId ? `\nRef: ${transaction.referenceId}` : ""}`;
+      const msg = `DelipuCash Transaction\n${transaction.description}\nAmount: ${formattedAmount}\nStatus: ${status}\nDate: ${formatDate(transaction.createdAt)}${transaction.referenceId ? `\nRef: ${transaction.referenceId}` : ""}`;
       try {
         await Share.share({ message: msg });
       } catch {}
-    }, [transaction]);
+    }, [transaction, formattedAmount]);
 
     return (
       <>
         {/* Header */}
         <View style={styles.sheetHeader}>
           <View style={[styles.sheetIcon, { backgroundColor: `${typeColor}15` }]}>
-            {React.createElement(getTypeIcon(transaction.type), {
+            {React.createElement(getTypeIcon(transaction.type, transaction.amount), {
               size: 28,
               color: typeColor,
               strokeWidth: 1.8,
             })}
           </View>
           <Text style={[styles.sheetAmount, { color: typeColor }]}>
-            {transaction.amount > 0 ? "+" : ""}
-            {formatCurrency(Math.abs(transaction.amount))}
+            {formattedAmount}
           </Text>
           <Text style={[styles.sheetDescription, { color: colors.text }]}>
             {transaction.description}
@@ -659,7 +687,12 @@ export default function TransactionsScreen(): React.ReactElement {
   } = useFlatTransactions({ type: selectedFilter });
 
   const { data: summaryData, isLoading: isSummaryLoading } = useTransactionSummary();
+  const { data: rewardConfig } = useRewardConfig();
   const summary = summaryData ?? pageSummary;
+  const cashEquivalentUGX = pointsToUgx(
+    summary?.currentBalance ?? 0,
+    rewardConfig ?? DEFAULT_CONFIG,
+  );
 
   // Bottom sheet ref
   const bottomSheetRef = useRef<BottomSheet>(null);
@@ -751,6 +784,7 @@ export default function TransactionsScreen(): React.ReactElement {
         {/* Wallet Summary */}
         <WalletSummaryCard
           summary={summary}
+          cashEquivalentUGX={cashEquivalentUGX}
           colors={colors}
           isLoading={isSummaryLoading && !summary}
         />
@@ -776,7 +810,7 @@ export default function TransactionsScreen(): React.ReactElement {
         </ScrollView>
       </View>
     ),
-    [colors, unreadCount, summary, isSummaryLoading, activeTotal, selectedFilter, handleFilterPress],
+    [colors, unreadCount, summary, cashEquivalentUGX, isSummaryLoading, activeTotal, selectedFilter, handleFilterPress],
   );
 
   // List empty state
@@ -903,6 +937,13 @@ const styles = StyleSheet.create({
     fontFamily: "Roboto_700Bold",
     fontSize: 32,
     marginTop: 4,
+    fontVariant: ["tabular-nums"],
+  },
+  walletCashEquivalent: {
+    fontFamily: "Roboto_500Medium",
+    fontSize: 13,
+    marginTop: 2,
+    fontVariant: ["tabular-nums"],
   },
   walletStats: {
     flexDirection: "row",

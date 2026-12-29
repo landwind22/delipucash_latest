@@ -199,7 +199,7 @@ describe('YouTubeFeedPlayer', () => {
         isMuted={false}
       />,
     );
-    const webView = getByTestId('mock-webview');
+    const webView = getByTestId('mock-webview', { includeHiddenElements: true });
     expect(webView.props.source.html).toContain('autoplay: 1');
     expect(webView.props.source.html).toContain('mute: 0');
   });

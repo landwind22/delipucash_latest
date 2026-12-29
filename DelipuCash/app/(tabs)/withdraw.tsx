@@ -267,7 +267,7 @@ export default function WithdrawScreen(): React.ReactElement {
     if (!hasEnoughBalance) {
       Alert.alert(
         "Insufficient Balance",
-        `You need ${shortfallPoints} more points (${formatCurrency(shortfallUGX)}) to reach the minimum withdrawal of ${formatCurrency(minAmount)}.`,
+        `You need ${shortfallPoints.toLocaleString()} more points (${formatCurrency(shortfallUGX)}) to reach the minimum withdrawal of ${formatCurrency(minAmount)}.`,
       );
       return;
     }
@@ -320,7 +320,7 @@ export default function WithdrawScreen(): React.ReactElement {
           setConfirmedPointsDeducted(data?.pointsDeducted ?? pointsNeeded);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           AccessibilityInfo.announceForAccessibility(
-            `Withdrawal of ${formatCurrency(data?.cashValue ?? derivedCashUGX)} initiated successfully. ${data?.pointsDeducted ?? pointsNeeded} points deducted.`
+            `Withdrawal of ${formatCurrency(data?.cashValue ?? derivedCashUGX)} initiated successfully. ${(data?.pointsDeducted ?? pointsNeeded).toLocaleString()} points deducted.`
           );
           setStep(4);
         },
@@ -490,7 +490,7 @@ export default function WithdrawScreen(): React.ReactElement {
           >
             <AlertCircle size={16} color={colors.warning} strokeWidth={1.75} />
             <Text style={[styles.insufficientText, { color: colors.text }]}>
-              Need {shortfallPoints} more pts ({formatCurrency(shortfallUGX)}) to reach the {formatCurrency(minAmount)} minimum withdrawal.
+              Need {shortfallPoints.toLocaleString()} more pts ({formatCurrency(shortfallUGX)}) to reach the {formatCurrency(minAmount)} minimum withdrawal.
             </Text>
           </View>
         )}
@@ -657,7 +657,7 @@ export default function WithdrawScreen(): React.ReactElement {
             </Text>
             {wasRounded && (
               <Text style={[styles.inputHint, { color: colors.textMuted }]}>
-                Rounded to {pointsNeeded} pts ({formatCurrency(derivedCashUGX)}) from {formatCurrency(requestedAmount)}
+                Rounded to {pointsNeeded.toLocaleString()} pts ({formatCurrency(derivedCashUGX)}) from {formatCurrency(requestedAmount)}
               </Text>
             )}
           </View>
@@ -718,7 +718,7 @@ export default function WithdrawScreen(): React.ReactElement {
                 style={[styles.confirmDetailValue, { color: colors.textMuted }]}
                 accessibilityLiveRegion="polite"
               >
-                {remainingPoints} pts
+                {remainingPoints.toLocaleString()} pts
               </Text>
             </View>
           </View>
@@ -846,9 +846,9 @@ export default function WithdrawScreen(): React.ReactElement {
             <Text
               style={[styles.receiptValue, { color: colors.error }]}
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`Points deducted: ${deductedPoints}`}
+              accessibilityLabel={`Points deducted: ${deductedPoints.toLocaleString()}`}
             >
-              -{deductedPoints} pts
+              -{deductedPoints.toLocaleString()} pts
             </Text>
           </View>
           <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
@@ -857,9 +857,9 @@ export default function WithdrawScreen(): React.ReactElement {
             <Text
               style={[styles.receiptValue, { color: colors.text }]}
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`Remaining balance: ${userPoints} points, approximately ${formatCurrency(availableCashUGX)}`}
+              accessibilityLabel={`Remaining balance: ${userPoints.toLocaleString()} points, approximately ${formatCurrency(availableCashUGX)}`}
             >
-              {userPoints} pts (≈ {formatCurrency(availableCashUGX)})
+              {userPoints.toLocaleString()} pts (≈ {formatCurrency(availableCashUGX)})
             </Text>
           </View>
           {transactionRef && (
@@ -955,9 +955,9 @@ export default function WithdrawScreen(): React.ReactElement {
             <Text
               style={[styles.headerSubtitle, { color: colors.textMuted }]}
               accessibilityLiveRegion="polite"
-              accessibilityLabel={`Available balance: ${userPoints} points, worth approximately ${formatCurrency(availableCashUGX)}`}
+              accessibilityLabel={`Available balance: ${userPoints.toLocaleString()} points, worth approximately ${formatCurrency(availableCashUGX)}`}
             >
-              Available: {userPoints} pts (≈ {formatCurrency(availableCashUGX)})
+              Available: {userPoints.toLocaleString()} pts (≈ {formatCurrency(availableCashUGX)})
             </Text>
           </View>
 

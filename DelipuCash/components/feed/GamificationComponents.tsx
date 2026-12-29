@@ -499,8 +499,9 @@ function LeaderboardSnippetComponent({
                 allowFontScaling
                 maxFontSizeMultiplier={FONT_SCALE.label}
                 style={[styles.leaderboardPoints, { color: colors.primaryAccent }]}
+                accessibilityLabel={`${user.points.toLocaleString()} points`}
               >
-                {user.points.toLocaleString()}
+                {user.points.toLocaleString()} pts
               </Text>
             </Animated.View>
           );
@@ -686,6 +687,20 @@ function RewardProgressComponent({
           >
             Next Reward
           </Text>
+          <View
+            style={[
+              styles.rewardProgressPercentBadge,
+              { backgroundColor: withAlpha(colors.success, 0.14) },
+            ]}
+          >
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.rewardProgressPercent, { color: colors.success }]}
+            >
+              {Math.round(progress * 100)}%
+            </Text>
+          </View>
         </View>
         <Text
           allowFontScaling
@@ -744,13 +759,6 @@ function RewardProgressComponent({
             {pointsRemaining.toLocaleString()} pts to UGX {nextTier.cashValue.toLocaleString()}
           </Text>
         )}
-        <Text
-          allowFontScaling
-          maxFontSizeMultiplier={FONT_SCALE.label}
-          style={[styles.rewardProgressPercent, { color: colors.textMuted }]}
-        >
-          {Math.round(progress * 100)}%
-        </Text>
       </View>
     </View>
   );
@@ -934,13 +942,16 @@ const styles = StyleSheet.create({
   },
   rewardProgressHeader: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: SPACING.xs,
     marginBottom: SPACING.sm,
   },
   rewardProgressTitleRow: {
     flexDirection: "row",
     alignItems: "center",
+    flexShrink: 1,
     gap: SPACING.sm,
   },
   rewardProgressTitle: {
@@ -976,8 +987,13 @@ const styles = StyleSheet.create({
   },
   rewardProgressPercent: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    fontSize: TYPOGRAPHY.fontSize.xs,
     fontVariant: ["tabular-nums"],
+  },
+  rewardProgressPercentBadge: {
+    paddingHorizontal: SPACING.xs + 2,
+    paddingVertical: 2,
+    borderRadius: RADIUS.full,
   },
   redeemButton: {
     flexDirection: "row",

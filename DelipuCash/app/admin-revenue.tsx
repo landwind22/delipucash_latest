@@ -8,7 +8,7 @@ import {
   RefreshControl,
   ActivityIndicator,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { router, type Href } from 'expo-router';
 import {
@@ -29,7 +29,7 @@ import {
   COMPONENT_SIZE,
   withAlpha,
 } from '@/utils/theme';
-import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useAuthStore } from '@/utils/auth/store';
 import { canManagePlatformConfig } from '@/utils/permissions';
 import { useAdminRevenueCollections } from '@/services/billingHooks';
@@ -64,6 +64,12 @@ function formatUgx(amount: number): string {
 
 export default function AdminRevenueScreen() {
   const { colors, isDark } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { isTablet, contentMaxWidth } = useResponsiveLayout();
+  const kpiCardWidthStyle = useMemo(
+    () => ({ width: (isTablet ? '23.5%' : '48%') as `${number}%` }),
+    [isTablet],
+  );
   const userRole = useAuthStore((s) => s.auth?.user?.role);
   const isStrictAdmin = canManagePlatformConfig(userRole);
 
@@ -146,7 +152,15 @@ export default function AdminRevenueScreen() {
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingBottom: insets.bottom + SPACING['2xl'],
+            maxWidth: contentMaxWidth,
+            alignSelf: 'center',
+            width: '100%',
+          },
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -159,7 +173,13 @@ export default function AdminRevenueScreen() {
           />
         }
       >
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipRow}
+          accessibilityRole="radiogroup"
+          accessibilityLabel="Time range filter"
+        >
           {PERIODS.map((item) => {
             const active = period === item.value;
             return (
@@ -169,17 +189,28 @@ export default function AdminRevenueScreen() {
                   setPeriod(item.value);
                   setPage(1);
                 }}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                accessibilityLabel={`${item.label} time range`}
                 style={[
                   styles.chip,
                   {
                     backgroundColor: active ? colors.primary : colors.card,
-                    borderColor: active ? colors.primary : withAlpha(colors.border, 0.5),
+                    borderColor: active ? colors.primary : withAlpha(colors.border, 0.6),
                   },
                 ]}
               >
-                <Text style={[styles.chipText, { color: active ? colors.primaryText : colors.text }]}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[
+                    styles.chipText,
+                    {
+                      color: active ? colors.primaryText : colors.text,
+                      fontFamily: active ? TYPOGRAPHY.fontFamily.bold : TYPOGRAPHY.fontFamily.medium,
+                    },
+                  ]}
+                >
                   {item.label}
                 </Text>
               </Pressable>
@@ -187,7 +218,13 @@ export default function AdminRevenueScreen() {
           })}
         </ScrollView>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipRow}
+          accessibilityRole="radiogroup"
+          accessibilityLabel="Payment channel filter"
+        >
           {PROVIDERS.map((item) => {
             const active = provider === item.value;
             return (
@@ -197,17 +234,29 @@ export default function AdminRevenueScreen() {
                   setProvider(item.value);
                   setPage(1);
                 }}
-                accessibilityRole="button"
-                accessibilityState={{ selected: active }}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                accessibilityLabel={`${item.label} channel`}
                 style={[
                   styles.chip,
                   {
-                    backgroundColor: active ? withAlpha(colors.primary, 0.16) : colors.card,
-                    borderColor: active ? colors.primary : withAlpha(colors.border, 0.5),
+                    backgroundColor: active ? withAlpha(colors.primary, isDark ? 0.28 : 0.14) : colors.card,
+                    borderColor: active ? (isDark ? colors.primaryAccent : colors.primary) : withAlpha(colors.border, 0.6),
+                    borderWidth: active ? BORDER_WIDTH.base : BORDER_WIDTH.thin,
                   },
                 ]}
               >
-                <Text style={[styles.chipText, { color: active ? colors.primaryAccent : colors.text }]}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[
+                    styles.chipText,
+                    {
+                      color: active ? (isDark ? colors.text : colors.primaryAccent) : colors.text,
+                      fontFamily: active ? TYPOGRAPHY.fontFamily.bold : TYPOGRAPHY.fontFamily.medium,
+                    },
+                  ]}
+                >
                   {item.label}
                 </Text>
               </Pressable>
@@ -237,37 +286,69 @@ export default function AdminRevenueScreen() {
         ) : (
           <>
             <View style={styles.kpiGrid}>
-              <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
+              <View style={[styles.kpiCard, kpiCardWidthStyle, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
                 <TrendingUp size={18} color={colors.success} />
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Gross Revenue</Text>
-                <Text style={[styles.kpiValue, { color: colors.text }]}>{formatUgx(summary.grossRevenueUGX)}</Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.kpiValue, { color: colors.text }]}
+                >
+                  {formatUgx(summary.grossRevenueUGX)}
+                </Text>
                 <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
                   {summary.successfulCount} successful
                 </Text>
               </View>
 
-              <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
+              <View style={[styles.kpiCard, kpiCardWidthStyle, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
                 <Wallet size={18} color={colors.primary} />
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Net Revenue (est.)</Text>
-                <Text style={[styles.kpiValue, { color: colors.text }]}>{formatUgx(summary.netRevenueUGX)}</Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.kpiValue, { color: colors.text }]}
+                >
+                  {formatUgx(summary.netRevenueUGX)}
+                </Text>
                 <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
                   Est. store fee {formatUgx(summary.estimatedStoreFeesUGX)}
                 </Text>
               </View>
 
-              <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
+              <View style={[styles.kpiCard, kpiCardWidthStyle, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
                 <Users size={18} color={colors.info} />
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Active Subscribers</Text>
-                <Text style={[styles.kpiValue, { color: colors.text }]}>{activeSubs?.total ?? 0}</Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.kpiValue, { color: colors.text }]}
+                >
+                  {activeSubs?.total ?? 0}
+                </Text>
                 <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
                   Survey {activeSubs?.survey ?? 0} • Video {activeSubs?.video ?? 0}
                 </Text>
               </View>
 
-              <View style={[styles.kpiCard, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
+              <View style={[styles.kpiCard, kpiCardWidthStyle, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
                 <AlertCircle size={18} color={colors.error} />
                 <Text style={[styles.kpiLabel, { color: colors.textMuted }]}>Failed / Refunded</Text>
-                <Text style={[styles.kpiValue, { color: colors.text }]}>{summary.failedOrRefundedCount}</Text>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.kpiValue, { color: colors.text }]}
+                >
+                  {summary.failedOrRefundedCount}
+                </Text>
                 <Text style={[styles.kpiSub, { color: colors.textSecondary }]}>
                   {formatUgx(summary.failedOrRefundedAmountUGX)}
                 </Text>
@@ -435,7 +516,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs / 2,
   },
   chip: {
-    minHeight: COMPONENT_SIZE.touchTarget - 4,
+    minHeight: COMPONENT_SIZE.touchTarget,
     justifyContent: 'center',
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.full,
@@ -443,7 +524,7 @@ const styles = StyleSheet.create({
   },
   chipText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   loadingWrap: {
     paddingVertical: SPACING['2xl'],

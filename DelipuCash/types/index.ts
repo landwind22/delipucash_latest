@@ -572,6 +572,7 @@ export interface Transaction {
   id: string;
   type: "reward" | "withdrawal" | "deposit" | "payment";
   amount: number;
+  unit?: "points" | "UGX";
   status: PaymentStatus;
   description: string;
   referenceId: string;
@@ -588,6 +589,7 @@ export interface UnifiedTransaction {
   id: string;
   type: TransactionType;
   amount: number;
+  unit?: "points" | "UGX";
   status: PaymentStatus;
   description: string;
   referenceId: string | null;
