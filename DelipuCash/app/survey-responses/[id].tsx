@@ -247,6 +247,20 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     return local;
   }, [currentSurvey, surveyQuestions, filteredResponses, filtersActive, serverAnalytics]);
 
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const startMs = currentSurvey?.startDate ? new Date(currentSurvey.startDate).getTime() : NaN;
+    const endMs = currentSurvey?.endDate ? new Date(currentSurvey.endDate).getTime() : NaN;
+    const nextBoundary = [startMs, Number.isFinite(endMs) ? endMs + 1 : NaN]
+      .filter((ts) => Number.isFinite(ts) && ts > clockNowMs)
+      .sort((a, b) => a - b)[0];
+    if (nextBoundary === undefined) return;
+    const delay = Math.min(Math.max(1, nextBoundary - clockNowMs), 2_147_483_647);
+    const timer = setTimeout(() => setClockNowMs(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [currentSurvey?.startDate, currentSurvey?.endDate, clockNowMs]);
+
   const surveyStatus = useMemo(
     () =>
       deriveSurveyStatus(
@@ -262,8 +276,9 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                 responses?.length,
             }
           : null,
+        clockNowMs,
       ),
-    [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length],
+    [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length, clockNowMs],
   );
 
   // Update last sync time when data is fetched

@@ -203,6 +203,32 @@ describe('SurveyResponsesScreen — states', () => {
     expect(screen.getByText('Completed')).toBeOnTheScreen();
     expect(screen.queryByText('Loading')).toBeNull();
   });
+
+  it('updates derived header status when startDate or endDate passes while mounted', async () => {
+    jest.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z') });
+    try {
+      const survey = makeSurvey({
+        status: undefined,
+        startDate: '2026-06-15T12:00:05.000Z',
+        endDate: '2026-06-15T12:00:15.000Z',
+        maxResponses: undefined,
+      });
+      await render(makeResponseData({ survey, responses: [] }));
+      expect(screen.getByText('Upcoming')).toBeOnTheScreen();
+
+      await act(async () => {
+        jest.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByText('Live')).toBeOnTheScreen();
+
+      await act(async () => {
+        jest.advanceTimersByTime(10_001);
+      });
+      expect(screen.getByText('Completed')).toBeOnTheScreen();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('SurveyResponsesScreen — view tabs', () => {
