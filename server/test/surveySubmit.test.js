@@ -1,6 +1,3 @@
-/**
- * Regression tests for submitSurveyResponse (POST /api/surveys/:surveyId/responses).
- */
 import test, { mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -231,4 +228,79 @@ test('credits the fixed reward points to the submitter', async () => {
   const update = prismaMock.appUser.update.mock.calls[0].arguments[0];
   assert.deepEqual(update.where, { id: 'u1' });
   assert.deepEqual(update.data, { points: { increment: 10 } });
+});
+
+test('rejects empty arrays and whitespace-only strings on visible required questions', async () => {
+  prismaMock.survey.findUnique = mock.fn(async () =>
+    activeSurvey({
+      uploads: [
+        { id: 'q1', required: true, conditionalLogic: null },
+        { id: 'q2', required: true, conditionalLogic: null },
+      ],
+    }),
+  );
+  const res = makeRes();
+  await submitSurveyResponse(makeReq({ body: { responses: { q1: '   ', q2: [] } } }), res, next);
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.body.missingQuestionIds, ['q1', 'q2']);
+});
+
+test('accepts numeric 0 and boolean false on required questions', async () => {
+  prismaMock.survey.findUnique = mock.fn(async () =>
+    activeSurvey({
+      uploads: [
+        { id: 'q1', required: true, conditionalLogic: null },
+        { id: 'q2', required: true, conditionalLogic: null },
+      ],
+    }),
+  );
+  const res = makeRes();
+  await submitSurveyResponse(makeReq({ body: { responses: { q1: 0, q2: false } } }), res, next);
+  assert.equal(res.statusCode, 201);
+});
+
+test('empty source answer does not trigger greater_than, less_than, or not_equals rules', async () => {
+  prismaMock.survey.findUnique = mock.fn(async () =>
+    activeSurvey({
+      uploads: [
+        { id: 'q_num', required: false, conditionalLogic: null },
+        { id: 'q_str', required: false, conditionalLogic: null },
+        {
+          id: 'q_gt',
+          required: true,
+          conditionalLogic: { logicType: 'all', rules: [{ sourceQuestionId: 'q_num', operator: 'greater_than', value: -1 }] },
+        },
+        {
+          id: 'q_lt',
+          required: true,
+          conditionalLogic: { logicType: 'all', rules: [{ sourceQuestionId: 'q_num', operator: 'less_than', value: 10 }] },
+        },
+        {
+          id: 'q_ne',
+          required: true,
+          conditionalLogic: { logicType: 'all', rules: [{ sourceQuestionId: 'q_str', operator: 'not_equals', value: 'Yes' }] },
+        },
+      ],
+    }),
+  );
+  const res = makeRes();
+  await submitSurveyResponse(makeReq({ body: { responses: { q_num: '', q_other: 'ok' } } }), res, next);
+  assert.equal(res.statusCode, 201);
+});
+
+test('persists valid startedAt (1s to 4h ago) as createdAt, returns completedAt as submittedAt, and ignores out-of-range values', async () => {
+  prismaMock.survey.findUnique = mock.fn(async () => activeSurvey());
+  const validStart = new Date(Date.now() - 90_000).toISOString();
+  const res1 = makeRes();
+  await submitSurveyResponse(makeReq({ body: { responses: { q1: 'Yes' }, startedAt: validStart } }), res1, next);
+  assert.equal(res1.statusCode, 201);
+  const createdData = prismaMock.surveyResponse.create.mock.calls[0].arguments[0].data;
+  assert.equal(createdData.createdAt.toISOString(), validStart);
+  assert.notEqual(res1.body.submittedAt.toISOString(), createdData.createdAt.toISOString());
+
+  const tooOldStart = new Date(Date.now() - 6 * HOUR).toISOString();
+  const res2 = makeRes();
+  await submitSurveyResponse(makeReq({ body: { responses: { q1: 'Yes' }, startedAt: tooOldStart } }), res2, next);
+  assert.equal(res2.statusCode, 201);
+  assert.equal('createdAt' in prismaMock.surveyResponse.create.mock.calls[1].arguments[0].data, false);
 });

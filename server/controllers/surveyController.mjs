@@ -12,12 +12,20 @@ import { isValidUuid } from '../lib/validation.ts';
 
 const MAX_QUESTIONS_PER_SURVEY = 200;
 
-// In-process cache for public survey lists. These responses carry no per-user
-// fields and no signed URLs, so they are safe to cache by query params. 90s TTL
-// keeps lists fresh-ish; date-bucket boundaries (running/upcoming/completed) may
-// lag by up to one TTL, which is acceptable for a list view.
-const surveyListCache = getStore('surveyList', 200);
+const publicSurveyListCache = getStore('surveyList', 200);
 const SURVEY_LIST_TTL_MS = 90 * 1000;
+
+const getQuestionClientKey = (question, index) => question.clientId ?? question.id ?? `__q${index}`;
+
+async function isOwnerOrModerator(survey, userId) {
+  if (!userId) return false;
+  if (survey.userId === userId) return true;
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { role: true },
+  });
+  return Boolean(user && ['ADMIN', 'MODERATOR'].includes(user.role));
+}
 
 // ---------------------------------------------------------------------------
 // Reactive survey-expiring notification (fire-and-forget, deduplicated)
@@ -111,12 +119,9 @@ function validateCreationPayload({ title, questions, startDate, endDate, textKey
     };
   }
 
-  // Conditional logic: rules must reference EARLIER questions by the ids the
-  // client used (builder clientIds). Synthetic fallback ids make unresolvable
-  // references fail validation instead of being stored dead.
   const logicErrors = validateConditionalLogic(
     questions.map((q, i) => ({
-      id: q.clientId ?? q.id ?? `__q${i}`,
+      id: getQuestionClientKey(q, i),
       conditionalLogic: q.conditionalLogic ?? null,
     }))
   );
@@ -186,6 +191,7 @@ export const createSurvey = async (req, res) => {
 
       const idMap = new Map();
       const created = [];
+      const baseTime = Date.now();
       for (let i = 0; i < questions.length; i++) {
         const q = questions[i];
         const row = await tx.uploadSurvey.create({
@@ -200,9 +206,10 @@ export const createSurvey = async (req, res) => {
             conditionalLogic: null,
             userId,
             surveyId: newSurvey.id,
+            createdAt: new Date(baseTime - (questions.length - 1 - i) * 1000),
           },
         });
-        idMap.set(q.clientId ?? q.id ?? `__q${i}`, row.id);
+        idMap.set(getQuestionClientKey(q, i), row.id);
         created.push(row);
       }
       for (let i = 0; i < questions.length; i++) {
@@ -216,7 +223,7 @@ export const createSurvey = async (req, res) => {
       }
       return created;
     });
-    surveyListCache.clear();
+    publicSurveyListCache.clear();
 
     console.log(`Survey created: ${uploadedQuestions[0]?.surveyId}, questions: ${uploadedQuestions.length}`);
 
@@ -288,8 +295,9 @@ export const uploadSurvey = async (req, res) => {
         },
       });
 
-      const idMap = new Map(); // clientId -> created UUID
+      const idMap = new Map();
       const created = [];
+      const baseTime = Date.now();
       for (let i = 0; i < questions.length; i++) {
         const q = questions[i];
         const row = await tx.uploadSurvey.create({
@@ -298,15 +306,16 @@ export const uploadSurvey = async (req, res) => {
             type: q.normalizedType,
             options: typeof q.options === 'string' ? q.options : JSON.stringify(q.options || []),
             placeholder: q.placeholder || '',
-            minValue: q.minValue || null,
-            maxValue: q.maxValue || null,
+            minValue: q.minValue ?? null,
+            maxValue: q.maxValue ?? null,
             required: q.required ?? true,
-            conditionalLogic: null, // remapped + written in the second pass
+            conditionalLogic: null,
             userId,
             surveyId: newSurvey.id,
+            createdAt: new Date(baseTime - (questions.length - 1 - i) * 1000),
           },
         });
-        idMap.set(q.clientId ?? q.id ?? `__q${i}`, row.id);
+        idMap.set(getQuestionClientKey(q, i), row.id);
         created.push(row);
       }
 
@@ -325,7 +334,7 @@ export const uploadSurvey = async (req, res) => {
 
     console.log(`Survey uploaded: ${uploadedQuestions[0]?.surveyId}, questions: ${uploadedQuestions.length}`);
 
-    surveyListCache.clear();
+    publicSurveyListCache.clear();
     res.status(201).json({
       message: 'Survey and questions uploaded successfully.',
       questions: uploadedQuestions,
@@ -349,7 +358,7 @@ export const getSurveyById = async (req, res) => {
     const survey = await prisma.survey.findUnique({
       where: { id: surveyId },
       include: {
-        uploads: true,
+        uploads: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
       },
     });
 
@@ -358,7 +367,7 @@ export const getSurveyById = async (req, res) => {
       return res.status(404).json({ message: 'Survey not found' });
     }
 
-    console.log('Survey fetched successfully:', survey);
+    console.log('Survey fetched successfully:', survey.id);
     res.status(200).json(survey);
   } catch (error) {
     console.error('Error fetching survey:', error);
@@ -370,6 +379,7 @@ export const updateSurvey = async (req, res) => {
   const { surveyId } = req.params;
   const { title, description, startDate, endDate, questions, rewardAmount, maxResponses } = req.body;
   const userId = req.user?.id;
+  let appendBaseMs = Date.now();
 
   console.log('Updating survey:', surveyId);
 
@@ -436,9 +446,14 @@ export const updateSurvey = async (req, res) => {
       // operators that the submit-time evaluator then chokes on.
       const existingQuestions = await prisma.uploadSurvey.findMany({
         where: { surveyId },
-        select: { id: true, conditionalLogic: true },
-        orderBy: { createdAt: 'asc' },
+        select: { id: true, conditionalLogic: true, createdAt: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       });
+      const latestExistingMs = existingQuestions.reduce((maxMs, q) => {
+        const ms = q.createdAt ? new Date(q.createdAt).getTime() : 0;
+        return Number.isFinite(ms) ? Math.max(maxMs, ms) : maxMs;
+      }, 0);
+      appendBaseMs = Math.max(Date.now(), latestExistingMs + 1000);
       const payloadById = new Map(questions.filter((q) => q.id).map((q) => [q.id, q]));
       const merged = existingQuestions.map((e) => {
         const incoming = payloadById.get(e.id);
@@ -497,14 +512,15 @@ export const updateSurvey = async (req, res) => {
 
       if (questions && questions.length > 0) {
         const unknownIds = [];
+        let newQuestionIdx = 0;
         for (const q of questions) {
           const data = {
             text: q.text,
             type: q.normalizedType,
             options: JSON.stringify(q.options || []),
             placeholder: q.placeholder || '',
-            minValue: q.minValue || null,
-            maxValue: q.maxValue || null,
+            minValue: q.minValue ?? null,
+            maxValue: q.maxValue ?? null,
             required: q.required ?? true,
             conditionalLogic: q.conditionalLogic ?? null,
           };
@@ -516,21 +532,27 @@ export const updateSurvey = async (req, res) => {
             if (result.count === 0) unknownIds.push(q.id);
           } else {
             await tx.uploadSurvey.create({
-              data: { ...data, userId: updated.userId, surveyId: updated.id },
+              data: {
+                ...data,
+                userId: updated.userId,
+                surveyId: updated.id,
+                createdAt: new Date(appendBaseMs + newQuestionIdx * 1000),
+              },
             });
+            newQuestionIdx += 1;
           }
         }
         if (unknownIds.length > 0) {
           const err = new Error('unknown question ids');
           err.unknownQuestionIds = unknownIds;
-          throw err; // rolls back the whole update
+          throw err;
         }
       }
 
       return updated;
     });
 
-    surveyListCache.clear();
+    publicSurveyListCache.clear();
     res.status(200).json({ message: 'Survey updated successfully', survey: updatedSurvey });
   } catch (error) {
     if (error?.unknownQuestionIds) {
@@ -603,7 +625,7 @@ export const deleteSurvey = async (req, res) => {
       );
     }
 
-    surveyListCache.clear();
+    publicSurveyListCache.clear();
     res.status(200).json({ message: 'Survey deleted successfully' });
   } catch (error) {
     if (error?.code === 'P2003') {
@@ -687,7 +709,7 @@ export const submitSurveyResponse = async (req, res) => {
     // Verify survey exists and is still active
     const survey = await prisma.survey.findUnique({
       where: { id: surveyId },
-      include: { uploads: true },
+      include: { uploads: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
     });
 
     if (!survey) {
@@ -742,34 +764,54 @@ export const submitSurveyResponse = async (req, res) => {
       });
     }
 
-    // Validate that all required AND visible questions have answers.
-    // Questions hidden by conditional logic are excluded from required validation.
     const allQuestions = survey.uploads || [];
     const requiredQuestions = allQuestions.filter(q => q.required === true);
     const answeredIds = Object.keys(responseData);
 
-    // Helper: evaluate if a question is visible given current answers and conditional logic
+    const isBlankAnswer = (value) =>
+      value === undefined ||
+      value === null ||
+      (typeof value === 'string' && value.trim() === '') ||
+      (Array.isArray(value) && value.length === 0);
+
     const isQuestionVisible = (question) => {
       const logic = question.conditionalLogic;
-      if (!logic || !logic.rules || logic.rules.length === 0) return true;
+      if (!logic || !Array.isArray(logic.rules) || logic.rules.length === 0) return true;
 
       const evaluateRule = (rule) => {
         const answer = responseData[rule.sourceQuestionId];
         switch (rule.operator) {
           case 'is_empty':
-            return answer == null || answer === '' || (Array.isArray(answer) && answer.length === 0);
+            return isBlankAnswer(answer);
           case 'is_not_empty':
-            return answer != null && answer !== '' && !(Array.isArray(answer) && answer.length === 0);
+            return !isBlankAnswer(answer);
           case 'equals':
-            return Array.isArray(answer) ? answer.includes(String(rule.value)) : String(answer) === String(rule.value);
+            if (isBlankAnswer(answer)) return false;
+            return Array.isArray(answer)
+              ? answer.map(String).includes(String(rule.value))
+              : String(answer) === String(rule.value);
           case 'not_equals':
-            return Array.isArray(answer) ? !answer.includes(String(rule.value)) : String(answer) !== String(rule.value);
+            if (isBlankAnswer(answer)) return false;
+            return Array.isArray(answer)
+              ? !answer.map(String).includes(String(rule.value))
+              : String(answer) !== String(rule.value);
           case 'contains':
-            return String(answer ?? '').toLowerCase().includes(String(rule.value).toLowerCase());
-          case 'greater_than':
-            return !isNaN(Number(answer)) && !isNaN(Number(rule.value)) && Number(answer) > Number(rule.value);
-          case 'less_than':
-            return !isNaN(Number(answer)) && !isNaN(Number(rule.value)) && Number(answer) < Number(rule.value);
+            if (isBlankAnswer(answer)) return false;
+            return Array.isArray(answer)
+              ? answer.some((item) => String(item ?? '').toLowerCase().includes(String(rule.value ?? '').toLowerCase()))
+              : String(answer).toLowerCase().includes(String(rule.value ?? '').toLowerCase());
+          case 'greater_than': {
+            if (isBlankAnswer(answer) || isBlankAnswer(rule.value) || Array.isArray(answer)) return false;
+            const numA = Number(answer);
+            const numV = Number(rule.value);
+            return Number.isFinite(numA) && Number.isFinite(numV) && numA > numV;
+          }
+          case 'less_than': {
+            if (isBlankAnswer(answer) || isBlankAnswer(rule.value) || Array.isArray(answer)) return false;
+            const numA = Number(answer);
+            const numV = Number(rule.value);
+            return Number.isFinite(numA) && Number.isFinite(numV) && numA < numV;
+          }
           default:
             return true;
         }
@@ -781,8 +823,8 @@ export const submitSurveyResponse = async (req, res) => {
     };
 
     const missingRequired = requiredQuestions
-      .filter(q => isQuestionVisible(q)) // Only check visible (non-hidden) questions
-      .filter(q => !answeredIds.includes(q.id) || responseData[q.id] === '' || responseData[q.id] === null || responseData[q.id] === undefined)
+      .filter(q => isQuestionVisible(q))
+      .filter(q => !answeredIds.includes(q.id) || isBlankAnswer(responseData[q.id]))
       .map(q => q.id);
 
     if (missingRequired.length > 0) {
@@ -803,12 +845,17 @@ export const submitSurveyResponse = async (req, res) => {
     // If the points increment fails, the response create rolls back too — so the
     // user can simply retry instead of being permanently locked out by the
     // @@unique([userId, surveyId]) constraint with their points never granted.
+    const completedAt = new Date();
+    let clampedStartedAt = null;
+    if (typeof req.body.startedAt === 'string' || typeof req.body.startedAt === 'number') {
+      const parsedStart = new Date(req.body.startedAt);
+      const elapsedMs = completedAt.getTime() - parsedStart.getTime();
+      if (!Number.isNaN(parsedStart.getTime()) && elapsedMs >= 1000 && elapsedMs <= 4 * 60 * 60 * 1000) {
+        clampedStartedAt = parsedStart;
+      }
+    }
+
     const surveyResponse = await prisma.$transaction(async (tx) => {
-      // Atomic maxResponses guard (the ads budget-guard pattern): the cap
-      // condition and the counter increment are ONE statement, so two racing
-      // submissions at capacity can't both pass. Surveys without a cap still
-      // increment the denormalized counter. A duplicate-attempt rollback
-      // (P2002 below) undoes the increment with the rest of the transaction.
       const guard = await tx.survey.updateMany({
         where: {
           id: surveyId,
@@ -827,7 +874,8 @@ export const submitSurveyResponse = async (req, res) => {
           userId,
           surveyId,
           responses: JSON.stringify(responseData),
-          completedAt: new Date(),
+          completedAt,
+          ...(clampedStartedAt ? { createdAt: clampedStartedAt } : {}),
         },
       });
 
@@ -852,6 +900,8 @@ export const submitSurveyResponse = async (req, res) => {
 
       return created;
     });
+
+    publicSurveyListCache.clear();
 
     if (pointsAwarded > 0) {
       console.log(`Awarded ${pointsAwarded} points to user ${userId}`);
@@ -899,7 +949,7 @@ export const submitSurveyResponse = async (req, res) => {
       pointsAwarded,
       cashEquivalent,
       responseId: surveyResponse.id,
-      submittedAt: surveyResponse.createdAt,
+      submittedAt: surveyResponse.completedAt ?? surveyResponse.createdAt,
     });
   } catch (error) {
     // Survey reached its response cap (atomic guard rejected the increment)
@@ -935,7 +985,10 @@ export const getSurveyResponses = async (req, res) => {
   const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 20, 100));
   const requestingUserId = req.user?.id;
 
-  // Ownership check: only survey owner or admin/moderator can view responses
+  if (!requestingUserId) {
+    return res.status(401).json({ success: false, message: 'Authentication required' });
+  }
+
   const survey = await prisma.survey.findUnique({
     where: { id: surveyId },
     select: { userId: true },
@@ -945,15 +998,15 @@ export const getSurveyResponses = async (req, res) => {
     return res.status(404).json({ success: false, message: 'Survey not found' });
   }
 
-  if (survey.userId !== requestingUserId) {
-    const user = await prisma.appUser.findUnique({
-      where: { id: requestingUserId },
-      select: { role: true },
-    });
-    if (!user || !['ADMIN', 'MODERATOR'].includes(user.role)) {
-      return res.status(403).json({ success: false, message: 'Access denied' });
-    }
+  const allowed = await isOwnerOrModerator(survey, requestingUserId);
+  if (!allowed) {
+    return res.status(403).json({ success: false, message: 'Access denied' });
   }
+
+  const requestingUser = survey.userId !== requestingUserId
+    ? await prisma.appUser.findUnique({ where: { id: requestingUserId }, select: { role: true } })
+    : null;
+  const isPrivileged = Boolean(requestingUser && ['ADMIN', 'MODERATOR'].includes(requestingUser.role));
 
   const skip = (page - 1) * limit;
 
@@ -961,6 +1014,11 @@ export const getSurveyResponses = async (req, res) => {
     const [responses, total] = await Promise.all([
       prisma.surveyResponse.findMany({
         where: { surveyId },
+        include: {
+          user: {
+            select: { id: true, firstName: true, lastName: true, email: true, privacySettings: true },
+          },
+        },
         orderBy: { createdAt: 'desc' },
         skip,
         take: limit,
@@ -968,9 +1026,19 @@ export const getSurveyResponses = async (req, res) => {
       prisma.surveyResponse.count({ where: { surveyId } }),
     ]);
 
+    const sanitized = responses.map((entry) => {
+      if (!entry.user) return entry;
+      const { privacySettings, email, ...publicUser } = entry.user;
+      const canSeeEmail = isPrivileged || (privacySettings && privacySettings.showEmail === true);
+      return {
+        ...entry,
+        user: canSeeEmail && email ? { ...publicUser, email } : publicUser,
+      };
+    });
+
     res.status(200).json({
       success: true,
-      data: responses,
+      data: sanitized,
       pagination: {
         page,
         limit,
@@ -986,7 +1054,7 @@ export const getSurveyResponses = async (req, res) => {
 
 export const getSurveysByStatus = async (req, res) => {
   console.log('Request received to get surveys by status');
-  const { status } = req.params; // 'running' or 'upcoming'
+  const { status } = req.params;
   console.log(`Status requested: ${status}`);
 
   const currentDate = new Date();
@@ -995,22 +1063,17 @@ export const getSurveysByStatus = async (req, res) => {
   let whereClause;
 
   if (status === 'running') {
-    console.log('Filtering for running surveys');
-    // Surveys that are currently running
     whereClause = {
-      startDate: { lte: currentDate }, // Surveys that have started
-      endDate: { gte: currentDate }, // Surveys that have not ended
+      startDate: { lte: currentDate },
+      endDate: { gte: currentDate },
     };
   } else if (status === 'upcoming') {
-    console.log('Filtering for upcoming surveys');
-    // Surveys that are upcoming
     whereClause = {
-      startDate: { gt: currentDate }, // Surveys that have not started yet
+      startDate: { gt: currentDate },
     };
   } else if (status === 'completed') {
-    console.log('Filtering for completed surveys');
     whereClause = {
-      endDate: { lt: currentDate }, // Surveys that have ended
+      endDate: { lt: currentDate },
     };
   } else {
     console.error(`Invalid status provided: ${status}`);
@@ -1021,14 +1084,12 @@ export const getSurveysByStatus = async (req, res) => {
   const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 20, 100));
   const skip = (page - 1) * limit;
 
-  // Fire-and-forget notification check runs regardless of cache hit/miss so it
-  // is never skipped when the list payload is served from cache.
   if (status === 'running' && req.user?.id) {
     checkSurveyExpiringNotifications(req.user.id).catch(() => {});
   }
 
   const cacheKey = `byStatus:${status}:${page}:${limit}`;
-  const cachedPayload = surveyListCache.get(cacheKey);
+  const cachedPayload = publicSurveyListCache.get(cacheKey);
   if (cachedPayload) return res.json(cachedPayload);
 
   try {
@@ -1062,7 +1123,7 @@ export const getSurveysByStatus = async (req, res) => {
         totalPages: Math.ceil(total / Number(limit)),
       },
     };
-    surveyListCache.set(cacheKey, payload, SURVEY_LIST_TTL_MS);
+    publicSurveyListCache.set(cacheKey, payload, SURVEY_LIST_TTL_MS);
     res.json(payload);
   } catch (error) {
     console.error('Error retrieving surveys:', error);
@@ -1077,27 +1138,32 @@ export const getAllSurveys = async (req, res) => {
   const skip = (page - 1) * limit;
   const currentDate = new Date();
   
+  const rawStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  const normalizedStatus =
+    rawStatus === 'scheduled'
+      ? 'upcoming'
+      : rawStatus === 'running' || rawStatus === 'upcoming' || rawStatus === 'completed'
+        ? rawStatus
+        : '';
   let whereClause = {};
-  
-  // Optional status filter
-  if (status === 'running') {
+
+  if (normalizedStatus === 'running') {
     whereClause = {
       startDate: { lte: currentDate },
       endDate: { gte: currentDate },
     };
-  } else if (status === 'upcoming') {
+  } else if (normalizedStatus === 'upcoming') {
     whereClause = {
       startDate: { gt: currentDate },
     };
-  } else if (status === 'completed') {
+  } else if (normalizedStatus === 'completed') {
     whereClause = {
       endDate: { lt: currentDate },
     };
   }
-  // If no status, return all surveys
-  
-  const cacheKey = `all:${status || ''}:${page}:${limit}`;
-  const cachedPayload = surveyListCache.get(cacheKey);
+
+  const cacheKey = `all:${normalizedStatus}:${page}:${limit}`;
+  const cachedPayload = publicSurveyListCache.get(cacheKey);
   if (cachedPayload) return res.json(cachedPayload);
 
   try {
@@ -1139,7 +1205,7 @@ export const getAllSurveys = async (req, res) => {
         totalPages: Math.ceil(total / parseInt(limit)),
       },
     };
-    surveyListCache.set(cacheKey, payload, SURVEY_LIST_TTL_MS);
+    publicSurveyListCache.set(cacheKey, payload, SURVEY_LIST_TTL_MS);
     res.json(payload);
   } catch (error) {
     console.error('Error retrieving all surveys:', error);
@@ -1154,36 +1220,30 @@ export const getSurveyAnalytics = async (req, res) => {
   const { surveyId } = req.params;
   const requestingUserId = req.user?.id;
 
+  if (!requestingUserId) {
+    return res.status(401).json({ success: false, message: 'Authentication required' });
+  }
+
   try {
     const survey = await prisma.survey.findUnique({
       where: { id: surveyId },
-      include: { uploads: true },
+      include: { uploads: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } },
     });
 
     if (!survey) {
       return res.status(404).json({ success: false, message: 'Survey not found' });
     }
 
-    // Ownership check: only survey owner or admin/moderator
-    if (survey.userId !== requestingUserId) {
-      const user = await prisma.appUser.findUnique({
-        where: { id: requestingUserId },
-        select: { role: true },
-      });
-      if (!user || !['ADMIN', 'MODERATOR'].includes(user.role)) {
-        return res.status(403).json({ success: false, message: 'Access denied' });
-      }
+    if (!(await isOwnerOrModerator(survey, requestingUserId))) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
-    // Use count instead of loading all responses
     const totalResponses = await prisma.surveyResponse.count({ where: { surveyId } });
 
-    // Completion rate: responses / maxResponses (or 100% if no cap)
     const completionRate = survey.maxResponses
       ? Math.min((totalResponses / survey.maxResponses) * 100, 100)
       : 100;
 
-    // Real average completion time from completedAt field (sample last 100)
     const timedResponses = await prisma.surveyResponse.findMany({
       where: { surveyId, completedAt: { not: null } },
       select: { createdAt: true, completedAt: true },
@@ -1193,16 +1253,12 @@ export const getSurveyAnalytics = async (req, res) => {
     const avgTime = timedResponses.length > 0
       ? Math.round(
           timedResponses.reduce((sum, r) =>
-            sum + (new Date(r.completedAt).getTime() - new Date(r.createdAt).getTime()) / 1000, 0
+            sum + Math.max(0, (new Date(r.completedAt).getTime() - new Date(r.createdAt).getTime()) / 1000), 0
           ) / timedResponses.length
         )
       : 0;
 
-    // Responses grouped by day (last 30 days). Truncate to day IN POSTGRES so the
-    // DB returns at most ~30 rows. Grouping by the raw createdAt timestamp would
-    // return one group per response (millisecond precision) and push the rollup
-    // into JS memory. to_char(...) returns a plain 'YYYY-MM-DD' string, avoiding
-    // any Date/timezone parsing ambiguity from the pg ::date type.
+    // to_char(...) returns a plain 'YYYY-MM-DD' string, avoiding any Date/timezone parsing ambiguity from the pg ::date type.
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const dailyRows = await prisma.$queryRaw`
@@ -1217,7 +1273,6 @@ export const getSurveyAnalytics = async (req, res) => {
       count: Number(r.count),
     }));
 
-    // Sample responses for per-question distribution (max 500)
     const SAMPLE_SIZE = 500;
     const sampledResponses = await prisma.surveyResponse.findMany({
       where: { surveyId },
@@ -1233,8 +1288,19 @@ export const getSurveyAnalytics = async (req, res) => {
         try { parsed = typeof r.responses === 'string' ? JSON.parse(r.responses) : r.responses; }
         catch { parsed = {}; }
         const val = parsed?.[q.id];
-        if (val !== undefined && val !== null && val !== '') {
-          const key = Array.isArray(val) ? val.join(', ') : String(val);
+        if (val === undefined || val === null || val === '') return;
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            if (item === undefined || item === null) continue;
+            const key = String(item);
+            if (key.trim() !== '') {
+              dist[key] = (dist[key] || 0) + 1;
+            }
+          }
+          return;
+        }
+        const key = String(val);
+        if (key.trim() !== '') {
           dist[key] = (dist[key] || 0) + 1;
         }
       });
@@ -1243,6 +1309,9 @@ export const getSurveyAnalytics = async (req, res) => {
       return {
         questionId: q.id,
         questionText: q.text || `Question ${q.id}`,
+        questionType: q.type,
+        minValue: q.minValue ?? null,
+        maxValue: q.maxValue ?? null,
         responseDistribution: Object.entries(dist).map(([option, count]) => ({
           option,
           count,
@@ -1286,8 +1355,8 @@ export const getSurveyPayoutSummary = async (req, res) => {
     return res.status(404).json({ success: false, message: 'Survey not found' });
   }
 
-  if (survey.userId !== userId) {
-    return res.status(403).json({ success: false, message: 'Only the survey owner can view payout summary' });
+  if (!(await isOwnerOrModerator(survey, userId))) {
+    return res.status(403).json({ success: false, message: 'Access denied' });
   }
 
   const [totalResponses, paidResponses, failedPayouts, pendingPayouts] = await Promise.all([
