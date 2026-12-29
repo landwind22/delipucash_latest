@@ -124,6 +124,31 @@ describe('useSubmitSurvey', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('aborts when response headers arrive but json() body stalls past timeout', async () => {
+    const originalFetch = global.fetch;
+    jest.useFakeTimers();
+    try {
+      global.fetch = jest.fn(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: () => new Promise(() => {}),
+        } as unknown as Response)
+      ) as typeof fetch;
+
+      const pending = surveyApi.submitResponse('s-1', { q1: 'yes' });
+      await jest.advanceTimersByTimeAsync(30_000);
+      const result = await pending;
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/timed out/i);
+    } finally {
+      jest.useRealTimers();
+      global.fetch = originalFetch;
+    }
+  });
 });
 
 describe('useCreateSurvey', () => {

@@ -19,6 +19,7 @@ import {
 } from 'react-native';
 import { onlineManager } from '@tanstack/react-query';
 import { renderWithProviders, screen, fireEvent, act } from '@/test-utils';
+import { surveyApi } from '@/services/surveyApi';
 import { DARK_COLORS } from '@/utils/theme';
 import { useSurvey, useCheckSurveyAttempt, useSubmitSurvey } from '@/services/hooks';
 import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
@@ -495,5 +496,32 @@ describe('SurveyAttemptScreen — Android keyboard, offline guard & post-submit 
 
     expect(screen.queryByText('Completed: 500 pts')).toBeNull();
     expect(screen.getByText('Q two')).toBeOnTheScreen();
+  });
+
+  it('reconciles a timed-out submission via checkAttempt before alerting failure', async () => {
+    const timeoutMutate = jest.fn((_args: unknown, opts?: { onError?: (err: Error) => Promise<void> | void }) => {
+      return opts?.onError?.(new Error('Request timed out. Please check your connection and try again.'));
+    });
+    mockUseSubmit.mockReturnValue({ mutate: timeoutMutate, isPending: false });
+    const checkAttemptSpy = jest.spyOn(surveyApi, 'checkAttempt').mockResolvedValueOnce({
+      success: true,
+      data: { hasAttempted: true, attemptedAt: '2026-12-29T12:00:00.000Z', message: 'already completed' },
+    });
+
+    try {
+      await render(makeSurveyDetailQuery(makeSurveyWithQuestions([radio({ id: 'q1', text: 'Q one' })])));
+
+      fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+      fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+      await act(async () => {
+        fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+      });
+
+      expect(checkAttemptSpy).toHaveBeenCalledWith('s-1', 'u-1');
+      expect(alertSpy).not.toHaveBeenCalledWith('Submission Failed', expect.anything(), expect.anything());
+      expect(screen.getByText('Completed: 10 pts')).toBeOnTheScreen();
+    } finally {
+      checkAttemptSpy.mockRestore();
+    }
   });
 });

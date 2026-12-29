@@ -57,7 +57,7 @@ async function doRefresh(): Promise<AuthData | null> {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15_000);
+  const timeoutId = setTimeout(() => controller.abort(), 65_000);
 
   try {
     const res = await fetch(`${apiBase}${REFRESH_TOKEN_PATH}`, {

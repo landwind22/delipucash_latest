@@ -19,7 +19,7 @@ import {
 } from "react-native";
 import { useReducedMotion } from "@/utils/accessibility";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { onlineManager } from "@tanstack/react-query";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import {
@@ -44,8 +44,14 @@ import DateTimePicker, { DateTimePickerEvent } from "@react-native-community/dat
 import * as Haptics from "@/utils/haptics";
 import { PrimaryButton } from "@/components";
 import { formatCurrency } from "@/services";
-import { useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
-import { useRewardConfig, formatRespondentSurveyReward } from "@/services/configHooks";
+import { queryKeys, useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
+import { surveyApi } from "@/services/surveyApi";
+import {
+  DEFAULT_CONFIG,
+  pointsToUgx,
+  useRewardConfig,
+  formatRespondentSurveyReward,
+} from "@/services/configHooks";
 import { useSurveyAttemptStore } from "@/store/SurveyAttemptStore";
 import { useShallow } from "zustand/react/shallow";
 import { UploadSurvey } from "@/types";
@@ -239,6 +245,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const queryClient = useQueryClient();
   useStatusBar();
 
   // Auth state for single attempt enforcement
@@ -637,11 +644,34 @@ const SurveyAttemptScreen = (): React.ReactElement => {
           closeReviewModal();
           setCompletedSurveyId(survey.id);
         },
-        onError: (err) => {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        onError: async (err) => {
           const message = err.message || "Failed to submit survey. Please try again.";
-          
-          // Check for already attempted error
+
+          if (/timed out/i.test(message)) {
+            const attemptCheck = await surveyApi.checkAttempt(survey.id, userId).catch(() => null);
+            if (attemptCheck?.success && attemptCheck.data?.hasAttempted) {
+              const awarded = rewardConfig?.surveyCompletionPoints ?? DEFAULT_CONFIG.surveyCompletionPoints;
+              const cash = rewardConfig ? pointsToUgx(awarded, rewardConfig) : 0;
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              setSubmittedPoints(awarded);
+              setSubmittedCash(cash);
+              storeSetSubmitted(awarded);
+              closeReviewModal();
+              setCompletedSurveyId(survey.id);
+              queryClient.invalidateQueries({ queryKey: queryKeys.surveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.runningSurveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
+              queryClient.invalidateQueries({ queryKey: queryKeys.survey(survey.id) });
+              queryClient.invalidateQueries({ queryKey: queryKeys.userStats });
+              queryClient.invalidateQueries({ queryKey: queryKeys.user });
+              queryClient.invalidateQueries({ queryKey: ["surveyAttempt", survey.id] });
+              return;
+            }
+          }
+
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+
           if (message.toLowerCase().includes('already completed') || message.toLowerCase().includes('already attempted')) {
             storeSetSubmissionError(message);
             closeReviewModal();
