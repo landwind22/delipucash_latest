@@ -8,9 +8,11 @@
  */
 
 import { useAuthStore } from '@/utils/auth/store';
+import { silentRefresh, isTokenExpiredResponse } from './tokenRefresh';
 import type { BuilderQuestionData, BuilderQuestionType } from '@/store/SurveyBuilderStore';
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'https://delipucash-latest.vercel.app';
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://delipucash-latest.vercel.app';
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 const getAuthToken = (): string | null => useAuthStore.getState().auth?.token || null;
 
@@ -61,17 +63,41 @@ export async function generateAiSurvey(req: AiGenerateRequest): Promise<AiGenera
   const token = getAuthToken();
   if (!token) return { success: false, error: 'Please sign in to use AI generation.', code: 'NOT_AUTHENTICATED' };
 
-  try {
-    const response = await fetch(`${API_BASE_URL}/api/surveys/ai/generate`, {
+  const doRequest = (authTok: string) =>
+    fetch(`${API_BASE_URL}/api/surveys/ai/generate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        Authorization: `Bearer ${authTok}`,
       },
       body: JSON.stringify(req),
     });
 
-    const json = await response.json().catch(() => ({}));
+  try {
+    let response = await doRequest(token);
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        response = await doRequest(refreshed.token);
+      }
+    }
+
+    const contentType = response.headers?.get?.('content-type');
+    const looksJson = !contentType || contentType.includes('application/json');
+    const json = looksJson
+      ? await response.json().catch(() => null)
+      : {};
+    if (!looksJson || json === null) {
+      return {
+        success: false,
+        error: 'Invalid server response. Please try again.',
+        code: 'INVALID_RESPONSE',
+      };
+    }
+    if (response.status === 403 && json?.code === 'INVALID_TOKEN') {
+      useAuthStore.getState().setAuth(null);
+    }
 
     if (!response.ok || !json?.success) {
       return {

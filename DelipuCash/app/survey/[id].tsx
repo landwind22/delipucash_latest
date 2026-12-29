@@ -42,15 +42,17 @@ import {
 import DateTimePicker, { DateTimePickerEvent } from "@react-native-community/datetimepicker";
 import * as Haptics from "@/utils/haptics";
 import { PrimaryButton } from "@/components";
-import { formatCurrency, formatDuration } from "@/services";
+import { formatCurrency } from "@/services";
 import { useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
 import { useRewardConfig, formatRespondentSurveyReward } from "@/services/configHooks";
 import { useSurveyAttemptStore } from "@/store/SurveyAttemptStore";
 import { useShallow } from "zustand/react/shallow";
 import { UploadSurvey } from "@/types";
 import { useAuth } from "@/utils/auth";
+import { FONT_SCALE } from "@/hooks/useResponsiveLayout";
 import {
   BORDER_WIDTH,
+  COMPONENT_SIZE,
   RADIUS,
   SHADOWS,
   SPACING,
@@ -58,7 +60,12 @@ import {
   useTheme,
   withAlpha,
 } from "@/utils/theme";
-import { evaluateConditions, getLogicSourceIds, buildLogicAnswersKey } from "@/utils/conditionalLogic";
+import {
+  evaluateConditions,
+  getLogicSourceIds,
+  buildLogicAnswersKey,
+  estimateSurveyMinutes,
+} from "@/utils/conditionalLogic";
 import type { ConditionalLogicConfig } from "@/types";
 import { FileUploadQuestion } from "@/components/survey/FileUploadQuestion";
 import { SurveyCompletionOverlay } from "@/components/survey/SurveyCompletionOverlay";
@@ -183,12 +190,48 @@ const parseQuestionConfig = (question: UploadSurvey): ParsedQuestionConfig => {
     noLabel: obj?.noLabel || "No",
   };
 
+  const toOptionalFiniteNumber = (val: unknown): number | null => {
+    if (val === null || val === undefined || val === '') return null;
+    const num = Number(val);
+    return Number.isFinite(num) ? num : null;
+  };
   const numberConstraints: NumberConstraints = {
-    min: obj?.min != null ? obj.min : question.minValue ?? null,
-    max: obj?.max != null ? obj.max : question.maxValue ?? null,
+    min: question.minValue ?? toOptionalFiniteNumber(obj?.min),
+    max: question.maxValue ?? toOptionalFiniteNumber(obj?.max),
   };
 
   return { options, maxRating, booleanLabels, numberConstraints };
+};
+
+const formatLocalDate = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+const parseLocalDate = (raw: string): Date => {
+  const parts = raw.split("-").map(Number);
+  if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+  const fallback = new Date(raw);
+  return Number.isNaN(fallback.getTime()) ? new Date() : fallback;
+};
+
+const getNumberValidationError = (
+  question: SurveyQuestion,
+  raw: AnswerValue
+): string | null => {
+  const text = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!text) return null;
+  const num = Number(text);
+  if (!Number.isFinite(num)) return "Please enter a valid number.";
+  const min = question.numberConstraints?.min;
+  const max = question.numberConstraints?.max;
+  if (min != null && num < min) return `Value must be at least ${min}.`;
+  if (max != null && num > max) return `Value must be at most ${max}.`;
+  return null;
 };
 
 const SurveyAttemptScreen = (): React.ReactElement => {
@@ -201,7 +244,14 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const userId = auth?.user?.id;
 
   // Server state
-  const { data: surveyData, isLoading, isPlaceholderData, error, refetch: refetchSurvey } = useSurvey(id || "");
+  const {
+    data: surveyData,
+    isLoading,
+    isPlaceholderData,
+    error,
+    fetchStatus: surveyFetchStatus,
+    refetch: refetchSurvey,
+  } = useSurvey(id || "");
   const submitSurveyMutation = useSubmitSurvey();
   const scrollFrameRef = useRef<number | null>(null);
 
@@ -227,6 +277,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const {
     data: attemptStatus,
     isLoading: checkingAttempt,
+    isError: isAttemptError,
+    error: attemptError,
+    fetchStatus: attemptFetchStatus,
     refetch: refetchAttempt,
   } = useCheckSurveyAttempt(id || "", userId);
 
@@ -258,6 +311,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
   const [showReview, setShowReview] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
+  const [submittedCash, setSubmittedCash] = useState(0);
+  const [navBarHeight, setNavBarHeight] = useState(88);
   const [showDropdownModal, setShowDropdownModal] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showTimePicker, setShowTimePicker] = useState(false);
@@ -287,9 +342,10 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     if (
       !checkingAttempt &&
       !isPlaceholderData &&
+      !isAttemptError &&
       surveyData &&
       id &&
-      attemptStatus?.hasAttempted === false
+      attemptStatus?.hasAttempted !== true
     ) {
       const totalQ = surveyData.uploads?.length || 0;
       const attemptState = useSurveyAttemptStore.getState();
@@ -301,7 +357,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
         setDraftRestored(Object.keys(restoredAnswers).length > 0);
       }
     }
-  }, [checkingAttempt, isPlaceholderData, surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
+  }, [checkingAttempt, isPlaceholderData, isAttemptError, surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
 
   useEffect(() => {
     const keyboardDidShowListener = Keyboard.addListener(
@@ -366,15 +422,29 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   );
   const visibleQuestions = useMemo(() => {
     if (!survey) return [];
-    if (logicSourceIds.size === 0) return survey.questions; // no logic anywhere
+    if (logicSourceIds.size === 0) return survey.questions;
+    const entries = logicAnswersKey ? (JSON.parse(logicAnswersKey) as [string, AnswerValue | null][]) : [];
+    const sourceAnswers: Record<string, AnswerValue | null> = {};
+    const typeById = new Map(survey.questions.map((q) => [q.id, q.type]));
+    for (const [qId, rawVal] of entries) {
+      if (typeById.get(qId) === 'number' && typeof rawVal === 'string' && rawVal.trim() !== '') {
+        const num = Number(rawVal.trim());
+        sourceAnswers[qId] = Number.isFinite(num) ? num : rawVal;
+      } else {
+        sourceAnswers[qId] = rawVal;
+      }
+    }
     return survey.questions.filter((q) => {
       if (!q.conditionalLogic?.rules?.length) return true;
-      return evaluateConditions(q.conditionalLogic, answers);
+      return evaluateConditions(q.conditionalLogic, sourceAnswers);
     });
-    // `answers` is intentionally represented by logicAnswersKey: only the
-    // rule-source answers can change the result.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [survey, logicSourceIds, logicAnswersKey]);
+
+  useEffect(() => {
+    setShowDatePicker(false);
+    setShowTimePicker(false);
+    setShowDropdownModal(false);
+  }, [currentQuestionIndex]);
 
   // Keep the store's question count in sync with the *visible* set so navigation
   // (goNext / setCurrentIndex) clamps against questions the user can actually
@@ -410,8 +480,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
   const currentAnswer = question ? answers[question.id] ?? getDefaultValue(question.type) : "";
 
-  const isAnswerValid = (type: QuestionType, answer: AnswerValue): boolean => {
-    switch (type) {
+  const isAnswerValid = (target: SurveyQuestion, answer: AnswerValue): boolean => {
+    switch (target.type) {
       case "rating":
         return typeof answer === "number" && answer > 0;
       case "checkbox":
@@ -427,8 +497,11 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       case "time":
       case "file_upload":
         return typeof answer === "string" && answer.length > 0;
-      case "number":
-        return typeof answer === "string" && answer.trim().length > 0 && !isNaN(Number(answer));
+      case "number": {
+        const text = typeof answer === "number" ? String(answer) : typeof answer === "string" ? answer.trim() : "";
+        if (!text) return false;
+        return getNumberValidationError(target, answer) === null;
+      }
       default:
         return false;
     }
@@ -436,13 +509,13 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
   const isQuestionAnswered = (): boolean => {
     if (!question) return false;
-    return isAnswerValid(question.type, currentAnswer);
+    return isAnswerValid(question, currentAnswer);
   };
 
   const answeredCount = visibleQuestions.reduce((count, q) => {
     const value = answers[q.id];
     if (value === undefined || value === null) return count;
-    return isAnswerValid(q.type, value) ? count + 1 : count;
+    return isAnswerValid(q, value) ? count + 1 : count;
   }, 0);
 
   // Use store's setAnswer for auto-save
@@ -452,9 +525,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   };
 
   const handleNext = (): void => {
-    if (!question || (question.required && !isQuestionAnswered())) return;
-    // Don't advance while a file is still uploading — the answer is only recorded
-    // on upload success, so leaving the question now would discard it.
+    if (!question) return;
+    if (question.required && !isQuestionAnswered()) return;
+    if (!question.required && question.type === "number" && getNumberValidationError(question, currentAnswer)) return;
     if (isFileUploading) return;
 
     // Haptic feedback on navigation
@@ -485,21 +558,22 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       return;
     }
 
-    // Validate all required *visible* questions are answered (hidden questions are skipped)
     const unanswered = visibleQuestions.filter(q => {
-      if (!q.required) return false;
       const val = answers[q.id];
+      if (!q.required) {
+        return q.type === 'number' && val !== undefined && val !== null && val !== '' && getNumberValidationError(q, val) !== null;
+      }
       if (val === undefined || val === null || val === '') return true;
-      return !isAnswerValid(q.type, val);
+      return !isAnswerValid(q, val);
     });
 
     if (unanswered.length > 0) {
       const firstIdx = visibleQuestions.findIndex(q => q.id === unanswered[0].id);
-      const msg = `${unanswered.length} required question(s) need an answer.`;
+      const msg = `${unanswered.length} question(s) need a valid answer.`;
       AccessibilityInfo.announceForAccessibility(msg);
       Alert.alert(
         "Incomplete Survey",
-        `${msg} Tap OK to go to the first unanswered question.`,
+        `${msg} Tap OK to go to the first question that needs attention.`,
         [
           { text: "Cancel", style: "cancel" },
           {
@@ -514,13 +588,39 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       return;
     }
 
+    const payloadResponses: Record<string, AnswerValue> = {};
+    for (const q of visibleQuestions) {
+      const val = answers[q.id];
+      if (val === undefined || val === null) continue;
+      if (typeof val === 'string' && val.trim() === '') continue;
+      if (Array.isArray(val) && val.length === 0) continue;
+      if (q.type === 'number') {
+        const parsedNum = Number(typeof val === 'number' ? val : String(val).trim());
+        if (Number.isFinite(parsedNum)) {
+          payloadResponses[q.id] = parsedNum;
+        }
+        continue;
+      }
+      payloadResponses[q.id] = val;
+    }
+
+    if (Object.keys(payloadResponses).length === 0) {
+      Alert.alert("No Answers", "Please answer at least one question before submitting.");
+      return;
+    }
+
     storeSetSubmitting();
 
     submitSurveyMutation.mutate(
-      { surveyId: survey.id, responses: answers },
+      {
+        surveyId: survey.id,
+        responses: payloadResponses,
+        startedAt: useSurveyAttemptStore.getState().startedAt ?? undefined,
+      },
       {
         onSuccess: (data) => {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          setSubmittedCash(data.cashEquivalent ?? 0);
           storeSetSubmitted(data.pointsAwarded || data.reward || 0);
           closeReviewModal();
           setShowSuccess(true);
@@ -552,6 +652,11 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
   const openReviewModal = (): void => {
     setShowReview(true);
+    if (isReducedMotion) {
+      modalOpacity.setValue(1);
+      modalScale.setValue(1);
+      return;
+    }
     modalOpacity.setValue(0);
     modalScale.setValue(0.95);
     Animated.parallel([
@@ -571,6 +676,10 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   };
 
   const closeReviewModal = (): void => {
+    if (isReducedMotion) {
+      setShowReview(false);
+      return;
+    }
     Animated.parallel([
       Animated.timing(modalOpacity, {
         toValue: 0,
@@ -614,6 +723,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       <SurveyCompletionOverlay
         visible={showSuccess}
         pointsEarned={submittedReward ?? 0}
+        cashEquivalent={submittedCash}
         completedSurveyId={id || ''}
         onBackToSurveys={() => {
           storeReset();
@@ -623,12 +733,16 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     );
   }
 
-  if (isLoading || checkingAttempt || isPlaceholderData) {
+  const isOfflinePaused =
+    (surveyFetchStatus === 'paused' && (!surveyData || isPlaceholderData)) ||
+    (attemptFetchStatus === 'paused' && !attemptStatus);
+
+  if (!isOfflinePaused && (isLoading || checkingAttempt || isPlaceholderData)) {
     return (
       <View style={[styles.stateContainer, { backgroundColor: colors.background }]}>
         <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
-        <Text style={[styles.stateText, { color: colors.textMuted }]}>
+        <Text style={[styles.stateText, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
           {checkingAttempt ? "Checking eligibility..." : "Loading survey..."}
         </Text>
       </View>
@@ -665,13 +779,22 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     );
   }
 
-  if (error || !survey || survey.questions.length === 0) {
+  if (error || isAttemptError || isOfflinePaused || !survey || survey.questions.length === 0) {
+    const unavailableMessage = isOfflinePaused
+      ? "You appear to be offline. Reconnect and try again."
+      : isAttemptError
+        ? (attemptError instanceof Error ? attemptError.message : "Could not verify survey eligibility.")
+        : "We could not load this survey right now.";
     return (
       <View style={[styles.stateContainer, { backgroundColor: colors.background }]}>
         <StatusBar style={statusBarStyle} />
         <FileText size={48} color={colors.textMuted} strokeWidth={1.5} />
-        <Text style={[styles.stateTitle, { color: colors.text }]}>Survey unavailable</Text>
-        <Text style={[styles.stateText, { color: colors.textMuted }]}>We could not load this survey right now.</Text>
+        <Text style={[styles.stateTitle, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.heading}>
+          Survey unavailable
+        </Text>
+        <Text style={[styles.stateText, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+          {unavailableMessage}
+        </Text>
         <View style={{ flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.lg }}>
           <PrimaryButton
             title="Retry"
@@ -924,8 +1047,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       }
 
       case "date": {
-        const dateValue = typeof currentAnswer === "string" && currentAnswer ? new Date(currentAnswer) : new Date();
         const hasValue = typeof currentAnswer === "string" && currentAnswer.length > 0;
+        const dateValue = hasValue ? parseLocalDate(currentAnswer as string) : new Date();
         return (
           <View>
             <TouchableOpacity
@@ -945,32 +1068,55 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               accessibilityHint={hasValue ? `Selected: ${currentAnswer}` : "Double tap to pick a date"}
             >
               <Calendar size={20} color={hasValue ? colors.primary : colors.textMuted} />
-              <Text style={[styles.dateTimeText, { color: hasValue ? colors.text : colors.textMuted }]}>
-                {hasValue ? new Date(currentAnswer as string).toLocaleDateString() : (question.placeholder || "Select a date")}
+              <Text style={[styles.dateTimeText, { color: hasValue ? colors.text : colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                {hasValue ? dateValue.toLocaleDateString() : (question.placeholder || "Select a date")}
               </Text>
             </TouchableOpacity>
             {showDatePicker && (
-              <DateTimePicker
-                value={dateValue}
-                mode="date"
-                display={Platform.OS === "ios" ? "spinner" : "default"}
-                onChange={(_event: DateTimePickerEvent, selectedDate?: Date) => {
-                  setShowDatePicker(Platform.OS === "ios");
-                  if (selectedDate) {
-                    setAnswer(selectedDate.toISOString().split("T")[0]);
-                  }
-                }}
-              />
+              <View>
+                <DateTimePicker
+                  value={dateValue}
+                  mode="date"
+                  display={Platform.OS === "ios" ? "spinner" : "default"}
+                  onChange={(event: DateTimePickerEvent, selectedDate?: Date) => {
+                    if (Platform.OS === "android") {
+                      setShowDatePicker(false);
+                      if (event.type !== "set" || !selectedDate) return;
+                    }
+                    if (selectedDate) {
+                      setAnswer(formatLocalDate(selectedDate));
+                    }
+                  }}
+                />
+                {Platform.OS === "ios" && (
+                  <TouchableOpacity
+                    style={[styles.dateDoneBtn, { backgroundColor: withAlpha(colors.primary, 0.12) }]}
+                    onPress={() => {
+                      if (!hasValue) setAnswer(formatLocalDate(dateValue));
+                      setShowDatePicker(false);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Done selecting date"
+                  >
+                    <Text style={[styles.dateDoneText, { color: colors.primary }]}>Done</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             )}
           </View>
         );
       }
 
       case "time": {
-        const timeValue = typeof currentAnswer === "string" && currentAnswer
-          ? (() => { const [h, m] = currentAnswer.split(":"); const d = new Date(); d.setHours(Number(h), Number(m)); return d; })()
-          : new Date();
         const hasValue = typeof currentAnswer === "string" && currentAnswer.length > 0;
+        const timeValue = hasValue
+          ? (() => {
+              const [h, m] = (currentAnswer as string).split(":").map(Number);
+              const d = new Date();
+              if (Number.isFinite(h) && Number.isFinite(m)) d.setHours(h, m, 0, 0);
+              return d;
+            })()
+          : new Date();
         return (
           <View>
             <TouchableOpacity
@@ -990,24 +1136,46 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               accessibilityHint={hasValue ? `Selected: ${currentAnswer}` : "Double tap to pick a time"}
             >
               <Clock size={20} color={hasValue ? colors.primary : colors.textMuted} />
-              <Text style={[styles.dateTimeText, { color: hasValue ? colors.text : colors.textMuted }]}>
+              <Text style={[styles.dateTimeText, { color: hasValue ? colors.text : colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
                 {hasValue ? (currentAnswer as string) : (question.placeholder || "Select a time")}
               </Text>
             </TouchableOpacity>
             {showTimePicker && (
-              <DateTimePicker
-                value={timeValue}
-                mode="time"
-                display={Platform.OS === "ios" ? "spinner" : "default"}
-                onChange={(_event: DateTimePickerEvent, selectedTime?: Date) => {
-                  setShowTimePicker(Platform.OS === "ios");
-                  if (selectedTime) {
-                    const h = String(selectedTime.getHours()).padStart(2, "0");
-                    const m = String(selectedTime.getMinutes()).padStart(2, "0");
-                    setAnswer(`${h}:${m}`);
-                  }
-                }}
-              />
+              <View>
+                <DateTimePicker
+                  value={timeValue}
+                  mode="time"
+                  display={Platform.OS === "ios" ? "spinner" : "default"}
+                  onChange={(event: DateTimePickerEvent, selectedTime?: Date) => {
+                    if (Platform.OS === "android") {
+                      setShowTimePicker(false);
+                      if (event.type !== "set" || !selectedTime) return;
+                    }
+                    if (selectedTime) {
+                      const h = String(selectedTime.getHours()).padStart(2, "0");
+                      const m = String(selectedTime.getMinutes()).padStart(2, "0");
+                      setAnswer(`${h}:${m}`);
+                    }
+                  }}
+                />
+                {Platform.OS === "ios" && (
+                  <TouchableOpacity
+                    style={[styles.dateDoneBtn, { backgroundColor: withAlpha(colors.primary, 0.12) }]}
+                    onPress={() => {
+                      if (!hasValue) {
+                        const h = String(timeValue.getHours()).padStart(2, "0");
+                        const m = String(timeValue.getMinutes()).padStart(2, "0");
+                        setAnswer(`${h}:${m}`);
+                      }
+                      setShowTimePicker(false);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Done selecting time"
+                  >
+                    <Text style={[styles.dateDoneText, { color: colors.primary }]}>Done</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             )}
           </View>
         );
@@ -1015,7 +1183,13 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
       case "number": {
         const constraints = question.numberConstraints || {};
-        const numValue = typeof currentAnswer === "string" ? currentAnswer : "";
+        const numValue =
+          typeof currentAnswer === "number"
+            ? String(currentAnswer)
+            : typeof currentAnswer === "string"
+              ? currentAnswer
+              : "";
+        const numberError = getNumberValidationError(question, currentAnswer);
         return (
           <View style={styles.textFieldWrapper}>
             <TextInput
@@ -1024,17 +1198,16 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                 styles.textInput,
                 {
                   backgroundColor: colors.card,
-                  borderColor: colors.border,
+                  borderColor: numberError ? colors.error : colors.border,
                   color: colors.text,
                   minHeight: 52,
                 },
               ]}
               placeholder={question.placeholder || "Enter a number"}
               placeholderTextColor={colors.textMuted}
-              keyboardType="numeric"
+              keyboardType={Platform.OS === "ios" ? "numbers-and-punctuation" : "numeric"}
               value={numValue}
               onChangeText={(text) => {
-                // Allow only numeric input (digits, minus, decimal)
                 const cleaned = text.replace(/[^0-9.\-]/g, "");
                 setAnswer(cleaned);
               }}
@@ -1048,10 +1221,18 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               returnKeyType="done"
               onFocus={() => scheduleScrollToEnd(!isReducedMotion)}
             />
-            {(constraints.min != null || constraints.max != null) && (
+            {numberError ? (
+              <Text
+                style={[styles.numberErrorText, { color: colors.error }]}
+                accessibilityRole="alert"
+                maxFontSizeMultiplier={FONT_SCALE.body}
+              >
+                {numberError}
+              </Text>
+            ) : (constraints.min != null || constraints.max != null) ? (
               <View style={styles.helperRow}>
                 <Hash size={16} color={colors.textMuted} strokeWidth={1.5} />
-                <Text style={[styles.helperText, { color: colors.textMuted }]}>
+                <Text style={[styles.helperText, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
                   {constraints.min != null && constraints.max != null
                     ? `Range: ${constraints.min} – ${constraints.max}`
                     : constraints.min != null
@@ -1059,7 +1240,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                       : `Maximum: ${constraints.max}`}
                 </Text>
               </View>
-            )}
+            ) : null}
           </View>
         );
       }
@@ -1067,11 +1248,44 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       case "rating": {
         const max = question.maxRating || 5;
         const value = typeof currentAnswer === "number" ? currentAnswer : 0;
+        const useScaleButtons = max > 5;
         return (
-          <View style={styles.ratingRow}>
+          <View style={[styles.ratingRow, useScaleButtons && styles.ratingScaleWrap]}>
             {Array.from({ length: max }).map((_, index) => {
               const level = index + 1;
-              const active = value >= level;
+              const active = useScaleButtons ? value === level : value >= level;
+              if (useScaleButtons) {
+                return (
+                  <TouchableOpacity
+                    key={level}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      setAnswer(level);
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active }}
+                    accessibilityLabel={`Rate ${level} of ${max}`}
+                    style={[
+                      styles.ratingScaleBtn,
+                      {
+                        borderColor: active ? colors.primary : colors.border,
+                        backgroundColor: active ? colors.primary : colors.card,
+                      },
+                    ]}
+                    activeOpacity={0.7}
+                  >
+                    <Text
+                      style={[
+                        styles.ratingScaleText,
+                        { color: active ? colors.primaryText : colors.text },
+                      ]}
+                      maxFontSizeMultiplier={FONT_SCALE.button}
+                    >
+                      {level}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              }
               return (
                 <TouchableOpacity
                   key={level}
@@ -1138,6 +1352,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       case "file_upload":
         return (
           <FileUploadQuestion
+            key={question.id}
             surveyId={survey.id}
             questionId={question.id}
             currentFileId={typeof currentAnswer === "string" ? currentAnswer : null}
@@ -1195,8 +1410,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       <ScrollView
         ref={scrollViewRef}
         style={styles.scroll}
-        contentContainerStyle={{ 
-          paddingBottom: insets.bottom + SPACING["4xl"] + (isKeyboardVisible ? 100 : 0) 
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom + SPACING["4xl"], navBarHeight + SPACING.lg) + (isKeyboardVisible ? 100 : 0),
         }}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -1232,7 +1447,9 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               </View>
               <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.textMuted, 0.1) }]}>
                 <Clock size={14} color={colors.text} strokeWidth={1.5} />
-                <Text style={[styles.metaText, { color: colors.text }]}>~{formatDuration(survey.estimatedTime)}</Text>
+                <Text style={[styles.metaText, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                  ~{estimateSurveyMinutes(visibleQuestions.length)} min
+                </Text>
               </View>
               {draftRestored && answeredCount > 0 && (
                 <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.success, 0.14) }]}>
@@ -1280,7 +1497,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
         >
           {visibleQuestions.map((q, idx) => {
             const value = answers[q.id];
-            const answered = value !== undefined && value !== null && isAnswerValid(q.type, value);
+            const answered = value !== undefined && value !== null && isAnswerValid(q, value);
 
             return (
               <TouchableOpacity
@@ -1341,6 +1558,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       </ScrollView>
 
       <View
+        onLayout={(e) => setNavBarHeight(e.nativeEvent.layout.height)}
         style={[
           styles.navBar,
           {
@@ -1362,7 +1580,12 @@ const SurveyAttemptScreen = (): React.ReactElement => {
         <PrimaryButton
           title={isLastQuestion ? "Review & Submit" : "Next"}
           onPress={handleNext}
-          disabled={(question?.required && !isQuestionAnswered()) || submissionStatus === 'submitting' || isFileUploading}
+          disabled={
+            Boolean(question?.required && !isQuestionAnswered()) ||
+            Boolean(question && !question.required && question.type === "number" && getNumberValidationError(question, currentAnswer)) ||
+            submissionStatus === 'submitting' ||
+            isFileUploading
+          }
           loading={submissionStatus === 'submitting' && isLastQuestion}
           style={styles.navButton}
           rightIcon={!isLastQuestion ? <ChevronRight size={16} color={colors.primaryText} strokeWidth={1.5} /> : <CheckCircle2 size={16} color={colors.primaryText} strokeWidth={1.5} />}
@@ -1391,19 +1614,19 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                 <ListChecks size={22} color={colors.primary} strokeWidth={1.6} />
               </View>
               <View style={styles.modalHeaderText}>
-                <Text style={[styles.modalTitle, { color: colors.text }]}>Review your responses</Text>
-                <Text style={[styles.modalSubtitle, { color: colors.textMuted }]}>Answered {answeredCount} of {survey.questions.length} questions</Text>
+                <Text style={[styles.modalTitle, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.heading}>Review your responses</Text>
+                <Text style={[styles.modalSubtitle, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                  Answered {answeredCount} of {visibleQuestions.length} questions
+                </Text>
               </View>
             </View>
 
             <View style={[styles.modalStats, { backgroundColor: withAlpha(colors.text, 0.04) }]}>
               <View style={styles.modalStatRow}>
-                <Clock size={18} color={colors.text} strokeWidth={1.5} />
-                <Text style={[styles.modalStatText, { color: colors.text }]}>Estimated time left ~ {formatDuration(Math.max(survey.questions.length - currentQuestionIndex - 1, 0) * 2)}</Text>
-              </View>
-              <View style={styles.modalStatRow}>
                 <CheckCircle2 size={18} color={colors.primary} strokeWidth={1.5} />
-                <Text style={[styles.modalStatText, { color: colors.text }]}>Earn on completion: {earnLabel}</Text>
+                <Text style={[styles.modalStatText, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                  Earn on completion: {earnLabel}
+                </Text>
               </View>
             </View>
 
@@ -1478,8 +1701,8 @@ const styles = StyleSheet.create({
     gap: SPACING.base,
   },
   iconButton: {
-    width: 44,
-    height: 44,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
     alignItems: "center",
@@ -1488,8 +1711,11 @@ const styles = StyleSheet.create({
   },
   heroChips: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: SPACING.sm,
+    justifyContent: "flex-end",
+    flex: 1,
+    gap: SPACING.xs,
   },
   metaChip: {
     flexDirection: "row",
@@ -1563,8 +1789,8 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
-    minHeight: 44,
-    minWidth: 44,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    minWidth: COMPONENT_SIZE.touchTarget,
     justifyContent: "center",
   },
   stepNumber: {
@@ -1669,12 +1895,45 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingVertical: SPACING.md,
   },
-  ratingStar: {
-    padding: SPACING.sm,
-    minWidth: 44,
-    minHeight: 44,
+  ratingScaleWrap: {
+    flexWrap: "wrap",
+    rowGap: SPACING.sm,
+    columnGap: SPACING.sm,
+  },
+  ratingScaleBtn: {
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: RADIUS.lg,
+    borderWidth: BORDER_WIDTH.thin,
     alignItems: "center",
     justifyContent: "center",
+  },
+  ratingScaleText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.base,
+  },
+  ratingStar: {
+    padding: SPACING.sm,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  numberErrorText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  dateDoneBtn: {
+    marginTop: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.lg,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  dateDoneText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.base,
   },
   textFieldWrapper: {
     gap: SPACING.sm,
@@ -1845,8 +2104,8 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.xl,
   },
   dropdownClose: {
-    width: 44,
-    height: 44,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     alignItems: "center",
     justifyContent: "center",
   },

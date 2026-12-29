@@ -23,6 +23,7 @@ jest.mock('expo-document-picker', () => ({
 
 const mockUploadMutate = jest.fn();
 const mockDeleteMutate = jest.fn();
+const mockCancel = jest.fn();
 const mockUploadState = { progress: 0, isUploading: false };
 
 jest.mock('@/services/surveyFileHooks', () => ({
@@ -30,6 +31,7 @@ jest.mock('@/services/surveyFileHooks', () => ({
   useUploadSurveyFile: () => ({
     mutate: mockUploadMutate,
     reset: jest.fn(),
+    cancel: mockCancel,
     progress: mockUploadState.progress,
     isUploading: mockUploadState.isUploading,
   }),
@@ -49,6 +51,7 @@ beforeEach(() => {
   mockGetDocument.mockReset();
   mockUploadMutate.mockReset();
   mockDeleteMutate.mockReset();
+  mockCancel.mockReset();
   mockUploadState.progress = 0;
   mockUploadState.isUploading = false;
 });
@@ -141,5 +144,30 @@ describe('FileUploadQuestion — onUploadingChange', () => {
     onUploadingChange.mockClear();
     unmount();
     expect(onUploadingChange).toHaveBeenCalledWith(false);
+  });
+
+  it('aborts an active upload on unmount', () => {
+    mockUploadState.isUploading = true;
+    const { unmount } = renderWithProviders(
+      <FileUploadQuestion surveyId="s-1" questionId="q-1" onFileUploaded={jest.fn()} />
+    );
+    unmount();
+    expect(mockCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores cancelled upload results without showing an error banner', async () => {
+    setPickedFile(2 * MB);
+    mockUploadMutate.mockImplementation((_vars: unknown, opts?: { onSuccess?: (r: unknown) => void }) => {
+      opts?.onSuccess?.({ success: false, cancelled: true, error: 'Upload cancelled' });
+    });
+
+    renderWithProviders(
+      <FileUploadQuestion surveyId="s-1" questionId="q-1" onFileUploaded={jest.fn()} />
+    );
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Tap to upload a file'));
+    });
+
+    expect(screen.queryByText('Upload cancelled')).toBeNull();
   });
 });

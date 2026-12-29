@@ -16,6 +16,8 @@
 
 import { useQuery, useQueryClient, UseQueryResult, useSuspenseQuery } from '@tanstack/react-query';
 import type { Survey, SurveyResponse, UploadSurvey } from '@/types';
+import { UserRole } from '@/types';
+import { useAuthStore } from '@/utils/auth/store';
 import { surveyApi } from './surveyApi';
 
 // ============================================================================
@@ -64,6 +66,8 @@ export interface SurveyAnalyticsData {
     questionId: string;
     questionText: string;
     questionType: string;
+    minValue?: number | null;
+    maxValue?: number | null;
     answerDistribution: Record<string, number>;
   }[];
 }
@@ -88,14 +92,18 @@ export function useSurveyOwnership(
     queryKey: surveyResponseKeys.ownership(surveyId || '', userId || ''),
     queryFn: async () => {
       if (!surveyId || !userId) return false;
-      // Check ownership by comparing survey creator with user
+      const role = useAuthStore.getState().auth?.user?.role;
+      if (role === UserRole.ADMIN || role === UserRole.MODERATOR) return true;
       const response = await surveyApi.getById(surveyId);
-      if (!response.success || !response.data) return false;
+      if (!response.success) {
+        throw new Error(response.error || 'Failed to verify survey ownership');
+      }
+      if (!response.data) return false;
       return response.data.userId === userId;
     },
     enabled: !!surveyId && !!userId,
-    staleTime: 1000 * 60 * 10, // 10 minutes - ownership rarely changes
-    gcTime: 1000 * 60 * 30, // 30 minutes cache
+    staleTime: 1000 * 60 * 10,
+    gcTime: 1000 * 60 * 30,
   });
 }
 
@@ -184,7 +192,6 @@ export function useSurveyAnalytics(
         };
       }
       
-      // Use getAnalytics instead of getDetailedAnalytics
       const response = await surveyApi.getAnalytics(surveyId);
       
       if (!response.success) {
@@ -200,7 +207,9 @@ export function useSurveyAnalytics(
         questionStats: response.data.questionStats.map(stat => ({
           questionId: stat.questionId,
           questionText: stat.questionText,
-          questionType: 'multiple_choice', // Default type since API doesn't provide it
+          questionType: stat.questionType || 'text',
+          minValue: stat.minValue ?? null,
+          maxValue: stat.maxValue ?? null,
           answerDistribution: stat.responseDistribution.reduce((acc, item) => {
             acc[item.option] = item.count;
             return acc;
@@ -250,21 +259,23 @@ export function useSurveyResponseData(
   );
 
   return {
-    // Ownership
     isOwner: ownership.data,
     isCheckingOwnership: ownership.isLoading,
-    
+    ownershipError: ownership.error,
+    isOwnershipError: ownership.isError,
+    isPaused: ownership.fetchStatus === 'paused' || survey.fetchStatus === 'paused',
+
     // Survey
     survey: survey.data,
     questions: survey.data?.uploads || [],
-    
+
     // Responses
     responses: responses.data?.responses || [],
     pagination: responses.data?.pagination,
-    
+
     // Analytics
     analytics: analytics.data,
-    
+
     // States
     isLoading,
     isLoadingResponses,
@@ -273,11 +284,12 @@ export function useSurveyResponseData(
     isError,
     error,
     dataUpdatedAt,
-    
+
     // Refetch functions
     refetchResponses: responses.refetch,
     refetchAnalytics: analytics.refetch,
     refetchAll: () => {
+      ownership.refetch();
       responses.refetch();
       analytics.refetch();
       survey.refetch();
@@ -423,7 +435,9 @@ export function useSuspenseSurveyAnalytics(surveyId: string) {
         questionStats: response.data.questionStats.map(stat => ({
           questionId: stat.questionId,
           questionText: stat.questionText,
-          questionType: 'multiple_choice',
+          questionType: stat.questionType || 'text',
+          minValue: stat.minValue ?? null,
+          maxValue: stat.maxValue ?? null,
           answerDistribution: stat.responseDistribution.reduce((acc, item) => {
             acc[item.option] = item.count;
             return acc;

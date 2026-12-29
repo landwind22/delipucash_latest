@@ -55,4 +55,23 @@ describe('useSubmitSurvey', () => {
     expect(result.current.data?.pointsAwarded).toBe(10);
     expect(submitSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('forwards optional startedAt to surveyApi.submitResponse', async () => {
+    submitSpy = jest.spyOn(surveyApi, 'submitResponse').mockResolvedValue({
+      success: true,
+      data: { pointsAwarded: 10, cashEquivalent: 400, message: 'ok' },
+    } as never);
+
+    const { result } = renderHook(() => useSubmitSurvey(), {
+      wrapper: createProvidersWrapper(),
+    });
+
+    const startedAt = '2026-12-29T10:00:00.000Z';
+    act(() => {
+      result.current.mutate({ surveyId: 's-1', responses: { q1: 'yes' }, startedAt });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(submitSpy).toHaveBeenCalledWith('s-1', { q1: 'yes' }, startedAt);
+  });
 });

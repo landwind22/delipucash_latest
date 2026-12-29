@@ -163,6 +163,9 @@ export interface Survey {
   responses?: SurveyResponse[];
   // Computed fields
   totalResponses?: number;
+  responsesCount?: number;
+  responsesSubmitted?: number;
+  questionsCount?: number;
   maxResponses?: number;
   rewardAmount?: number;
   status?: "running" | "scheduled" | "completed";

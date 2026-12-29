@@ -25,6 +25,10 @@ import NetInfo from '@react-native-community/netinfo';
 import { useAuthStore } from '@/utils/auth/store';
 import { useAdEventQueueStore } from '@/store/AdEventQueueStore';
 import { useAdUIStore } from '@/store/AdUIStore';
+import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
+import { useSurveyBuilderStore } from '@/store/SurveyBuilderStore';
+import { useSurveyResponseUIStore } from '@/store/SurveyResponseUIStore';
+import { useSurveyUIStore } from '@/store/SurveyUIStore';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import { resetQuizAdCounter } from '@/hooks/useQuizAdPlacement';
 
@@ -115,6 +119,10 @@ useAuthStore.subscribe((state) => {
     AsyncStorage.removeItem(QUERY_PERSIST_KEY).catch(() => {});
     useAdEventQueueStore.getState().clear();
     useAdUIStore.getState().reset();
+    useSurveyAttemptStore.getState().reset();
+    useSurveyBuilderStore.getState().resetBuilder();
+    useSurveyResponseUIStore.getState().reset();
+    useSurveyUIStore.getState().reset();
     AdFrequencyManager.reset().catch(() => {});
     resetQuizAdCounter();
   }

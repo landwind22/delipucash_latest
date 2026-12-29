@@ -26,55 +26,71 @@ export interface ValidationError {
 // SINGLE RULE EVALUATION
 // ============================================================================
 
-/**
- * Evaluate a single conditional rule against the current answers.
- */
+export function isBlankAnswer(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'string' && value.trim() === '') ||
+    (Array.isArray(value) && value.length === 0)
+  );
+}
+
+export function estimateSurveyMinutes(questionCount: number): number {
+  if (!Number.isFinite(questionCount) || questionCount <= 0) return 1;
+  return Math.max(1, Math.ceil(questionCount * 0.5));
+}
+
 export function evaluateCondition(rule: ConditionalRule, answers: AnswerMap): boolean {
   const answer = answers[rule.sourceQuestionId];
 
   switch (rule.operator) {
     case 'is_empty':
-      return answer == null || answer === '' || (Array.isArray(answer) && answer.length === 0);
+      return isBlankAnswer(answer);
 
     case 'is_not_empty':
-      return answer != null && answer !== '' && !(Array.isArray(answer) && answer.length === 0);
+      return !isBlankAnswer(answer);
 
     case 'equals': {
+      if (isBlankAnswer(answer)) return false;
       if (Array.isArray(answer)) {
-        // For checkbox (multi-select), check if the value is included
-        return answer.includes(String(rule.value));
+        return answer.map(String).includes(String(rule.value));
       }
       return String(answer) === String(rule.value);
     }
 
     case 'not_equals': {
+      if (isBlankAnswer(answer)) return false;
       if (Array.isArray(answer)) {
-        return !answer.includes(String(rule.value));
+        return !answer.map(String).includes(String(rule.value));
       }
       return String(answer) !== String(rule.value);
     }
 
     case 'contains': {
-      const answerStr = Array.isArray(answer) ? answer.join(',') : String(answer ?? '');
-      return answerStr.toLowerCase().includes(String(rule.value).toLowerCase());
+      if (isBlankAnswer(answer)) return false;
+      const needle = String(rule.value ?? '').toLowerCase();
+      if (Array.isArray(answer)) {
+        return answer.some((item) => String(item ?? '').toLowerCase().includes(needle));
+      }
+      return String(answer).toLowerCase().includes(needle);
     }
 
     case 'greater_than': {
+      if (isBlankAnswer(answer) || isBlankAnswer(rule.value) || Array.isArray(answer)) return false;
       const numAnswer = Number(answer);
       const numValue = Number(rule.value);
-      if (isNaN(numAnswer) || isNaN(numValue)) return false;
-      return numAnswer > numValue;
+      return Number.isFinite(numAnswer) && Number.isFinite(numValue) && numAnswer > numValue;
     }
 
     case 'less_than': {
+      if (isBlankAnswer(answer) || isBlankAnswer(rule.value) || Array.isArray(answer)) return false;
       const numAnswer = Number(answer);
       const numValue = Number(rule.value);
-      if (isNaN(numAnswer) || isNaN(numValue)) return false;
-      return numAnswer < numValue;
+      return Number.isFinite(numAnswer) && Number.isFinite(numValue) && numAnswer < numValue;
     }
 
     default:
-      return true; // Unknown operator — default to visible
+      return true;
   }
 }
 
@@ -262,6 +278,7 @@ export function validateConditionalLogic(
           ruleIndex: i,
           message: `Conditional logic can only reference questions that appear before this one`,
         });
+        continue;
       }
     }
   }

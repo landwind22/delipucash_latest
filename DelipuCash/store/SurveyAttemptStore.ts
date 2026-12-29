@@ -150,6 +150,22 @@ const isDraftExpired = (draft: SurveyAttemptDraft): boolean => {
   return !Number.isFinite(startedMs) || Date.now() - startedMs > DRAFT_MAX_AGE_MS;
 };
 
+const isAnswerValuePresent = (val: unknown): boolean => {
+  if (val === undefined || val === null) return false;
+  if (typeof val === 'string') return val.trim().length > 0;
+  if (typeof val === 'number') return Number.isFinite(val);
+  if (typeof val === 'boolean') return true;
+  if (Array.isArray(val)) return val.length > 0;
+  return false;
+};
+
+const clearPendingDraftTimer = (): void => {
+  if (_draftPersistTimeout) {
+    clearTimeout(_draftPersistTimeout);
+    _draftPersistTimeout = null;
+  }
+};
+
 const clampQuestionIndex = (index: number, totalQuestions: number): number =>
   Math.max(0, Math.min(index, Math.max(0, totalQuestions - 1)));
 
@@ -230,40 +246,15 @@ export const useSurveyAttemptStore = create<
       },
 
       abandonAttempt: () => {
-        // Flush any pending debounced draft write
         flushDraftPersist(set, get);
-
-        const state = get();
-        if (state.activeSurveyId && Object.keys(state.answers).length > 0) {
-          // Save draft before abandoning (flush already did this, but set final state)
-          const draft: SurveyAttemptDraft = {
-            surveyId: state.activeSurveyId,
-            answers: state.answers,
-            currentIndex: state.currentQuestionIndex,
-            startedAt: state.startedAt || new Date().toISOString(),
-            lastSavedAt: new Date().toISOString(),
-            totalQuestions: state.totalQuestions,
-          };
-          set((prev) => ({
-            ...initialState,
-            drafts: { ...prev.drafts, [state.activeSurveyId!]: draft },
-          }));
-        } else {
-          set({
-            activeSurveyId: null,
-            answers: {},
-            currentQuestionIndex: 0,
-            totalQuestions: 0,
-            startedAt: null,
-            lastSavedAt: null,
-            submissionStatus: 'idle',
-            submissionError: null,
-            submittedReward: null,
-          });
-        }
+        const drafts = get().drafts;
+        set({ ...initialState, drafts });
       },
 
       clearDraft: (surveyId) => {
+        if (get().activeSurveyId === surveyId) {
+          clearPendingDraftTimer();
+        }
         set((state) => {
           const { [surveyId]: _, ...remainingDrafts } = state.drafts;
           return { drafts: remainingDrafts };
@@ -380,8 +371,8 @@ export const useSurveyAttemptStore = create<
       },
 
       setSubmitted: (reward) => {
+        clearPendingDraftTimer();
         const state = get();
-        // Clear draft on successful submission
         if (state.activeSurveyId) {
           const { [state.activeSurveyId]: _, ...remainingDrafts } = state.drafts;
           set({
@@ -417,19 +408,13 @@ export const useSurveyAttemptStore = create<
 
       getAnsweredCount: () => {
         const { answers } = get();
-        return Object.values(answers).filter((val) => {
-          if (val === undefined || val === null) return false;
-          if (typeof val === 'string') return val.trim().length > 0;
-          if (typeof val === 'number') return val > 0;
-          if (Array.isArray(val)) return val.length > 0;
-          return false;
-        }).length;
+        return Object.values(answers).filter(isAnswerValuePresent).length;
       },
 
       getProgress: () => {
         const state = get();
-        if (state.totalQuestions === 0) return 0;
-        return (state.getAnsweredCount() / state.totalQuestions) * 100;
+        if (state.totalQuestions <= 0) return 0;
+        return Math.min(100, Math.max(0, (state.getAnsweredCount() / state.totalQuestions) * 100));
       },
 
       hasDraft: (surveyId) => {
@@ -437,19 +422,11 @@ export const useSurveyAttemptStore = create<
       },
 
       isAnswered: (questionId) => {
-        const val = get().answers[questionId];
-        if (val === undefined || val === null) return false;
-        if (typeof val === 'string') return val.trim().length > 0;
-        if (typeof val === 'number') return val > 0;
-        if (Array.isArray(val)) return val.length > 0;
-        return false;
+        return isAnswerValuePresent(get().answers[questionId]);
       },
 
       reset: () => {
-        if (_draftPersistTimeout) {
-          clearTimeout(_draftPersistTimeout);
-          _draftPersistTimeout = null;
-        }
+        clearPendingDraftTimer();
         set(initialState);
       },
     }),
@@ -485,41 +462,18 @@ export const selectLastSavedAt = (s: SurveyAttemptState) => s.lastSavedAt;
 /** Reactive selector: is there an active attempt? */
 export const selectHasActiveAttempt = (s: SurveyAttemptState) => s.activeSurveyId !== null;
 
-/** Reactive selector: has the given question been answered? */
-export const selectIsAnswered = (questionId: string) => (s: SurveyAttemptState) => {
-  const val = s.answers[questionId];
-  if (val === undefined || val === null) return false;
-  if (typeof val === 'string') return val.trim().length > 0;
-  if (typeof val === 'number') return val > 0;
-  if (Array.isArray(val)) return val.length > 0;
-  return false;
-};
+export const selectIsAnswered = (questionId: string) => (s: SurveyAttemptState) =>
+  isAnswerValuePresent(s.answers[questionId]);
 
-/** Reactive selector: does this survey have a saved draft? */
 export const selectHasDraft = (surveyId: string) => (s: SurveyAttemptState) =>
   !!s.drafts[surveyId];
 
-/** Reactive selector: count of answered questions */
 export const selectAnsweredCount = (s: SurveyAttemptState) =>
-  Object.values(s.answers).filter((val) => {
-    if (val === undefined || val === null) return false;
-    if (typeof val === 'string') return val.trim().length > 0;
-    if (typeof val === 'number') return val > 0;
-    if (Array.isArray(val)) return val.length > 0;
-    return false;
-  }).length;
+  Object.values(s.answers).filter(isAnswerValuePresent).length;
 
-/** Reactive selector: progress percentage (0-100) */
 export const selectProgress = (s: SurveyAttemptState) => {
-  if (s.totalQuestions === 0) return 0;
-  const answered = Object.values(s.answers).filter((val) => {
-    if (val === undefined || val === null) return false;
-    if (typeof val === 'string') return val.trim().length > 0;
-    if (typeof val === 'number') return val > 0;
-    if (Array.isArray(val)) return val.length > 0;
-    return false;
-  }).length;
-  return (answered / s.totalQuestions) * 100;
+  if (s.totalQuestions <= 0) return 0;
+  return Math.min(100, Math.max(0, (selectAnsweredCount(s) / s.totalQuestions) * 100));
 };
 
 // ============================================================================
