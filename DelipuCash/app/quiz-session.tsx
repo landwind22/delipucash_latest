@@ -79,6 +79,7 @@ import { DEFAULT_CONFIG, useRewardConfig, pointsToUgx } from '@/services/configH
 import useUser from '@/utils/useUser';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { lockPortrait } from '@/hooks/useScreenOrientation';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { formatCurrency } from '@/services';
 import {
   QuizAnswerResult,
@@ -332,6 +333,7 @@ export default function QuizSessionScreen({
     currentStreak,
     maxStreak,
     initialUserPoints,
+    storeError,
   } = useQuizStore(
     useShallow((s) => ({
       sessionState: s.sessionState,
@@ -345,6 +347,7 @@ export default function QuizSessionScreen({
       currentStreak: s.currentStreak,
       maxStreak: s.maxStreak,
       initialUserPoints: s.initialUserPoints,
+      storeError: s.error,
     }))
   );
 
@@ -401,14 +404,30 @@ export default function QuizSessionScreen({
   // Effects
   // ===========================================
 
-  // Initialize session when questions load — uses store's startSession
+  const hasCheckedStaleStateRef = useRef(false);
+  useEffect(() => {
+    if (hasCheckedStaleStateRef.current) return;
+    hasCheckedStaleStateRef.current = true;
+    const state = useQuizStore.getState();
+    const isStaleTerminal =
+      state.sessionState === 'COMPLETED' ||
+      ((state.sessionState === 'SESSION_SUMMARY' || state.sessionState === 'REWARDS_SELECTION') &&
+        state.answers.length === 0);
+    if (isStaleTerminal) {
+      storeResetSession();
+    }
+  }, [storeResetSession]);
+
   useEffect(() => {
     if (questions && questions.length > 0 && sessionState === 'LOADING') {
       storeStartSession(questions, userId, userPoints?.totalPoints || 0);
       questionStartTime.current = Date.now();
-      announceForAccessibility(
-        getQuestionAccessibilityLabel(1, questions.length, questions[0].text)
-      );
+      const firstQ = useQuizStore.getState().questions[0];
+      if (firstQ) {
+        announceForAccessibility(
+          getQuestionAccessibilityLabel(1, useQuizStore.getState().questions.length, firstQ.text)
+        );
+      }
     }
   }, [questions, sessionState, userId, userPoints, storeStartSession]);
 
@@ -669,6 +688,13 @@ export default function QuizSessionScreen({
         ]
       );
     } else {
+      if (
+        sessionState === 'SESSION_SUMMARY' ||
+        sessionState === 'REWARDS_SELECTION' ||
+        sessionState === 'COMPLETED'
+      ) {
+        storeResetSession();
+      }
       if (onClose) {
         onClose();
       } else {
@@ -786,56 +812,78 @@ export default function QuizSessionScreen({
     };
   }, [answers, maxStreak, totalQuestions, initialUserPoints]);
 
-  // ===========================================
-  // Render Loading
-  // ===========================================
+  const renderCloseHeader = () => (
+    <View style={[styles.header, { paddingTop: insets.top + SPACING.md }]}>
+      <TouchableOpacity
+        style={[styles.closeButton, styles.minTouchTarget, { backgroundColor: colors.secondary }]}
+        onPress={handleClose}
+        accessibilityRole="button"
+        accessibilityLabel="Go back"
+      >
+        <X size={20} color={colors.text} strokeWidth={2} />
+      </TouchableOpacity>
+    </View>
+  );
 
-  if (isLoading || sessionState === 'LOADING') {
+  const renderStatusScreen = (hasApiError: boolean) => {
+    const errorMessage =
+      error instanceof Error && error.message
+        ? error.message
+        : 'We could not load questions right now. Check your connection and try again.';
+    const emptyMessage =
+      storeError || 'No new quiz questions are available right now. Check back soon for fresh rewards.';
+
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         <StatusBar style={statusBarStyle} />
-        <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={[styles.loadingText, { color: colors.textMuted }]}>
-            Loading questions...
+        {renderCloseHeader()}
+        <View
+          style={[styles.errorContainer, { paddingBottom: insets.bottom + SPACING.xl }]}
+          accessibilityRole={hasApiError ? 'alert' : undefined}
+        >
+          {hasApiError ? (
+            <AlertCircle size={48} color={colors.error} strokeWidth={1.5} />
+          ) : (
+            <CheckCircle2 size={48} color={colors.success} strokeWidth={1.5} />
+          )}
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.heading}
+            style={[styles.errorTitle, { color: colors.text }]}
+          >
+            {hasApiError ? 'Unable to Load Questions' : 'All Caught Up!'}
           </Text>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[styles.errorText, { color: colors.textMuted }]}
+          >
+            {hasApiError ? errorMessage : emptyMessage}
+          </Text>
+          <View style={styles.errorActions}>
+            <PrimaryButton
+              title={hasApiError ? 'Try Again' : 'Refresh'}
+              onPress={() => {
+                storeResetSession();
+                refetch();
+              }}
+            />
+            <PrimaryButton
+              title="Go Back"
+              onPress={handleClose}
+              variant="secondary"
+            />
+          </View>
         </View>
       </View>
     );
-  }
+  };
 
-  // ===========================================
-  // Render Error
-  // ===========================================
+  const isInSummary =
+    (sessionState === 'SESSION_SUMMARY' || sessionState === 'REWARDS_SELECTION') &&
+    answers.length > 0;
 
-  if (error || !questions || questions.length === 0) {
-    return (
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
-        <View style={styles.errorContainer}>
-          <AlertCircle size={48} color={colors.error} strokeWidth={1.5} />
-          <Text style={[styles.errorTitle, { color: colors.text }]}>
-            No Questions Available
-          </Text>
-          <Text style={[styles.errorText, { color: colors.textMuted }]}>
-            We could not load any questions. Please try again later.
-          </Text>
-          <PrimaryButton 
-            title="Go Back" 
-            onPress={handleClose}
-            variant="secondary"
-            style={{ marginTop: SPACING.lg }}
-          />
-        </View>
-      </View>
-    );
-  }
-
-  // ===========================================
-  // Render Session Summary
-  // ===========================================
-
-  if (sessionState === 'SESSION_SUMMARY' || sessionState === 'REWARDS_SELECTION') {
+  if (isInSummary) {
     const serverPoints = sessionPointsSynced
       ? (userPoints?.availablePoints ?? userData?.points ?? 0)
       : (userData?.points ?? userPoints?.availablePoints ?? 0);
@@ -912,18 +960,10 @@ export default function QuizSessionScreen({
           <View style={[styles.pointsSummary, { backgroundColor: colors.card }]}>
             <View style={styles.pointsRow}>
               <Text style={[styles.pointsLabel, { color: colors.textMuted }]}>
-                Questions Answered
+                Questions & Streak Points
               </Text>
               <Text style={[styles.pointsValue, { color: colors.text }]}>
-                +{sessionSummary.pointsEarned} pts
-              </Text>
-            </View>
-            <View style={styles.pointsRow}>
-              <Text style={[styles.pointsLabel, { color: colors.textMuted }]}>
-                Streak Bonus
-              </Text>
-              <Text style={[styles.pointsValue, { color: colors.success }]}>
-                +{sessionSummary.bonusPoints} pts
+                +{sessionSummary.totalEarned.toLocaleString()} pts
               </Text>
             </View>
             <View style={[styles.divider, { backgroundColor: colors.border }]} />
@@ -932,7 +972,7 @@ export default function QuizSessionScreen({
                 Total Earned
               </Text>
               <Text style={[styles.pointsValueBold, { color: colors.primary }]}>
-                {sessionSummary.totalEarned} pts
+                {sessionSummary.totalEarned.toLocaleString()} pts
               </Text>
             </View>
             <View style={styles.pointsRow}>
@@ -940,7 +980,7 @@ export default function QuizSessionScreen({
                 Available Balance
               </Text>
               <Text style={[styles.pointsValue, { color: colors.text }]}>
-                {displayPoints} pts ≈ {formatCurrency(pointsToCash(displayPoints, effectiveConfig))}
+                {displayPoints.toLocaleString()} pts ≈ {formatCurrency(pointsToCash(displayPoints, effectiveConfig))}
               </Text>
             </View>
           </View>
@@ -954,7 +994,7 @@ export default function QuizSessionScreen({
                 </Text>
               </View>
               <Text style={[styles.redemptionSubtitle, { color: colors.textMuted }]}>
-                Minimum {minRequiredPoints} points required · Disbursed via MTN MoMo or Airtel Money
+                Minimum {minRequiredPoints.toLocaleString()} points required · Disbursed via MTN MoMo or Airtel Money
               </Text>
 
               <View style={styles.redemptionTypes}>
@@ -1022,7 +1062,7 @@ export default function QuizSessionScreen({
                 </Text>
               </View>
               <Text style={[styles.redemptionSubtitle, { color: colors.textMuted }]}>
-                {Math.max(0, minRequiredPoints - displayPoints)} more pts to unlock Mobile Money & Airtime payouts
+                {Math.max(0, minRequiredPoints - displayPoints).toLocaleString()} more pts to unlock Mobile Money & Airtime payouts
               </Text>
               <View style={[styles.unlockTrack, { backgroundColor: withAlpha(colors.warning, 0.16) }]}>
                 <View
@@ -1036,7 +1076,7 @@ export default function QuizSessionScreen({
                 />
               </View>
               <Text style={[styles.redemptionSubtitle, { color: colors.text }]}>
-                {displayPoints} / {minRequiredPoints} pts
+                {displayPoints.toLocaleString()} / {minRequiredPoints.toLocaleString()} pts
               </Text>
             </View>
           )}
@@ -1091,9 +1131,32 @@ export default function QuizSessionScreen({
     );
   }
 
-  // ===========================================
-  // Render Question
-  // ===========================================
+  const hasQuestions = Boolean(questions && questions.length > 0);
+  const shouldShowLoading =
+    isLoading || (!error && hasQuestions && sessionState === 'LOADING' && !storeError);
+
+  if (shouldShowLoading) {
+    return (
+      <View style={[styles.container, { backgroundColor: colors.background }]}>
+        <StatusBar style={statusBarStyle} />
+        {renderCloseHeader()}
+        <View style={[styles.loadingContainer, { paddingBottom: insets.bottom + SPACING.xl }]}>
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[styles.loadingText, { color: colors.textMuted }]}
+          >
+            Loading questions...
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (Boolean(error) || !hasQuestions || totalQuestions === 0 || !currentQuestion) {
+    return renderStatusScreen(Boolean(error));
+  }
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -1281,6 +1344,15 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
     textAlign: 'center',
+  },
+  errorActions: {
+    width: '100%',
+    gap: SPACING.sm,
+    marginTop: SPACING.lg,
+  },
+  minTouchTarget: {
+    width: 48,
+    height: 48,
   },
   header: {
     flexDirection: 'row',

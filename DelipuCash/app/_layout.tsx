@@ -459,7 +459,7 @@ function RootLayoutInner() {
             <ToastProvider>
             <GlobalProcessors />
             <BillingLifecycleBridge onForegroundRetrySync={handleForegroundRetrySync} />
-            <Stack screenOptions={{ contentStyle: { backgroundColor: colors.background } }}>
+            <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
               <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="(auth)" options={{ headerShown: false }} />
               <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

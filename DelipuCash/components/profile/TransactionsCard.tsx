@@ -68,6 +68,11 @@ import {
 } from '@/utils/theme';
 import { AccessibleText } from './AccessibleText';
 import { ProgressRing } from './ProgressRing';
+import {
+  formatPoints,
+  formatPointsCompact,
+  formatTransactionAmount,
+} from '@/services/configHooks';
 
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 
@@ -75,6 +80,7 @@ export interface RecentTransaction {
   id: string;
   type: 'reward' | 'withdrawal' | 'deposit' | 'payment';
   amount: number;
+  unit?: 'points' | 'UGX';
   title: string;
   createdAt: Date;
   status: 'completed' | 'pending' | 'failed';
@@ -109,17 +115,7 @@ const ugxFormatter = new Intl.NumberFormat('en-UG', {
   minimumFractionDigits: 0,
   maximumFractionDigits: 0,
 });
-const ugxCompactFormatter = new Intl.NumberFormat('en-UG', {
-  style: 'currency',
-  currency: 'UGX',
-  currencyDisplay: 'code',
-  notation: 'compact',
-  maximumFractionDigits: 1,
-});
-function formatCurrency(amount: number, compact = false): string {
-  if (compact && amount >= 1000) {
-    return ugxCompactFormatter.format(amount);
-  }
+function formatCurrency(amount: number): string {
   return ugxFormatter.format(amount);
 }
 
@@ -152,7 +148,9 @@ const TransactionItem = memo(function TransactionItem({
   transaction: RecentTransaction;
   colors: ReturnType<typeof useTheme>['colors'];
 }) {
-  const isPositive = transaction.type === 'reward' || transaction.type === 'deposit';
+  const isPositive =
+    (transaction.type === 'reward' || transaction.type === 'deposit') &&
+    transaction.amount >= 0;
   const Icon = isPositive ? ArrowDownLeft : ArrowUpRight;
   const amountColor = isPositive ? colors.success : colors.error;
 
@@ -179,7 +177,12 @@ const TransactionItem = memo(function TransactionItem({
         bold
         customColor={amountColor}
       >
-        {isPositive ? '+' : '-'}{formatCurrency(Math.abs(transaction.amount))}
+        {formatTransactionAmount(
+          transaction.amount,
+          transaction.type,
+          transaction.unit,
+          formatCurrency,
+        )}
       </AccessibleText>
     </View>
   );
@@ -274,7 +277,7 @@ export const TransactionsCard = memo(function TransactionsCard({
             activeOpacity={0.9}
             style={styles.header}
             accessibilityRole="button"
-            accessibilityLabel={`View transactions. Total earned ${formatCurrency(totalEarned)}.`}
+            accessibilityLabel={`View transactions. Total earned ${totalEarned.toLocaleString()} points.`}
             accessibilityHint="Opens transaction history"
           >
             <View style={styles.headerLeft}>
@@ -301,7 +304,7 @@ export const TransactionsCard = memo(function TransactionsCard({
               activeOpacity={0.85}
               style={[styles.statCard, { backgroundColor: withAlpha(colors.success, 0.08) }]}
               accessibilityRole="button"
-              accessibilityLabel={`Total earned: ${formatCurrency(totalEarned)}. View transactions.`}
+              accessibilityLabel={`Total earned: ${totalEarned.toLocaleString()} points. View transactions.`}
             >
               <LinearGradient
                 colors={[withAlpha(colors.success, 0.15), 'transparent']}
@@ -327,12 +330,12 @@ export const TransactionsCard = memo(function TransactionsCard({
                       : TYPOGRAPHY.fontSize['3xl'],
                   },
                 ]}
-                accessibilityLabel={`Total earned: ${formatCurrency(totalEarned)}`}
+                accessibilityLabel={`Total earned: ${totalEarned.toLocaleString()} points`}
               >
-                {formatCurrency(totalEarned, isSmallPhone)}
+                {isSmallPhone ? formatPointsCompact(totalEarned) : formatPoints(totalEarned)}
               </AccessibleText>
               <AccessibleText variant="caption" color="success" style={styles.statSubtext}>
-                Lifetime earnings
+                Lifetime points
               </AccessibleText>
             </TouchableOpacity>
 

@@ -76,8 +76,10 @@ export interface ProfileUserCardProps {
   avatarUri?: string;
   /** Total earnings amount */
   totalEarnings?: number;
-  /** Wallet balance */
+  /** Wallet balance (in points) */
   walletBalance?: number;
+  /** Optional cash equivalent (UGX) for the wallet balance */
+  walletCashEquivalent?: number;
   /** Current streak days */
   streakDays?: number;
   /** Maximum streak for progress calculation */
@@ -136,6 +138,7 @@ export function ProfileUserCard({
   avatarUri,
   totalEarnings = 0,
   walletBalance = 0,
+  walletCashEquivalent,
   streakDays = 0,
   maxStreak = 30,
   onEditPress,
@@ -436,12 +439,31 @@ export function ProfileUserCard({
             onWalletPress?.();
           }}
           activeOpacity={0.7}
-          accessibilityLabel={`Wallet balance: ${formatCurrency(walletBalance)}`}
+          accessibilityLabel={
+            walletCashEquivalent != null
+              ? `Wallet balance: ${walletBalance.toLocaleString()} points, approximately ${formatCurrency(walletCashEquivalent)}`
+              : `Wallet balance: ${walletBalance.toLocaleString()} points`
+          }
           accessibilityRole="button"
         >
           <View style={styles.statContent}>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Balance</Text>
-            <Text style={[styles.statValue, { color: colors.primary, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{formatCurrency(walletBalance)}</Text>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={[styles.statValue, { color: colors.primary, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}
+            >
+              {walletBalance.toLocaleString()} pts
+            </Text>
+            {walletCashEquivalent != null && (
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={[styles.statCashEquivalent, { color: colors.textMuted }]}
+              >
+                ≈ {formatCurrency(walletCashEquivalent)}
+              </Text>
+            )}
           </View>
         </TouchableOpacity>
 
@@ -453,12 +475,18 @@ export function ProfileUserCard({
             onEarningsPress?.();
           }}
           activeOpacity={0.7}
-          accessibilityLabel={`Total earnings: ${formatCurrency(totalEarnings)}`}
+          accessibilityLabel={`Total earnings: ${totalEarnings.toLocaleString()} points`}
           accessibilityRole="button"
         >
           <View style={styles.statContent}>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Earned</Text>
-            <Text style={[styles.statValue, { color: colors.success, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{formatCurrency(totalEarnings)}</Text>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              style={[styles.statValue, { color: colors.success, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}
+            >
+              {totalEarnings.toLocaleString()} pts
+            </Text>
           </View>
         </TouchableOpacity>
 
@@ -692,6 +720,12 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontVariant: ['tabular-nums'],
     letterSpacing: -0.3,
+  },
+  statCashEquivalent: {
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
   },
 
   // Activity CTA

@@ -81,18 +81,8 @@ function determineQuestionType(options: unknown): QuizQuestion['type'] {
 }
 
 async function fetchUserPoints(userId: string): Promise<UserPoints> {
-  try {
-    const { data } = await api.get<UserPoints>(API_ROUTES.quiz.points(userId));
-    return data;
-  } catch {
-    return {
-      userId,
-      totalPoints: 0,
-      availablePoints: 0,
-      redeemedPoints: 0,
-      pendingRedemption: 0,
-    };
-  }
+  const { data } = await api.get<UserPoints>(API_ROUTES.quiz.points(userId));
+  return data;
 }
 
 async function updateUserPoints(userId: string, pointsToAdd: number, sessionId: string): Promise<UserPoints> {

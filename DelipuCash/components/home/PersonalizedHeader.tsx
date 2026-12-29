@@ -232,7 +232,7 @@ function WalletPreview({
       }}
       style={[styles.walletPreview, { backgroundColor: withAlpha(colors.success, 0.12) }]}
       accessibilityRole="button"
-      accessibilityLabel={`Wallet balance: UGX ${balance.toLocaleString()}`}
+      accessibilityLabel={`Wallet balance: ${balance.toLocaleString()} points`}
       accessibilityHint="Tap to view wallet details"
       hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
     >
@@ -242,7 +242,7 @@ function WalletPreview({
         allowFontScaling
         maxFontSizeMultiplier={1.2}
       >
-        UGX {balance.toLocaleString()}
+        {balance.toLocaleString()} pts
       </Text>
     </Pressable>
   );

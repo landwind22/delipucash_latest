@@ -289,7 +289,7 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
             onPress={() => router.push("/(tabs)/withdraw" as Href)}
           />
           <PointsDisplay
-            points={userStats?.totalEarnings || 0}
+            points={spendablePoints}
             size="compact"
             onPress={() => router.push("/(tabs)/withdraw" as Href)}
           />
@@ -452,7 +452,6 @@ export default function QuestionsScreen(): React.ReactElement {
   const layout = useResponsiveLayout();
   const { isReady: authReady, isAuthenticated } = useAuth();
   const { data: appUser, refetch: refetchUser } = useUser();
-  const spendablePoints = appUser?.points ?? 0;
   const prefersReducedMotion = useReducedMotion();
 
   const horizontalPadding = useMemo(() => layout.select({
@@ -509,6 +508,7 @@ export default function QuestionsScreen(): React.ReactElement {
     isLoading: isUserStatsLoading,
     refetch: refetchUserStats,
   } = useUserQuestionsStats();
+  const spendablePoints = appUser?.points ?? 0;
 
   // Deferred: leaderboard loads after feed is ready
   const { data: leaderboard } = useQuestionsLeaderboard(3, !isFeedLoading);
@@ -1112,7 +1112,7 @@ export default function QuestionsScreen(): React.ReactElement {
             styles.listContent,
             {
               paddingHorizontal: horizontalPadding,
-              paddingBottom: insets.bottom + 112,
+              paddingBottom: insets.bottom + FAB_SIZE + SPACING['4xl'],
               maxWidth: layout.contentMaxWidth,
               alignSelf: 'center' as const,
               width: '100%',

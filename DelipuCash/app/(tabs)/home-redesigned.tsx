@@ -104,7 +104,8 @@ import {
 } from "@/components/home";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useReducedMotion } from "@/utils/accessibility";
-import apis from "@/services/api";
+import apis, { formatCurrency } from "@/services/api";
+import { useRewardConfig, DEFAULT_CONFIG, pointsToUgx } from "@/services/configHooks";
 import { useHomeUIStore, selectActiveModal } from "@/store/HomeUIStore";
 import {
   useTrendingVideos,
@@ -289,6 +290,10 @@ export default function HomePage(): React.ReactElement {
   const reduceMotion = useReducedMotion();
   const { colors } = useStatusBar();
   const { data: user, loading: userLoading, refetch } = useUser();
+  const { data: rewardConfig } = useRewardConfig();
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const walletPoints = user?.points ?? user?.walletBalance ?? 0;
+  const walletCashUGX = pointsToUgx(walletPoints, effectiveConfig);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [searchOverlayVisible, setSearchOverlayVisible] = useState(false);
   // UI state from Zustand store (persisted across navigations)
@@ -924,12 +929,19 @@ export default function HomePage(): React.ReactElement {
                           : TYPOGRAPHY.fontSize["5xl"],
                       },
                     ]}
-                    accessibilityLabel={`Wallet balance: ${user?.walletBalance?.toLocaleString() || 0} Ugandan shillings`}
+                    accessibilityLabel={`Wallet balance: ${walletPoints.toLocaleString()} points, approximately ${formatCurrency(walletCashUGX)}`}
                     accessibilityLiveRegion="polite"
                     allowFontScaling
                     maxFontSizeMultiplier={FONT_SCALE.heading}
                   >
-                    UGX {user?.walletBalance?.toLocaleString() || "0"}
+                    {walletPoints.toLocaleString()} pts
+                  </Text>
+                  <Text
+                    style={styles.walletCashEquivalent}
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.body}
+                  >
+                    ≈ {formatCurrency(walletCashUGX)}
                   </Text>
                   <View style={styles.walletActions}>
                     <Pressable
@@ -962,16 +974,16 @@ export default function HomePage(): React.ReactElement {
                 <StatCard
                   icon={<TrendingUp size={18} color={colors.success} strokeWidth={1.5} />}
                   title="Total Earnings"
-                  value={`UGX ${dashboardStats?.totalEarnings?.toLocaleString() || "0"}`}
-                  subtitle={`+UGX ${dashboardStats?.weeklyEarnings?.toLocaleString() || "0"} this week`}
+                  value={`${(dashboardStats?.totalEarnings || 0).toLocaleString()} pts`}
+                  subtitle={`+${(dashboardStats?.weeklyEarnings || 0).toLocaleString()} pts this week`}
                   subtitleColor={colors.success}
                   onPress={goToTransactions}
                 />
                 <StatCard
                   icon={<Gift size={18} color={colors.warning} strokeWidth={1.5} />}
                   title="Rewards Earned"
-                  value={dashboardStats?.rewardsProgress || 0}
-                  subtitle={`Goal: ${(dashboardStats?.rewardsGoal || 2000).toLocaleString()}`}
+                  value={`${(dashboardStats?.rewardsProgress || 0).toLocaleString()} pts`}
+                  subtitle={`≈ ${formatCurrency(pointsToUgx(dashboardStats?.rewardsProgress || 0, effectiveConfig))}`}
                   onPress={goToTransactions}
                 />
               </View>
@@ -1284,7 +1296,7 @@ export default function HomePage(): React.ReactElement {
                   title="Weekly Earnings Goal"
                   current={dashboardStats?.weeklyEarnings || 0}
                   goal={200}
-                  unit="UGX"
+                  unit="pts"
                   icon={<TrendingUp size={18} color={colors.success} strokeWidth={1.5} />}
                   progressColor={colors.success}
                   style={styles.progressCard}
@@ -1320,7 +1332,7 @@ export default function HomePage(): React.ReactElement {
                   title="Rewards Progress"
                   current={dashboardStats?.rewardsProgress || 0}
                   goal={dashboardStats?.rewardsGoal || 2000}
-                  unit="points"
+                  unit="pts"
                   icon={<Target size={18} color={colors.warning} strokeWidth={1.5} />}
                   progressColor={colors.warning}
                   showPercentage
@@ -1379,7 +1391,9 @@ export default function HomePage(): React.ReactElement {
     },
     [
       colors,
-      user,
+      effectiveConfig,
+      walletPoints,
+      walletCashUGX,
       effectiveDailyReward,
       dailyRewardError,
       isDailyRewardStaleDay,
@@ -1460,7 +1474,7 @@ export default function HomePage(): React.ReactElement {
       >
         <PersonalizedHeader
           userName={user?.firstName || "User"}
-          walletBalance={user?.walletBalance || 0}
+          walletBalance={walletPoints}
           currentStreak={effectiveDailyReward?.currentStreak || 0}
           streakGoal={30}
           unreadNotifications={unreadCount || 0}
@@ -1643,6 +1657,13 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     color: "#FFFFFF",
     fontVariant: ["tabular-nums"],
+  },
+  walletCashEquivalent: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    color: "rgba(255, 255, 255, 0.88)",
+    fontVariant: ["tabular-nums"],
+    marginTop: 2,
     marginBottom: SPACING.base,
   },
   walletActions: {

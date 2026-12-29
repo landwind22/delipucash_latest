@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, fireEvent, waitFor, act } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Linking, Platform } from 'react-native';
 import Purchases from 'react-native-purchases';
 
@@ -161,7 +162,16 @@ function renderWithClient(ui: React.ReactElement) {
     },
   });
   activeClients.push(client);
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  return render(
+    <SafeAreaProvider
+      initialMetrics={{
+        frame: { x: 0, y: 0, width: 390, height: 844 },
+        insets: { top: 24, left: 0, right: 0, bottom: 16 },
+      }}
+    >
+      <QueryClientProvider client={client}>{ui}</QueryClientProvider>
+    </SafeAreaProvider>,
+  );
 }
 
 describe('Google Play billing flows', () => {

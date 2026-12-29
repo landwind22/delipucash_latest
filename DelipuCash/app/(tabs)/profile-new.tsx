@@ -134,7 +134,7 @@ import {
 } from '@/utils/permissions';
 import { RewardSettingsSheet } from '@/components/profile/RewardSettingsSheet';
 import { SubscriptionSettingsSheet } from '@/components/profile/SubscriptionSettingsSheet';
-import { useRewardConfig, pointsToUgx, ugxToPoints } from '@/services/configHooks';
+import { DEFAULT_CONFIG, useRewardConfig, pointsToUgx, ugxToPoints } from '@/services/configHooks';
 import { useToast } from '@/components/ui/Toast';
 import * as Clipboard from 'expo-clipboard';
 
@@ -190,6 +190,7 @@ interface HeaderSectionProps {
     isVerified: boolean;
     activeSessions: number;
   };
+  walletCashEquivalent?: number;
   onEditPress: () => void;
   onEarningsPress: () => void;
   onWalletPress: () => void;
@@ -198,6 +199,7 @@ interface HeaderSectionProps {
 
 const HeaderSection = memo(function HeaderSection({
   profile,
+  walletCashEquivalent,
   onEditPress,
   onEarningsPress,
   onWalletPress,
@@ -214,6 +216,7 @@ const HeaderSection = memo(function HeaderSection({
         avatarUri={profile.avatarUri}
         totalEarnings={profile.totalEarnings}
         walletBalance={profile.walletBalance}
+        walletCashEquivalent={walletCashEquivalent}
         streakDays={profile.streakDays}
         maxStreak={30}
         onEditPress={onEditPress}
@@ -865,8 +868,9 @@ export default function ProfileScreen(): React.ReactElement {
     if (!transactions.length) return [];
     return transactions.slice(0, 5).map((tx) => ({
       id: tx.id,
-      type: tx.type === 'payment' ? 'deposit' as const : tx.type,
+      type: tx.type,
       amount: tx.amount,
+      unit: tx.unit,
       title: tx.description || tx.type,
       createdAt: new Date(tx.createdAt),
       status: tx.status === 'SUCCESSFUL' ? 'completed' as const
@@ -1218,9 +1222,14 @@ export default function ProfileScreen(): React.ReactElement {
   const rewardSettings: SettingItem[] = useMemo(() => {
     if (!rewardConfig) return [];
 
-    const ratePerPoint = Math.floor(rewardConfig.pointsToCashNumerator / rewardConfig.pointsToCashDenominator);
+    const rate = rewardConfig.pointsToCashNumerator / rewardConfig.pointsToCashDenominator;
+    const rateLabel = Number.isInteger(rate) ? rate.toLocaleString() : rate.toFixed(2);
     const regularPoints = ugxToPoints(rewardConfig.defaultRegularRewardAmount, rewardConfig);
     const instantPoints = ugxToPoints(rewardConfig.defaultInstantRewardAmount, rewardConfig);
+    const isRegularExact =
+      pointsToUgx(regularPoints, rewardConfig) === rewardConfig.defaultRegularRewardAmount;
+    const isInstantExact =
+      pointsToUgx(instantPoints, rewardConfig) === rewardConfig.defaultInstantRewardAmount;
     const minUgx = pointsToUgx(rewardConfig.minWithdrawalPoints, rewardConfig);
     const referralUgx = pointsToUgx(rewardConfig.referralBonusPoints, rewardConfig);
 
@@ -1229,14 +1238,16 @@ export default function ProfileScreen(): React.ReactElement {
         type: 'info',
         id: 'points-rate',
         label: 'Points Rate',
-        subtitle: `1 point = ${ratePerPoint.toLocaleString()} UGX`,
+        subtitle: `1 point = ${rateLabel} UGX`,
         icon: <Coins size={ICON_SIZE.base} color={colors.warning} />,
       },
       {
         type: 'info',
         id: 'regular-reward',
         label: 'Regular Reward',
-        subtitle: `${regularPoints} points per answer`,
+        subtitle: isRegularExact
+          ? `${regularPoints.toLocaleString()} points per answer`
+          : `~${regularPoints.toLocaleString()} pts per answer`,
         rightText: `${rewardConfig.defaultRegularRewardAmount.toLocaleString()} UGX`,
         icon: <Award size={ICON_SIZE.base} color={colors.success} />,
       },
@@ -1244,7 +1255,9 @@ export default function ProfileScreen(): React.ReactElement {
         type: 'info',
         id: 'instant-reward',
         label: 'Instant Reward',
-        subtitle: `${instantPoints} points per answer`,
+        subtitle: isInstantExact
+          ? `${instantPoints.toLocaleString()} points per answer`
+          : `Direct cash payout (≈ ${instantPoints.toLocaleString()} pts)`,
         rightText: `${rewardConfig.defaultInstantRewardAmount.toLocaleString()} UGX`,
         icon: <Sparkles size={ICON_SIZE.base} color={colors.primary} />,
       },
@@ -1252,14 +1265,14 @@ export default function ProfileScreen(): React.ReactElement {
         type: 'info',
         id: 'min-withdrawal',
         label: 'Min Withdrawal',
-        subtitle: `${rewardConfig.minWithdrawalPoints} points (${minUgx.toLocaleString()} UGX)`,
+        subtitle: `${rewardConfig.minWithdrawalPoints.toLocaleString()} points (${minUgx.toLocaleString()} UGX)`,
         icon: <Gift size={ICON_SIZE.base} color={colors.info} />,
       },
       {
         type: 'info',
         id: 'referral-bonus',
         label: 'Referral Bonus',
-        subtitle: `${rewardConfig.referralBonusPoints} points each (${referralUgx.toLocaleString()} UGX)`,
+        subtitle: `${rewardConfig.referralBonusPoints.toLocaleString()} points each (${referralUgx.toLocaleString()} UGX)`,
         icon: <Users size={ICON_SIZE.base} color="#9C27B0" />,
       },
     ];
@@ -1471,6 +1484,7 @@ export default function ProfileScreen(): React.ReactElement {
         return (
           <HeaderSection
             profile={profile}
+            walletCashEquivalent={pointsToUgx(profile.walletBalance, rewardConfig ?? DEFAULT_CONFIG)}
             onEditPress={handleEditProfile}
             onEarningsPress={goToTransactions}
             onWalletPress={goToWithdraw}
@@ -1503,7 +1517,7 @@ export default function ProfileScreen(): React.ReactElement {
             referralCode={user?.referralCode}
             referralCount={referralStats?.referralCount ?? 0}
             totalBonusEarned={referralStats?.totalBonusEarned ?? 0}
-            bonusPerReferral={rewardConfig?.referralBonusPoints ?? 60}
+            bonusPerReferral={rewardConfig?.referralBonusPoints ?? DEFAULT_CONFIG.referralBonusPoints}
             colors={colors}
           />
         );

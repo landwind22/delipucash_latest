@@ -1,7 +1,7 @@
 import { useReducedMotion } from "@/utils/accessibility";
 import { useAuth } from "@/utils/auth";
 import { triggerHaptic } from "@/utils/quiz-utils";
-import { RADIUS, SPACING, TYPOGRAPHY, useTheme, withAlpha } from "@/utils/theme";
+import { PALETTE, RADIUS, SPACING, TYPOGRAPHY, useTheme, withAlpha } from "@/utils/theme";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { Redirect, router, useFocusEffect, useRootNavigationState } from "expo-router";
@@ -55,7 +55,6 @@ interface FeatureItem {
 
 interface LogoSizing {
   containerSize: number;
-  imageSize: number;
   glowSize: number;
   glowScale: number;
 }
@@ -102,7 +101,6 @@ function getExactMatchLogoSizing(nativeSplashImageWidth: number): LogoSizing {
 
   return {
     containerSize,
-    imageSize,
     glowSize,
     glowScale: 1.35,
   };
@@ -114,12 +112,10 @@ function getResponsiveLogoSizing(shortEdge: number): LogoSizing {
     Math.max(MIN_SMALL_SCREEN_SCALE, shortEdge / SMALL_SCREEN_REFERENCE_WIDTH)
   );
   const containerSize = Math.round(BASE_LOGO_CONTAINER_SIZE * normalizedScale);
-  const imageSize = Math.round(BASE_LOGO_IMAGE_SIZE * normalizedScale);
   const glowSize = Math.round(containerSize * 1.3);
 
   return {
     containerSize,
-    imageSize,
     glowSize,
     glowScale: normalizedScale < 1 ? 1.25 : 1.35,
   };
@@ -232,14 +228,8 @@ const AnimatedLogo = React.memo(function AnimatedLogo({
         >
           <Image
             source={require("../assets/images/logo.png")}
-            style={[
-              styles.logo,
-              {
-                width: logoSizing.imageSize,
-                height: logoSizing.imageSize,
-              },
-            ]}
-            contentFit="contain"
+            style={styles.logo}
+            contentFit="cover"
             transition={200}
             placeholder={require("../assets/images/logo.png")}
             cachePolicy="memory-disk"
@@ -254,12 +244,10 @@ const AnimatedLogo = React.memo(function AnimatedLogo({
 const FeatureCard = React.memo(function FeatureCard({
   feature,
   index,
-  colors,
   reduceMotion,
 }: {
   feature: FeatureItem;
   index: number;
-  colors: ReturnType<typeof useTheme>["colors"];
   reduceMotion: boolean;
 }) {
   const Icon = feature.icon;
@@ -287,7 +275,7 @@ const FeatureCard = React.memo(function FeatureCard({
           {feature.title}
         </Text>
         <Text
-          style={[styles.featureDescription, { color: "rgba(255,255,255,0.6)" }]}
+          style={[styles.featureDescription, { color: "rgba(255,255,255,0.78)" }]}
           allowFontScaling
           maxFontSizeMultiplier={1.2}
         >
@@ -361,11 +349,9 @@ const PrimaryCTAButton = React.memo(function PrimaryCTAButton({
 /** Secondary Sign In link */
 const SecondarySignIn = React.memo(function SecondarySignIn({
   onPress,
-  colors,
   reduceMotion,
 }: {
   onPress: () => void;
-  colors: ReturnType<typeof useTheme>["colors"];
   reduceMotion: boolean;
 }) {
   const handlePress = useCallback(() => {
@@ -388,7 +374,7 @@ const SecondarySignIn = React.memo(function SecondarySignIn({
           maxFontSizeMultiplier={1.2}
         >
           Already have an account?{" "}
-          <Text style={[styles.secondaryButtonAccent, { color: colors.primary }]}>
+          <Text style={[styles.secondaryButtonAccent, { color: PALETTE.brand[300] }]}>
             Sign In
           </Text>
         </Text>
@@ -536,7 +522,7 @@ export default function SplashScreen(): React.ReactElement {
             maxFontSizeMultiplier={1.3}
           >
             Earn Real Cash{"\n"}
-            <Text style={[styles.headlineAccent, { color: colors.primary }]}>
+            <Text style={[styles.headlineAccent, { color: PALETTE.brand[300] }]}>
               Answering & Watching
             </Text>
           </Text>
@@ -557,7 +543,6 @@ export default function SplashScreen(): React.ReactElement {
               key={feature.title}
               feature={feature}
               index={index}
-              colors={colors}
               reduceMotion={reduceMotion}
             />
           ))}
@@ -569,7 +554,7 @@ export default function SplashScreen(): React.ReactElement {
         {/* CTA Section */}
         <View style={styles.ctaSection}>
           <PrimaryCTAButton onPress={handleGetStarted} colors={colors} reduceMotion={reduceMotion} />
-          <SecondarySignIn onPress={handleSignIn} colors={colors} reduceMotion={reduceMotion} />
+          <SecondarySignIn onPress={handleSignIn} reduceMotion={reduceMotion} />
 
           {/* Trust indicator */}
           <Animated.View
@@ -615,6 +600,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255, 255, 255, 0.08)",
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
     borderWidth: 1.5,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 8 },
@@ -623,6 +609,8 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   logo: {
+    width: "100%",
+    height: "100%",
   },
 
   // Headline Section
@@ -664,7 +652,7 @@ const styles = StyleSheet.create({
   subheadline: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.base,
-    color: "rgba(255, 255, 255, 0.55)",
+    color: "rgba(255, 255, 255, 0.78)",
     textAlign: "center",
     lineHeight: 22,
   },
@@ -758,7 +746,7 @@ const styles = StyleSheet.create({
   trustText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
-    color: "rgba(255, 255, 255, 0.4)",
+    color: "rgba(255, 255, 255, 0.68)",
     textAlign: "center",
   },
 });
