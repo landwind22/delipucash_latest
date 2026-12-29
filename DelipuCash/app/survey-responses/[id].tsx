@@ -288,7 +288,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     const delay = Math.min(Math.max(1, nextBoundary - now), 2_147_483_647);
     const timer = setTimeout(() => setStatusTick((t) => t + 1), delay);
     return () => clearTimeout(timer);
-  }, [currentSurvey?.startDate, currentSurvey?.endDate, statusEvaluatedAtMs]);
+  }, [currentSurvey?.startDate, currentSurvey?.endDate, statusEvaluatedAtMs, statusTick]);
 
   // Update last sync time when data is fetched
   const lastSyncedAt = useMemo(() => {
