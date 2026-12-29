@@ -247,19 +247,20 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     return local;
   }, [currentSurvey, surveyQuestions, filteredResponses, filtersActive, serverAnalytics]);
 
-  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  const [statusTick, setStatusTick] = useState(0);
 
   useEffect(() => {
+    const now = Date.now();
     const startMs = currentSurvey?.startDate ? new Date(currentSurvey.startDate).getTime() : NaN;
     const endMs = currentSurvey?.endDate ? new Date(currentSurvey.endDate).getTime() : NaN;
     const nextBoundary = [startMs, Number.isFinite(endMs) ? endMs + 1 : NaN]
-      .filter((ts) => Number.isFinite(ts) && ts > clockNowMs)
+      .filter((ts) => Number.isFinite(ts) && ts > now)
       .sort((a, b) => a - b)[0];
     if (nextBoundary === undefined) return;
-    const delay = Math.min(Math.max(1, nextBoundary - clockNowMs), 2_147_483_647);
-    const timer = setTimeout(() => setClockNowMs(Date.now()), delay);
+    const delay = Math.min(Math.max(1, nextBoundary - now), 2_147_483_647);
+    const timer = setTimeout(() => setStatusTick((t) => t + 1), delay);
     return () => clearTimeout(timer);
-  }, [currentSurvey?.startDate, currentSurvey?.endDate, clockNowMs]);
+  }, [currentSurvey?.startDate, currentSurvey?.endDate, statusTick]);
 
   const surveyStatus = useMemo(
     () =>
@@ -276,9 +277,9 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                 responses?.length,
             }
           : null,
-        clockNowMs,
+        statusTick >= 0 ? Date.now() : Date.now(),
       ),
-    [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length, clockNowMs],
+    [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length, statusTick],
   );
 
   // Update last sync time when data is fetched

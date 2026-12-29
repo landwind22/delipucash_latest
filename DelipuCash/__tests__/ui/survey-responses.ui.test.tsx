@@ -229,6 +229,30 @@ describe('SurveyResponsesScreen — states', () => {
       jest.useRealTimers();
     }
   });
+
+  it('uses fresh current time when a status-less survey arrives asynchronously after mount', async () => {
+    jest.useFakeTimers({ now: new Date('2026-06-15T12:00:00.000Z') });
+    try {
+      const utils = await render(makeResponseData({ isLoading: true, survey: undefined }));
+      expect(screen.getByText('Loading survey responses...')).toBeOnTheScreen();
+
+      jest.setSystemTime(new Date('2026-06-15T12:00:30.000Z'));
+      const arrived = makeSurvey({
+        status: undefined,
+        startDate: '2026-06-15T12:00:10.000Z',
+        endDate: '2026-06-15T12:00:20.000Z',
+        maxResponses: undefined,
+      });
+      mockUseResponseData.mockReturnValue(makeResponseData({ survey: arrived, responses: [] }));
+      utils.rerender(<SurveyResponsesScreen />);
+      await act(async () => {});
+
+      expect(screen.getByText('Completed')).toBeOnTheScreen();
+      expect(screen.queryByText('Upcoming')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('SurveyResponsesScreen — view tabs', () => {
