@@ -138,6 +138,13 @@ describe('youtube-utils', () => {
     expect(html).toContain('playsinline: 1');
     expect(html).toContain(YOUTUBE_EMBED_ORIGIN);
     expect(html).toContain('"XJwn-VYxWek"');
+    expect(html).toContain('<body aria-hidden="true" inert>');
+    expect(html).toContain('id="player-shell" aria-hidden="true" inert');
+    expect(html).toContain("el.setAttribute('aria-hidden', 'true')");
+    expect(html).toContain("el.setAttribute('inert', '')");
+    expect(html).toContain("el.setAttribute('tabindex', '-1')");
+    expect(html).toContain('MutationObserver');
+    expect(html).toContain('player.getIframe');
 
     const unsafeOriginHtml = buildYouTubePlayerHtml('XJwn-VYxWek', {
       origin: 'https://evil.example/</script><script>alert(1)</script>',
@@ -202,6 +209,12 @@ describe('YouTubeFeedPlayer', () => {
     const webView = getByTestId('mock-webview', { includeHiddenElements: true });
     expect(webView.props.source.html).toContain('autoplay: 1');
     expect(webView.props.source.html).toContain('mute: 0');
+    expect(webView.props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(webView.props.accessibilityElementsHidden).toBe(true);
+    const wrapper = getByTestId('youtube-feed-player', { includeHiddenElements: true });
+    expect(wrapper.props.collapsable).toBe(false);
+    expect(wrapper.props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(wrapper.props.accessibilityElementsHidden).toBe(true);
   });
 
   it('connects web iframe to the playback command queue and trusted YouTube message events', () => {
@@ -415,21 +428,27 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('sets disableIntervalMomentum only on iOS', () => {
+  it('sets snapToInterval, snapToAlignment, and disableIntervalMomentum only on iOS', () => {
     const originalOS = Platform.OS;
     try {
       Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
       const iosFeed = renderWithTheme(
         <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2')]} />,
       );
-      expect(iosFeed.UNSAFE_getByType(FlatList).props.disableIntervalMomentum).toBe(true);
+      const iosList = iosFeed.UNSAFE_getByType(FlatList);
+      expect(iosList.props.snapToInterval).toBeGreaterThan(0);
+      expect(iosList.props.snapToAlignment).toBe('start');
+      expect(iosList.props.disableIntervalMomentum).toBe(true);
       iosFeed.unmount();
 
       Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
       const androidFeed = renderWithTheme(
         <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2')]} />,
       );
-      expect(androidFeed.UNSAFE_getByType(FlatList).props.disableIntervalMomentum).toBe(false);
+      const androidList = androidFeed.UNSAFE_getByType(FlatList);
+      expect(androidList.props.snapToInterval).toBeUndefined();
+      expect(androidList.props.snapToAlignment).toBeUndefined();
+      expect(androidList.props.disableIntervalMomentum).toBe(false);
     } finally {
       Object.defineProperty(Platform, 'OS', { configurable: true, value: originalOS });
     }
@@ -437,11 +456,10 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
 
   describe('Android drag-snapping', () => {
     const originalOS = Platform.OS;
-    let rafId = 0;
-    let rafCallbacks: Map<number, FrameRequestCallback>;
-    let rafSpy: jest.SpyInstance;
-    let cancelRafSpy: jest.SpyInstance;
     let scrollToOffsetSpy: jest.SpyInstance;
+
+    const getItemHeight = (list: { props: { getItemLayout: (_: unknown, idx: number) => { length: number } } }) =>
+      list.props.getItemLayout(null, 0).length;
 
     const simulateDrag = (
       list: { props: { onScrollBeginDrag: (e: unknown) => void; onScrollEndDrag: (e: unknown) => void } },
@@ -455,24 +473,8 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
       });
     };
 
-    const flushRaf = () => {
-      const pending = Array.from(rafCallbacks.values());
-      rafCallbacks.clear();
-      for (const cb of pending) cb(0);
-    };
-
     beforeEach(() => {
-      rafId = 0;
-      rafCallbacks = new Map();
       Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
-      rafSpy = jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
-        const id = ++rafId;
-        rafCallbacks.set(id, cb);
-        return id;
-      });
-      cancelRafSpy = jest.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation((id) => {
-        rafCallbacks.delete(id);
-      });
       scrollToOffsetSpy = jest
         .spyOn(FlatList.prototype, 'scrollToOffset')
         .mockImplementation(() => {});
@@ -480,20 +482,31 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
 
     afterEach(() => {
       Object.defineProperty(Platform, 'OS', { configurable: true, value: originalOS });
-      rafSpy.mockRestore();
-      cancelRafSpy.mockRestore();
       scrollToOffsetSpy.mockRestore();
     });
 
-    it('ignores sub-threshold jiggle drags', () => {
+    it('snaps sub-threshold jiggle drags back to the starting item synchronously', () => {
       const feed = renderWithTheme(
         <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
       );
       const list = feed.UNSAFE_getByType(FlatList);
-      const itemHeight = list.props.snapToInterval as number;
+      const itemHeight = getItemHeight(list);
 
       simulateDrag(list, 0, itemHeight * 0.05, -0.1);
-      flushRaf();
+      expect(scrollToOffsetSpy).toHaveBeenCalledWith({
+        offset: 0,
+        animated: true,
+      });
+    });
+
+    it('does not call scrollToOffset on zero-displacement touch or downward pull-to-refresh at index 0', () => {
+      const feed = renderWithTheme(
+        <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
+      );
+      const list = feed.UNSAFE_getByType(FlatList);
+
+      simulateDrag(list, 0, 0, 0);
+      simulateDrag(list, 0, 0, 0.8);
       expect(scrollToOffsetSpy).not.toHaveBeenCalled();
     });
 
@@ -502,43 +515,130 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
         <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
       );
       const list = feed.UNSAFE_getByType(FlatList);
-      const itemHeight = list.props.snapToInterval as number;
+      const itemHeight = getItemHeight(list);
 
       simulateDrag(list, itemHeight, itemHeight + itemHeight * 0.08, -0.8);
-      flushRaf();
       expect(scrollToOffsetSpy).toHaveBeenCalledWith({
         offset: itemHeight * 2,
         animated: true,
       });
     });
 
-    it('does not advance on downward pull-to-refresh flick at index 0 using Android positive velocity sign', () => {
+    it('advances one video on moderate >=15% upward drag (38% drag case)', () => {
       const feed = renderWithTheme(
         <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
       );
       const list = feed.UNSAFE_getByType(FlatList);
+      const itemHeight = getItemHeight(list);
 
-      simulateDrag(list, 0, 0, 0.8);
-      flushRaf();
-      expect(scrollToOffsetSpy).not.toHaveBeenCalled();
-    });
-
-    it('advances one video on moderate >=15% upward drag', () => {
-      const feed = renderWithTheme(
-        <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
-      );
-      const list = feed.UNSAFE_getByType(FlatList);
-      const itemHeight = list.props.snapToInterval as number;
-
-      simulateDrag(list, 0, itemHeight * 0.2, -0.05);
-      flushRaf();
+      simulateDrag(list, 0, itemHeight * 0.38, -0.05);
       expect(scrollToOffsetSpy).toHaveBeenCalledWith({
         offset: itemHeight,
         animated: true,
       });
     });
 
-    it('cancels queued snap frame when feedKey changes before rAF flushes', () => {
+    it('snaps multi-page drag to nearest rounded item offset clamped to bounds', () => {
+      const feed = renderWithTheme(
+        <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
+      );
+      const list = feed.UNSAFE_getByType(FlatList);
+      const itemHeight = getItemHeight(list);
+
+      simulateDrag(list, 0, itemHeight * 2.4, -0.5);
+      expect(scrollToOffsetSpy).toHaveBeenLastCalledWith({
+        offset: itemHeight * 2,
+        animated: true,
+      });
+
+      simulateDrag(list, 0, itemHeight * 5, -0.5);
+      expect(scrollToOffsetSpy).toHaveBeenLastCalledWith({
+        offset: itemHeight * 2,
+        animated: true,
+      });
+    });
+
+    it('self-heals off-grid momentum landing once and ignores aligned or dragging events', () => {
+      const feed = renderWithTheme(
+        <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
+      );
+      const list = feed.UNSAFE_getByType(FlatList);
+      const itemHeight = getItemHeight(list);
+
+      simulateDrag(list, 0, itemHeight * 0.38, -0.05);
+      scrollToOffsetSpy.mockClear();
+
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: itemHeight * 0.45 } } });
+      expect(scrollToOffsetSpy).toHaveBeenCalledTimes(1);
+      expect(scrollToOffsetSpy).toHaveBeenCalledWith({
+        offset: itemHeight,
+        animated: true,
+      });
+
+      scrollToOffsetSpy.mockClear();
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: itemHeight * 0.45 } } });
+      expect(scrollToOffsetSpy).not.toHaveBeenCalled();
+
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: itemHeight + 1 } } });
+      expect(scrollToOffsetSpy).not.toHaveBeenCalled();
+
+      list.props.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: itemHeight } } });
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: itemHeight + 50 } } });
+      expect(scrollToOffsetSpy).not.toHaveBeenCalled();
+
+      list.props.onScrollEndDrag({
+        nativeEvent: { contentOffset: { y: itemHeight }, velocity: { y: 0 } },
+      });
+      scrollToOffsetSpy.mockClear();
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: itemHeight + 50 } } });
+      expect(scrollToOffsetSpy).toHaveBeenCalledWith({
+        offset: itemHeight,
+        animated: true,
+      });
+    });
+
+    it('snaps mid-transition downward release with endY > 0 to index 0 and no-ops for single-video feed', () => {
+      const feed = renderWithTheme(
+        <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2'), makeVideo('s-3')]} />,
+      );
+      const list = feed.UNSAFE_getByType(FlatList);
+      const itemHeight = getItemHeight(list);
+
+      simulateDrag(list, itemHeight * 0.4, itemHeight * 0.4, 0.5);
+      expect(scrollToOffsetSpy).toHaveBeenCalledWith({
+        offset: 0,
+        animated: true,
+      });
+
+      scrollToOffsetSpy.mockClear();
+      feed.rerender(<VerticalVideoFeed videos={[makeVideo('only-1')]} />);
+      simulateDrag(list, 0, itemHeight * 0.3, -0.5);
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: itemHeight * 0.3 } } });
+      expect(scrollToOffsetSpy).not.toHaveBeenCalled();
+    });
+
+    it('re-aligns video 0 to offset 0 (not headerHeight) when headerHeight changes on mount', () => {
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+      try {
+        const feed = renderWithTheme(
+          <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2')]} />,
+        );
+        scrollToOffsetSpy.mockClear();
+        feed.rerender(
+          <VerticalVideoFeed videos={[makeVideo('s-1'), makeVideo('s-2')]} headerHeight={120} />,
+        );
+        for (const cb of rafCallbacks) cb(0);
+        expect(scrollToOffsetSpy).toHaveBeenCalledWith({ offset: 0, animated: false });
+      } finally {
+        rafSpy.mockRestore();
+      }
+    });
+
+    it('resets pending snap state on feedKey change without re-snapping afterward', () => {
       const feed = renderWithTheme(
         <VerticalVideoFeed
           feedKey="for-you"
@@ -546,9 +646,9 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
         />,
       );
       const list = feed.UNSAFE_getByType(FlatList);
-      const itemHeight = list.props.snapToInterval as number;
+      const itemHeight = getItemHeight(list);
 
-      simulateDrag(list, 0, itemHeight * 0.2, -0.05);
+      simulateDrag(list, 0, itemHeight * 0.38, -0.05);
       scrollToOffsetSpy.mockClear();
 
       feed.rerender(
@@ -557,9 +657,11 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
           videos={[makeVideo('t-1'), makeVideo('t-2'), makeVideo('t-3')]}
         />,
       );
-      flushRaf();
       expect(scrollToOffsetSpy).toHaveBeenCalledWith({ offset: 0, animated: false });
-      expect(scrollToOffsetSpy).not.toHaveBeenCalledWith({ offset: itemHeight, animated: true });
+      scrollToOffsetSpy.mockClear();
+
+      list.props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { y: 0 } } });
+      expect(scrollToOffsetSpy).not.toHaveBeenCalled();
     });
   });
 });

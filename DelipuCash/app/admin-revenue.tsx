@@ -517,6 +517,8 @@ const styles = StyleSheet.create({
   },
   chip: {
     minHeight: COMPONENT_SIZE.touchTarget,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.full,

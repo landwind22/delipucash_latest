@@ -91,16 +91,25 @@ export function resolveAndroidDragSnapTarget(
   if (itemCount <= 1 || itemHeight <= 0) return null;
   const dy = endY - startY;
   const scrollVelocityY = -velocityY;
+  const baseIndex = Math.max(0, Math.min(itemCount - 1, Math.round(startY / itemHeight)));
+
   const distanceTriggered = Math.abs(dy) >= itemHeight * ANDROID_DRAG_SNAP_DISTANCE_RATIO;
   const velocityTriggered = Math.abs(scrollVelocityY) >= ANDROID_DRAG_SNAP_VELOCITY;
-  if (!distanceTriggered && !velocityTriggered) return null;
 
-  const baseIndex = Math.max(0, Math.min(itemCount - 1, Math.round(startY / itemHeight)));
+  if (!distanceTriggered && !velocityTriggered) {
+    if (baseIndex === 0 && endY <= 0) return null;
+    const alignedOffset = baseIndex * itemHeight;
+    return Math.abs(endY - alignedOffset) > 1 ? baseIndex : null;
+  }
+
   const direction = distanceTriggered ? (dy > 0 ? 1 : -1) : (scrollVelocityY > 0 ? 1 : -1);
-  if (baseIndex === 0 && dy <= 0 && direction < 0) return null;
+  if (baseIndex === 0 && endY <= 0 && direction < 0) return null;
 
-  const targetIndex = Math.max(0, Math.min(itemCount - 1, baseIndex + direction));
-  return targetIndex !== baseIndex ? targetIndex : null;
+  const rawTarget =
+    Math.abs(dy) >= itemHeight ? Math.round(endY / itemHeight) : baseIndex + direction;
+  const targetIndex = Math.max(0, Math.min(itemCount - 1, rawTarget));
+  const targetOffset = targetIndex * itemHeight;
+  return Math.abs(endY - targetOffset) > 1 ? targetIndex : null;
 }
 
 /** FlatList optimization settings - tuned for TikTok-style vertical video feeds */
@@ -257,7 +266,8 @@ function VerticalVideoFeedComponent({
   const activeVideoIndexRef = useRef(activeVideoIndex);
   const scrollRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragStartOffsetRef = useRef<number | null>(null);
-  const snapFrameRef = useRef<number | null>(null);
+  const isDraggingRef = useRef(false);
+  const pendingSnapRef = useRef<{ index: number; retried: boolean } | null>(null);
   useEffect(() => {
     activeVideoIndexRef.current = activeVideoIndex;
   }, [activeVideoIndex]);
@@ -268,10 +278,6 @@ function VerticalVideoFeedComponent({
         clearTimeout(scrollRetryTimerRef.current);
         scrollRetryTimerRef.current = null;
       }
-      if (snapFrameRef.current !== null) {
-        cancelAnimationFrame(snapFrameRef.current);
-        snapFrameRef.current = null;
-      }
     };
   }, []);
 
@@ -281,7 +287,7 @@ function VerticalVideoFeedComponent({
     if (videos.length === 0) return;
     const index = Math.max(0, Math.min(videos.length - 1, activeVideoIndexRef.current));
     const frame = requestAnimationFrame(() => {
-      flatListRef.current?.scrollToIndex({ index, animated: false });
+      flatListRef.current?.scrollToOffset({ offset: index * itemHeight, animated: false });
     });
     return () => cancelAnimationFrame(frame);
   }, [itemHeight, videos.length]);
@@ -312,11 +318,9 @@ function VerticalVideoFeedComponent({
   useEffect(() => {
     if (feedKey === undefined || prevFeedKeyRef.current === feedKey) return;
     prevFeedKeyRef.current = feedKey;
-    if (snapFrameRef.current !== null) {
-      cancelAnimationFrame(snapFrameRef.current);
-      snapFrameRef.current = null;
-    }
+    isDraggingRef.current = false;
     dragStartOffsetRef.current = null;
+    pendingSnapRef.current = null;
     adDwellTimersRef.current.forEach((timer) => clearTimeout(timer));
     adDwellTimersRef.current.clear();
     flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
@@ -369,6 +373,8 @@ function VerticalVideoFeedComponent({
 
   const handleScrollBeginDrag = useCallback(
     (event: { nativeEvent: { contentOffset: { y: number } } }) => {
+      isDraggingRef.current = true;
+      pendingSnapRef.current = null;
       dragStartOffsetRef.current = event.nativeEvent.contentOffset.y;
     },
     [],
@@ -376,6 +382,7 @@ function VerticalVideoFeedComponent({
 
   const handleScrollEndDrag = useCallback(
     (event: { nativeEvent: { contentOffset: { y: number }; velocity?: { y: number } } }) => {
+      isDraggingRef.current = false;
       if (Platform.OS !== 'android' || dragStartOffsetRef.current === null) {
         dragStartOffsetRef.current = null;
         return;
@@ -390,18 +397,59 @@ function VerticalVideoFeedComponent({
         itemHeight,
         videos.length,
       );
-      if (targetIndex === null) return;
-
-      if (snapFrameRef.current !== null) {
-        cancelAnimationFrame(snapFrameRef.current);
+      if (targetIndex === null) {
+        pendingSnapRef.current = null;
+        return;
       }
-      snapFrameRef.current = requestAnimationFrame(() => {
-        snapFrameRef.current = null;
+
+      pendingSnapRef.current = { index: targetIndex, retried: false };
+      flatListRef.current?.scrollToOffset({
+        offset: targetIndex * itemHeight,
+        animated: !reducedMotionEnabled,
+      });
+    },
+    [videos.length, itemHeight, reducedMotionEnabled],
+  );
+
+  const handleMomentumScrollEnd = useCallback(
+    (event: { nativeEvent: { contentOffset: { y: number } } }) => {
+      if (
+        Platform.OS !== 'android' ||
+        isDraggingRef.current ||
+        videos.length <= 1 ||
+        itemHeight <= 0
+      ) {
+        return;
+      }
+      const offsetY = event.nativeEvent.contentOffset.y;
+      const pending = pendingSnapRef.current;
+      if (pending !== null) {
+        const clampedIndex = Math.max(0, Math.min(videos.length - 1, pending.index));
+        const pendingOffset = clampedIndex * itemHeight;
+        if (Math.abs(offsetY - pendingOffset) <= 2) {
+          pendingSnapRef.current = null;
+          return;
+        }
+        if (!pending.retried) {
+          pendingSnapRef.current = { index: clampedIndex, retried: true };
+          flatListRef.current?.scrollToOffset({
+            offset: pendingOffset,
+            animated: !reducedMotionEnabled,
+          });
+        }
+        return;
+      }
+      const nearestIndex = Math.max(
+        0,
+        Math.min(videos.length - 1, Math.round(offsetY / itemHeight)),
+      );
+      const alignedOffset = nearestIndex * itemHeight;
+      if (Math.abs(offsetY - alignedOffset) > 2) {
         flatListRef.current?.scrollToOffset({
-          offset: targetIndex * itemHeight,
+          offset: alignedOffset,
           animated: !reducedMotionEnabled,
         });
-      });
+      }
     },
     [videos.length, itemHeight, reducedMotionEnabled],
   );
@@ -650,13 +698,13 @@ function VerticalVideoFeedComponent({
       }
       scrollRetryTimerRef.current = setTimeout(() => {
         scrollRetryTimerRef.current = null;
-        flatListRef.current?.scrollToIndex({
-          index: info.index,
+        flatListRef.current?.scrollToOffset({
+          offset: info.index * itemHeight,
           animated: false,
         });
       }, 100);
     },
-    []
+    [itemHeight]
   );
 
   // Animated container style
@@ -684,12 +732,8 @@ function VerticalVideoFeedComponent({
         renderItem={renderItem}
         keyExtractor={keyExtractor}
         getItemLayout={getItemLayout}
-        // Snapping configuration — 2026: Adaptive scroll physics
-        // Note: pagingEnabled is NOT used because it overrides snapToInterval
-        // and snaps to the full viewport height, which misaligns with item offsets
-        // when contentContainerStyle has paddingTop.
-        snapToInterval={itemHeight}
-        snapToAlignment="start"
+        snapToInterval={Platform.OS === 'ios' ? itemHeight : undefined}
+        snapToAlignment={Platform.OS === 'ios' ? 'start' : undefined}
         decelerationRate={reducedMotionEnabled ? 'normal' : 'fast'}
         disableIntervalMomentum={Platform.OS === 'ios'}
         // Viewability configuration
@@ -745,6 +789,7 @@ function VerticalVideoFeedComponent({
         onScroll={handleScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
         onScrollEndDrag={handleScrollEndDrag}
+        onMomentumScrollEnd={handleMomentumScrollEnd}
         scrollEventThrottle={16}
       />
     </Animated.View>

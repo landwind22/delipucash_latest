@@ -147,11 +147,12 @@ export function buildYouTubePlayerHtml(
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <style>
   html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000000; overflow: hidden; pointer-events: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #player-shell { position: fixed; inset: 0; width: 100%; height: 100%; }
   #player, iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; touch-action: none; -webkit-user-select: none; user-select: none; }
 </style>
 </head>
-<body>
-<div id="player"></div>
+<body aria-hidden="true" inert>
+<div id="player-shell" aria-hidden="true" inert><div id="player"></div></div>
 <script>
   (function () {
     var player = null;
@@ -161,6 +162,25 @@ export function buildYouTubePlayerHtml(
     var desiredVolume = null;
     var pendingSeek = null;
     var progressTimer = null;
+
+    function suppressA11y(el) {
+      if (!el || !el.setAttribute) return;
+      el.setAttribute('aria-hidden', 'true');
+      el.setAttribute('inert', '');
+      el.setAttribute('tabindex', '-1');
+    }
+
+    var shell = document.getElementById('player-shell');
+    if (shell && typeof MutationObserver !== 'undefined') {
+      var observer = new MutationObserver(function () {
+        var iframe = shell.querySelector('iframe');
+        if (iframe) {
+          suppressA11y(iframe);
+          observer.disconnect();
+        }
+      });
+      observer.observe(shell, { childList: true, subtree: true });
+    }
 
     function post(payload) {
       if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -259,6 +279,7 @@ export function buildYouTubePlayerHtml(
           onReady: function () {
             ready = true;
             try {
+              if (player && player.getIframe) suppressA11y(player.getIframe());
               if (desiredVolume !== null) {
                 if (desiredVolume === 0) {
                   player.setVolume(0);
@@ -301,6 +322,9 @@ export function buildYouTubePlayerHtml(
           }
         }
       });
+      try {
+        if (player && player.getIframe) suppressA11y(player.getIframe());
+      } catch (e) {}
     };
 
     var tag = document.createElement('script');
