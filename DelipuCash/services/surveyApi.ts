@@ -120,6 +120,8 @@ async function fetchAndParseWithTimeout(
       abortPromise,
     ]);
     if (skipBodyOnStatus?.(response.status)) {
+      controller.signal.removeEventListener('abort', onControllerAbort);
+      controller.abort();
       return { response, looksJson: false, json: null, skippedBody: true };
     }
     const contentType = response.headers?.get?.('content-type');

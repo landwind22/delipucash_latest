@@ -158,15 +158,19 @@ describe('useSubmitSurvey', () => {
       refreshToken: 'fresh-refresh',
       user: { id: 'u-1' },
     } as never);
+    let firstSignal: AbortSignal | null | undefined;
     try {
       global.fetch = jest
         .fn()
-        .mockResolvedValueOnce({
-          ok: false,
-          status: 401,
-          headers: { get: () => 'application/json' },
-          json: () => new Promise(() => {}),
-        } as unknown as Response)
+        .mockImplementationOnce((_url, init?: RequestInit) => {
+          firstSignal = init?.signal;
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            headers: { get: () => 'application/json' },
+            json: () => new Promise(() => {}),
+          } as unknown as Response);
+        })
         .mockResolvedValueOnce({
           ok: true,
           status: 201,
@@ -176,6 +180,7 @@ describe('useSubmitSurvey', () => {
 
       const result = await surveyApi.submitResponse('s-1', { q1: 'yes' });
 
+      expect(firstSignal?.aborted).toBe(true);
       expect(refreshSpy).toHaveBeenCalledTimes(1);
       expect(result.success).toBe(true);
       expect(result.data?.pointsAwarded).toBe(10);
