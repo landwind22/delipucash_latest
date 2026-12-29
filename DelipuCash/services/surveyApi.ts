@@ -18,16 +18,16 @@ import {
   PaginatedResponse,
 } from "@/types";
 import { useAuthStore } from '@/utils/auth/store';
+import { silentRefresh, isTokenExpiredResponse } from './tokenRefresh';
 
-/** Get current authenticated user ID from auth store */
 const getCurrentUserId = (): string | null =>
   useAuthStore.getState().auth?.user?.id || null;
 
-/** Get current auth token for protected API calls */
 const getAuthToken = (): string | null =>
   useAuthStore.getState().auth?.token || null;
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || "https://delipucash-latest.vercel.app";
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || "https://delipucash-latest.vercel.app";
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 // API Routes
 const SURVEY_ROUTES = {
@@ -68,40 +68,73 @@ export interface SurveySubmissionResult {
   alreadyAttempted?: boolean;
 }
 
-// Helper to fetch JSON with optional auth token
 async function fetchJson<T>(
   path: string,
   init?: RequestInit,
   authToken?: string | null
 ): Promise<ApiResponse<T>> {
   const url = `${API_BASE_URL}${path}`;
-  try {
+  const { headers: initHeaders, ...initRest } = init || {};
+  const safeInitHeaders =
+    initHeaders && typeof initHeaders === 'object' && !Array.isArray(initHeaders)
+      ? (initHeaders as Record<string, string>)
+      : {};
+
+  const doFetch = async (token: string | null) => {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      ...(init?.headers as Record<string, string> || {}),
+      Accept: "application/json",
+      ...safeInitHeaders,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
+    return fetch(url, { ...initRest, headers });
+  };
 
-    // Attach auth token if available
-    if (authToken) {
-      headers["Authorization"] = `Bearer ${authToken}`;
+  try {
+    const initialToken = authToken !== undefined ? authToken : getAuthToken();
+    let response = await doFetch(initialToken);
+
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        response = await doFetch(refreshed.token);
+      }
     }
 
-    const response = await fetch(url, {
-      ...init,
-      headers,
-    });
+    const contentType = response.headers?.get?.('content-type');
+    const looksJson = !contentType || contentType.includes('application/json');
+    const json = looksJson
+      ? await response.json().catch(() => null)
+      : { message: await response.text() };
 
-    const json = await response.json();
+    if (!looksJson || json === null) {
+      return {
+        success: false,
+        data: {} as T,
+        status: response.status,
+        error:
+          (json && typeof json.message === 'string' && json.message.slice(0, 200)) ||
+          `Invalid server response (status ${response.status})`,
+      };
+    }
+
+    if (response.status === 403 && json?.code === 'INVALID_TOKEN') {
+      useAuthStore.getState().setAuth(null);
+    }
 
     if (!response.ok) {
       return {
         success: false,
         data: json as T,
-        error: json?.message || json?.error || `Request failed with status ${response.status}`,
+        status: response.status,
+        error:
+          (typeof json?.message === 'string' && json.message) ||
+          (typeof json?.error === 'string' && json.error) ||
+          `Request failed with status ${response.status}`,
       };
     }
 
-    return { success: true, data: json as T };
+    return { success: true, data: json as T, status: response.status };
   } catch (error) {
     return {
       success: false,
@@ -109,6 +142,13 @@ async function fetchJson<T>(
       error: error instanceof Error ? error.message : "Network error",
     };
   }
+}
+
+function unwrapEnvelope<T>(payload: unknown): T {
+  if (payload && typeof payload === 'object' && !Array.isArray(payload) && 'data' in payload) {
+    return (payload as { data: T }).data;
+  }
+  return payload as T;
 }
 
 // Survey statistics interface
@@ -124,7 +164,7 @@ export interface SurveyStats {
 
 // Survey filter options
 export interface SurveyFilters {
-  status?: "running" | "scheduled" | "completed" | "all";
+  status?: "running" | "upcoming" | "scheduled" | "completed" | "all";
   search?: string;
   sortBy?: "newest" | "oldest" | "reward" | "responses";
   category?: string;
@@ -153,6 +193,9 @@ export interface SurveyAnalytics {
   questionStats: {
     questionId: string;
     questionText: string;
+    questionType?: string;
+    minValue?: number | null;
+    maxValue?: number | null;
     responseDistribution: { option: string; count: number; percentage: number }[];
   }[];
 }
@@ -218,34 +261,38 @@ export const surveyApi = {
     const path = queryString ? `${SURVEY_ROUTES.list}?${queryString}` : SURVEY_ROUTES.list;
 
     const response = await fetchJson<{ data: Survey[]; pagination: any }>(path);
+    const items = response.success ? unwrapEnvelope<Survey[]>(response.data) : [];
 
     return {
       success: response.success,
-      data: response.data?.data || response.data || [],
+      data: Array.isArray(items) ? items : [],
       pagination: response.data?.pagination || { page: 1, limit: 10, total: 0, totalPages: 0 },
       error: response.error,
     };
   },
 
-  /**
-   * Get running (active) surveys
-   */
   async getRunning(): Promise<ApiResponse<Survey[]>> {
-    return fetchJson<Survey[]>(SURVEY_ROUTES.byStatus("running"));
+    const response = await fetchJson<Survey[] | { data: Survey[] }>(SURVEY_ROUTES.byStatus("running"));
+    return {
+      ...response,
+      data: response.success ? unwrapEnvelope<Survey[]>(response.data) ?? [] : [],
+    };
   },
 
-  /**
-   * Get upcoming (scheduled) surveys
-   */
   async getUpcoming(): Promise<ApiResponse<Survey[]>> {
-    return fetchJson<Survey[]>(SURVEY_ROUTES.byStatus("upcoming"));
+    const response = await fetchJson<Survey[] | { data: Survey[] }>(SURVEY_ROUTES.byStatus("upcoming"));
+    return {
+      ...response,
+      data: response.success ? unwrapEnvelope<Survey[]>(response.data) ?? [] : [],
+    };
   },
 
-  /**
-   * Get completed surveys
-   */
   async getCompleted(): Promise<ApiResponse<Survey[]>> {
-    return fetchJson<Survey[]>(SURVEY_ROUTES.byStatus("completed"));
+    const response = await fetchJson<Survey[] | { data: Survey[] }>(SURVEY_ROUTES.byStatus("completed"));
+    return {
+      ...response,
+      data: response.success ? unwrapEnvelope<Survey[]>(response.data) ?? [] : [],
+    };
   },
 
   /**
@@ -276,22 +323,23 @@ export const surveyApi = {
   async submitResponse(
     surveyId: string,
     answers: Record<string, any>,
+    startedAt?: string,
   ): Promise<ApiResponse<SurveySubmissionResult>> {
     return fetchJson<SurveySubmissionResult>(
       SURVEY_ROUTES.submit(surveyId),
       {
         method: "POST",
-        body: JSON.stringify({ responses: answers }),
+        body: JSON.stringify({
+          responses: answers,
+          ...(startedAt ? { startedAt } : {}),
+        }),
       },
       getAuthToken()
     );
   },
 
-  /**
-   * Check if user has already attempted survey
-   */
   async checkAttempt(surveyId: string, userId: string): Promise<ApiResponse<SurveyAttemptStatus>> {
-    return fetchJson<SurveyAttemptStatus>(SURVEY_ROUTES.checkAttempt(surveyId, userId));
+    return fetchJson<SurveyAttemptStatus>(SURVEY_ROUTES.checkAttempt(surveyId, userId), undefined, getAuthToken());
   },
 
   /**
@@ -336,7 +384,9 @@ export const surveyApi = {
    */
   async getResponses(surveyId: string, page: number = 1, limit: number = 20): Promise<PaginatedResponse<SurveyResponse>> {
     const response = await fetchJson<{ data: SurveyResponse[]; pagination: any }>(
-      `${SURVEY_ROUTES.responses(surveyId)}?page=${page}&limit=${limit}`
+      `${SURVEY_ROUTES.responses(surveyId)}?page=${page}&limit=${limit}`,
+      undefined,
+      getAuthToken()
     );
 
     return {
@@ -347,11 +397,16 @@ export const surveyApi = {
     };
   },
 
-  /**
-   * Get survey analytics
-   */
   async getAnalytics(surveyId: string): Promise<ApiResponse<SurveyAnalytics>> {
-    return fetchJson<SurveyAnalytics>(SURVEY_ROUTES.analytics(surveyId));
+    const response = await fetchJson<SurveyAnalytics | { data: SurveyAnalytics }>(
+      SURVEY_ROUTES.analytics(surveyId),
+      undefined,
+      getAuthToken()
+    );
+    return {
+      ...response,
+      data: response.success ? unwrapEnvelope<SurveyAnalytics>(response.data) : (response.data as SurveyAnalytics),
+    };
   },
 
   /**
@@ -383,24 +438,48 @@ export const surveyApi = {
     } as unknown as Blob);
 
     const url = `${API_BASE_URL}${SURVEY_ROUTES.importPreview}`;
-    try {
-      const response = await fetch(url, {
+    const doUpload = (authTok: string) =>
+      fetch(url, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${token}`,
-          // Do NOT set Content-Type for FormData — fetch sets it with boundary
+          Authorization: `Bearer ${authTok}`,
         },
         body: formData,
       });
-      const json = await response.json();
+
+    try {
+      let response = await doUpload(token);
+      if (isTokenExpiredResponse(response.status)) {
+        const refreshed = await silentRefresh();
+        if (refreshed) {
+          response = await doUpload(refreshed.token);
+        }
+      }
+      const contentType = response.headers?.get?.('content-type');
+      const looksJson = !contentType || contentType.includes('application/json');
+      const json = looksJson
+        ? await response.json().catch(() => null)
+        : { message: await response.text() };
+      if (response.status === 403 && json?.code === 'INVALID_TOKEN') {
+        useAuthStore.getState().setAuth(null);
+      }
+      if (!looksJson || json === null) {
+        return {
+          success: false,
+          data: {} as ServerImportPreviewResponse,
+          status: response.status,
+          error: `Invalid server response (status ${response.status})`,
+        };
+      }
       if (!response.ok) {
         return {
           success: false,
           data: json as ServerImportPreviewResponse,
+          status: response.status,
           error: json?.message || json?.error || `Import failed with status ${response.status}`,
         };
       }
-      return { success: true, data: json as ServerImportPreviewResponse };
+      return { success: true, data: json as ServerImportPreviewResponse, status: response.status };
     } catch (error) {
       return {
         success: false,

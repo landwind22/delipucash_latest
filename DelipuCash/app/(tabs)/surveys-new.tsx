@@ -59,6 +59,9 @@ import { useAuth, useAuthModal } from "@/utils/auth";
 import { useSearch } from "@/hooks/useSearch";
 import { Survey, Ad, UserRole } from "@/types";
 import { useSurveyUIStore } from "@/store/SurveyUIStore";
+import { useSurveyBuilderStore } from "@/store/SurveyBuilderStore";
+import { builderHasUserContent } from "@/utils/surveyBuilderDraft";
+import type { ParsedImport } from "@/components/survey/ImportWizard";
 import {
   BORDER_WIDTH,
   COMPONENT_SIZE,
@@ -110,43 +113,6 @@ import { useResponsiveLayout, FONT_SCALE } from "@/hooks/useResponsiveLayout";
 // MEMOIZED COMPONENTS
 // ============================================================================
 
-interface MemoizedSurveyItemProps {
-  survey: Survey;
-  onPressById: (id: string) => void;
-  isOwner: boolean;
-  onViewResponsesById: (id: string) => void;
-  variant?: 'compact' | undefined;
-  index: number;
-  isTablet: boolean;
-}
-
-const MemoizedSurveyItem = memo(({
-  survey,
-  onPressById,
-  isOwner,
-  onViewResponsesById,
-  variant,
-  index,
-  isTablet,
-}: MemoizedSurveyItemProps) => (
-  <View
-    style={[styles.surveyCardWrapper, isTablet && styles.surveyCardWrapperTablet]}
-  >
-    <SurveyCard
-      survey={survey}
-      onPressById={onPressById}
-      isOwner={isOwner}
-      onViewResponsesById={onViewResponsesById}
-      variant={variant}
-      index={index}
-    />
-  </View>
-));
-MemoizedSurveyItem.displayName = 'MemoizedSurveyItem';
-
-/**
- * Memoized item separator to prevent recreation on every render
- */
 const MemoizedItemSeparator = memo(function ItemSeparator() {
   return <View style={{ height: SPACING.md }} />;
 });
@@ -286,6 +252,7 @@ export default function SurveysScreen(): React.ReactElement {
     isLoading: loadingRunning,
     isError: isErrorRunning,
     error: errorRunning,
+    fetchStatus: fetchStatusRunning,
     refetch: refetchRunning,
   } = useRunningSurveys();
   const {
@@ -293,6 +260,7 @@ export default function SurveysScreen(): React.ReactElement {
     isLoading: loadingUpcoming,
     isError: isErrorUpcoming,
     error: errorUpcoming,
+    fetchStatus: fetchStatusUpcoming,
     refetch: refetchUpcoming,
   } = useUpcomingSurveys();
   const {
@@ -300,6 +268,7 @@ export default function SurveysScreen(): React.ReactElement {
     isLoading: loadingCompleted,
     isError: isErrorCompleted,
     error: errorCompleted,
+    fetchStatus: fetchStatusCompleted,
     refetch: refetchCompleted,
   } = useCompletedSurveys();
   const { data: unreadCount } = useUnreadNotificationCount(isAuthenticated ?? undefined);
@@ -316,7 +285,7 @@ export default function SurveysScreen(): React.ReactElement {
     });
   }, [runningSurveys, upcomingSurveys, completedSurveys, auth?.user?.id]);
   const loadingMy = loadingRunning || loadingUpcoming || loadingCompleted;
-  const isErrorMy = isErrorRunning && isErrorUpcoming && isErrorCompleted;
+  const isErrorMy = (isErrorRunning || isErrorUpcoming || isErrorCompleted) && mySurveys.length === 0;
 
   const isLoading = useMemo(() => {
     switch (activeTab) {
@@ -345,8 +314,42 @@ export default function SurveysScreen(): React.ReactElement {
     }
   }, [activeTab, isErrorMy, isErrorRunning, isErrorUpcoming, isErrorCompleted, errorRunning, errorUpcoming, errorCompleted]);
 
-  const isTabError = Boolean(activeError);
-  const tabErrorMessage = activeError instanceof Error ? activeError.message : undefined;
+  const isTabPaused = useMemo(() => {
+    switch (activeTab) {
+      case 'my-surveys':
+        return (
+          (fetchStatusRunning === 'paused' ||
+            fetchStatusUpcoming === 'paused' ||
+            fetchStatusCompleted === 'paused') &&
+          mySurveys.length === 0
+        );
+      case 'discover':
+      case 'running':
+        return fetchStatusRunning === 'paused' && runningSurveys.length === 0;
+      case 'upcoming':
+        return fetchStatusUpcoming === 'paused' && upcomingSurveys.length === 0;
+      case 'completed':
+        return fetchStatusCompleted === 'paused' && completedSurveys.length === 0;
+      default:
+        return false;
+    }
+  }, [
+    activeTab,
+    fetchStatusRunning,
+    fetchStatusUpcoming,
+    fetchStatusCompleted,
+    mySurveys.length,
+    runningSurveys.length,
+    upcomingSurveys.length,
+    completedSurveys.length,
+  ]);
+
+  const isTabError = Boolean(activeError) || isTabPaused;
+  const tabErrorMessage = isTabPaused
+    ? 'You appear to be offline. Reconnect and tap Retry to load surveys.'
+    : activeError instanceof Error
+      ? activeError.message
+      : undefined;
 
   const { shouldShowAds } = useShouldShowAds();
   const { dismissedAdIds, blockedAdvertisers } = useAdUIStore(
@@ -469,42 +472,32 @@ export default function SurveysScreen(): React.ReactElement {
   ], [mySurveys.length, runningSurveys.length, upcomingSurveys.length, completedSurveys.length]);
 
   const currentSurveys = useMemo(() => {
-    let surveys: Survey[] = [];
-    
+    if (isSearching) {
+      return searchedSurveys;
+    }
+
     switch (activeTab) {
       case 'my-surveys':
-        surveys = mySurveys;
-        break;
+        return mySurveys;
       case 'running':
-        surveys = runningSurveys;
-        break;
+        return runningSurveys;
       case 'upcoming':
-        surveys = upcomingSurveys;
-        break;
+        return upcomingSurveys;
       case 'completed':
-        surveys = completedSurveys;
-        break;
+        return completedSurveys;
       case 'discover':
-        // Discover shows featured/popular surveys — deterministic sort by reward desc
-        surveys = [...runningSurveys]
+        return [...runningSurveys]
           .sort((a, b) => (b.rewardAmount || 0) - (a.rewardAmount || 0))
           .slice(0, 10);
-        break;
+      default:
+        return [];
     }
-
-    // Apply search filter — Set-based O(n) lookup
-    if (isSearching) {
-      const searchedIds = new Set(searchedSurveys.map((s) => s.id));
-      return surveys.filter((s) => searchedIds.has(s.id));
-    }
-
-    return surveys;
   }, [activeTab, mySurveys, runningSurveys, upcomingSurveys, completedSurveys, isSearching, searchedSurveys]);
 
   const listData: ListItem[] = useMemo(() => {
     const items: ListItem[] = [];
 
-    if (isLoading) {
+    if (isLoading && !isTabPaused) {
       for (let i = 0; i < 3; i++) {
         items.push({ type: 'skeleton', key: `skeleton-${i}` });
       }
@@ -581,7 +574,7 @@ export default function SurveysScreen(): React.ReactElement {
     }
 
     return items;
-  }, [currentSurveys, isLoading, isTabError, isGridMode, surveyAds, bannerAds, featuredAds]);
+  }, [currentSurveys, isLoading, isTabPaused, isTabError, isGridMode, surveyAds, bannerAds, featuredAds]);
 
   useEffect(() => {
     return () => {
@@ -653,16 +646,18 @@ export default function SurveysScreen(): React.ReactElement {
       const currentY = e.nativeEvent.contentOffset.y;
       const dy = currentY - lastScrollY.current;
 
-      if (dy > 10 && currentY > 100) {
-        fabTranslateY.value = withTiming(120, { duration: 200 });
-      } else if (dy < -10) {
-        fabTranslateY.value = withTiming(0, { duration: 200 });
+      if (!prefersReducedMotion) {
+        if (dy > 10 && currentY > 100) {
+          fabTranslateY.value = withTiming(120, { duration: 200 });
+        } else if (dy < -10) {
+          fabTranslateY.value = withTiming(0, { duration: 200 });
+        }
       }
 
       lastScrollY.current = currentY;
       scrollOffsets.current[activeTab] = currentY;
     },
-    [fabTranslateY, activeTab]
+    [fabTranslateY, activeTab, prefersReducedMotion]
   );
 
   const handleAdClick = useCallback((ad: Ad) => {
@@ -743,14 +738,27 @@ export default function SurveysScreen(): React.ReactElement {
     } as Href);
   }, []);
 
-  // Import completion handler
-  const handleImportComplete = useCallback((data: { questions: any[] }) => {
+  const handleImportComplete = useCallback((data: ParsedImport) => {
     setShowImportWizard(false);
-    // Store questions temporarily and navigate
-    router.push({
-      pathname: "/create-survey",
-      params: { importedQuestions: JSON.stringify(data.questions) },
-    } as Href);
+    const applyImport = () => {
+      const builder = useSurveyBuilderStore.getState();
+      if (data.title) builder.setSurveyTitle(data.title);
+      if (data.description) builder.setSurveyDescription(data.description);
+      builder.loadQuestions(data.questions as Parameters<typeof builder.loadQuestions>[0]);
+      router.push("/create-survey" as Href);
+    };
+    if (builderHasUserContent(useSurveyBuilderStore.getState().questions)) {
+      Alert.alert(
+        'Replace current draft?',
+        'Importing this file will replace the questions you have started.',
+        [
+          { text: 'Keep mine', style: 'cancel' },
+          { text: 'Replace', style: 'destructive', onPress: applyImport },
+        ]
+      );
+      return;
+    }
+    applyImport();
   }, []);
 
   // Render list item — enhanced with WCAG 2.2 AA accessibility
@@ -762,15 +770,22 @@ export default function SurveysScreen(): React.ReactElement {
         const survey = item.data as Survey;
         const isOwner = auth?.user?.id === survey.userId;
         return (
-          <MemoizedSurveyItem
-            survey={survey}
-            onPressById={handleSurveyPressById}
-            isOwner={isOwner}
-            onViewResponsesById={handleViewResponsesById}
-            variant={cardViewStyle === 'compact' ? 'compact' : undefined}
-            index={item.surveyIndex ?? 0}
-            isTablet={isTablet}
-          />
+          <View
+            style={
+              isGridMode
+                ? { flex: 1, maxWidth: `${100 / Math.max(1, layout.gridColumns)}%`, paddingHorizontal: SPACING.xs }
+                : styles.surveyCardWrapper
+            }
+          >
+            <SurveyCard
+              survey={survey}
+              onPressById={handleSurveyPressById}
+              isOwner={isOwner}
+              onViewResponsesById={handleViewResponsesById}
+              variant={cardViewStyle === 'compact' ? 'compact' : undefined}
+              index={item.surveyIndex ?? 0}
+            />
+          </View>
         );
 
       case 'ad': {
@@ -913,6 +928,42 @@ export default function SurveysScreen(): React.ReactElement {
         return <SurveyCardSkeleton variant={cardViewStyle === 'compact' ? 'compact' : 'detailed'} />;
 
       case 'empty':
+        if (isSearching) {
+          return (
+            <View
+              style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+            >
+              <View style={styles.emptySummary} accessible accessibilityRole="summary">
+                <Search size={48} color={colors.textMuted} strokeWidth={1.5} accessible={false} />
+                <Text
+                  style={[styles.emptyTitle, { color: colors.text }]}
+                  maxFontSizeMultiplier={FONT_SCALE.heading}
+                >
+                  No matching surveys
+                </Text>
+                <Text
+                  style={[styles.emptySubtitle, { color: colors.textMuted }]}
+                  maxFontSizeMultiplier={FONT_SCALE.body}
+                >
+                  No surveys match &ldquo;{search}&rdquo;. Try a different keyword.
+                </Text>
+              </View>
+              <Pressable
+                onPress={clearSearch}
+                style={[styles.emptyCta, styles.emptyCtaStandalone, { backgroundColor: colors.primary }]}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+              >
+                <Text
+                  style={[styles.emptyCtaText, { color: colors.primaryText }]}
+                  maxFontSizeMultiplier={FONT_SCALE.button}
+                >
+                  Clear search
+                </Text>
+              </Pressable>
+            </View>
+          );
+        }
         return (
           <View
             style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}
@@ -1005,8 +1056,12 @@ export default function SurveysScreen(): React.ReactElement {
     handleDismissAdById,
     onRefresh,
     tabErrorMessage,
-    isTablet,
+    isGridMode,
+    layout.gridColumns,
     cardViewStyle,
+    isSearching,
+    search,
+    clearSearch,
   ]);
 
   const gridFooterAd = isGridMode ? (featuredAds[0] ?? surveyAds[0] ?? null) : null;
@@ -1035,16 +1090,26 @@ export default function SurveysScreen(): React.ReactElement {
   // List header rendered via memoized callback
   const ListHeader = useMemo(() => (
     <View style={styles.listHeader}>
-      {/* Search Feedback */}
       {isSearching && (
         <View style={styles.searchFeedback}>
-          <Text style={[styles.searchFeedbackText, { color: colors.textMuted }]}>
+          <Text
+            style={[styles.searchFeedbackText, { color: colors.textMuted }]}
+            maxFontSizeMultiplier={FONT_SCALE.body}
+          >
             {searchHasNoResults
               ? `No surveys found for "${search}"`
               : `Found ${currentSurveys.length} survey${currentSurveys.length !== 1 ? 's' : ''}`}
           </Text>
-          <Pressable onPress={clearSearch} accessibilityRole="button" accessibilityLabel="Clear search">
-            <Text style={[styles.clearSearchText, { color: colors.primary }]}>
+          <Pressable
+            onPress={clearSearch}
+            style={styles.clearSearchBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Clear search"
+          >
+            <Text
+              style={[styles.clearSearchText, { color: colors.primary }]}
+              maxFontSizeMultiplier={FONT_SCALE.button}
+            >
               Clear
             </Text>
           </Pressable>
@@ -1249,7 +1314,8 @@ export default function SurveysScreen(): React.ReactElement {
           style={[styles.sectionTitle, { color: colors.text }]}
           maxFontSizeMultiplier={FONT_SCALE.body}
         >
-          {activeTab === 'my-surveys' ? 'Your Surveys' :
+          {isSearching ? 'Search Results' :
+           activeTab === 'my-surveys' ? 'Your Surveys' :
            activeTab === 'discover' ? 'Featured Surveys' :
            activeTab === 'running' ? 'Active Surveys' :
            activeTab === 'completed' ? 'Completed Surveys' :
@@ -1426,14 +1492,6 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.sm,
     marginBottom: SPACING.md,
   },
-
-  // Header (kept for reference / reuse)
-  header: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    marginBottom: SPACING.lg,
-  },
   headerTitleSection: {
     flex: 1,
   },
@@ -1473,6 +1531,14 @@ const styles = StyleSheet.create({
   searchFeedbackText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    flex: 1,
+  },
+  clearSearchBtn: {
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: SPACING.sm,
   },
   clearSearchText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -1552,7 +1618,7 @@ const styles = StyleSheet.create({
   tab: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 44,
+    minHeight: COMPONENT_SIZE.touchTarget,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.lg,
@@ -1614,12 +1680,8 @@ const styles = StyleSheet.create({
   surveyCardWrapper: {
     flex: 1,
   },
-  surveyCardWrapperTablet: {
-    flex: 0.5,
-    paddingHorizontal: SPACING.xs,
-  },
   gridRow: {
-    justifyContent: "space-between",
+    justifyContent: "flex-start",
   },
 
   // Ad Card Wrapper — consistent container for all ad types

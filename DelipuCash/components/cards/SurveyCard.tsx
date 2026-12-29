@@ -58,6 +58,8 @@ import { Survey } from '@/types';
 import { triggerHaptic } from '@/utils/quiz-utils';
 import { useReducedMotion } from '@/utils/accessibility';
 import { useRewardConfig, formatRespondentSurveyReward } from '@/services/configHooks';
+import { estimateSurveyMinutes } from '@/utils/conditionalLogic';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
 export interface SurveyCardProps {
   /** Survey data object */
@@ -115,14 +117,26 @@ function SurveyCardComponent({
   );
   const rewardLabel = isOwner ? formatCurrency(survey.rewardAmount || 0) : respondentRewardLabel;
 
-  const progress = useMemo(() => {
-    return survey.maxResponses
-      ? ((survey.totalResponses || 0) / survey.maxResponses) * 100
-      : 0;
-  }, [survey.maxResponses, survey.totalResponses]);
+  const responseCount =
+    survey.responsesCount ?? survey.totalResponses ?? survey.responsesSubmitted ?? 0;
 
-  const isScheduled = survey.status === 'scheduled';
-  const isCompleted = survey.status === 'completed';
+  const hasResponseCap = typeof survey.maxResponses === 'number' && survey.maxResponses > 0;
+  const progress = useMemo(() => {
+    return hasResponseCap ? (responseCount / (survey.maxResponses as number)) * 100 : 0;
+  }, [hasResponseCap, responseCount, survey.maxResponses]);
+
+  const derivedStatus = useMemo(() => {
+    if (survey.status) return survey.status;
+    const now = Date.now();
+    const start = new Date(survey.startDate).getTime();
+    const end = new Date(survey.endDate).getTime();
+    if (Number.isFinite(end) && end < now) return 'completed';
+    if (Number.isFinite(start) && start > now) return 'scheduled';
+    return 'running';
+  }, [survey.status, survey.startDate, survey.endDate]);
+
+  const isScheduled = derivedStatus === 'scheduled';
+  const isCompleted = derivedStatus === 'completed';
 
   // 2026: Urgency-aware state — surfaces time-sensitive surveys
   const isUrgent = useMemo(() => {
@@ -172,12 +186,10 @@ function SurveyCardComponent({
   }, [isScheduled, survey.startDate, survey.endDate]);
 
   const questionsCount = useMemo(() => {
-    return survey.uploads?.length || 4;
-  }, [survey.uploads]);
+    return survey.questionsCount ?? survey.uploads?.length ?? 0;
+  }, [survey.questionsCount, survey.uploads]);
 
-  const estimatedTime = useMemo(() => {
-    return Math.max(2, Math.ceil(questionsCount * 0.5));
-  }, [questionsCount]);
+  const estimatedTime = useMemo(() => estimateSurveyMinutes(questionsCount), [questionsCount]);
 
   // 2026: Spring-physics depth interaction with press overlay
   const animatedStyle = useAnimatedStyle(() => {
@@ -313,29 +325,36 @@ function SurveyCardComponent({
         </View>
 
         {/* Title */}
-        <Text style={[styles.title, { color: colors.text }, variant === 'compact' && styles.titleCompact]} numberOfLines={2}>
+        <Text
+          style={[styles.title, { color: colors.text }, variant === 'compact' && styles.titleCompact]}
+          numberOfLines={2}
+          maxFontSizeMultiplier={FONT_SCALE.heading}
+        >
           {survey.title}
         </Text>
 
         {/* Description (not in compact mode) */}
         {variant !== 'compact' && survey.description && (
-          <Text style={[styles.description, { color: colors.textSecondary }]} numberOfLines={2}>
+          <Text
+            style={[styles.description, { color: colors.textSecondary }]}
+            numberOfLines={2}
+            maxFontSizeMultiplier={FONT_SCALE.body}
+          >
             {survey.description}
           </Text>
         )}
 
-        {/* 2026 Enhanced Progress with state-aware colors + glow tip */}
-        {!isScheduled && showStats && (
+        {!isScheduled && showStats && hasResponseCap && (
           <View style={styles.progressSection}>
             <View style={styles.progressHeader}>
-              <Text style={[styles.progressLabel, { color: colors.textMuted }]}>Progress</Text>
+              <Text style={[styles.progressLabel, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>Progress</Text>
               <View style={styles.progressValueRow}>
-                <Text style={[styles.progressValue, { color: colors.text }]}>
-                  {survey.totalResponses || 0}
+                <Text style={[styles.progressValue, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                  {responseCount}
                 </Text>
-                <Text style={[styles.progressDivider, { color: colors.textMuted }]}>/</Text>
-                <Text style={[styles.progressTotal, { color: colors.textMuted }]}>
-                  {survey.maxResponses || 0}
+                <Text style={[styles.progressDivider, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>/</Text>
+                <Text style={[styles.progressTotal, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                  {survey.maxResponses}
                 </Text>
               </View>
             </View>
@@ -353,20 +372,26 @@ function SurveyCardComponent({
           </View>
         )}
 
-        {/* 2026 Meta chips with generous touch targets */}
         <View style={styles.metaGrid}>
           <View style={[styles.metaItem, { backgroundColor: withAlpha(colors.text, 0.04) }]}>
             <Clock size={12} color={colors.textMuted} strokeWidth={2} />
-            <Text style={[styles.metaText, { color: colors.textSecondary }]}>{getTimeRemaining()}</Text>
+            <Text style={[styles.metaText, { color: colors.textSecondary }]} maxFontSizeMultiplier={FONT_SCALE.body}>{getTimeRemaining()}</Text>
           </View>
           <View style={[styles.metaItem, { backgroundColor: withAlpha(colors.text, 0.04) }]}>
             <FileText size={12} color={colors.textMuted} strokeWidth={2} />
-            <Text style={[styles.metaText, { color: colors.textSecondary }]}>{questionsCount} Q</Text>
+            <Text style={[styles.metaText, { color: colors.textSecondary }]} maxFontSizeMultiplier={FONT_SCALE.body}>{questionsCount} Q</Text>
           </View>
           <View style={[styles.metaItem, { backgroundColor: withAlpha(colors.text, 0.04) }]}>
             <Users size={12} color={colors.textMuted} strokeWidth={2} />
-            <Text style={[styles.metaText, { color: colors.textSecondary }]}>~{estimatedTime} min</Text>
+            <Text style={[styles.metaText, { color: colors.textSecondary }]} maxFontSizeMultiplier={FONT_SCALE.body}>~{estimatedTime} min</Text>
           </View>
+          {!isScheduled && showStats && !hasResponseCap && (
+            <View style={[styles.metaItem, { backgroundColor: withAlpha(colors.text, 0.04) }]}>
+              <Text style={[styles.metaText, { color: colors.textSecondary }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                {responseCount} {responseCount === 1 ? 'response' : 'responses'}
+              </Text>
+            </View>
+          )}
         </View>
 
         {canViewResponses && variant !== 'compact' && (
@@ -385,11 +410,11 @@ function SurveyCardComponent({
               },
             ]}
             accessibilityRole="button"
-            accessibilityLabel={`View ${survey.totalResponses || 0} responses for ${survey.title}`}
+            accessibilityLabel={`View ${responseCount} responses for ${survey.title}`}
           >
             <BarChart3 size={16} color={colors.info} strokeWidth={2} />
-            <Text style={[styles.viewResponsesText, { color: colors.info }]}>
-              View Responses ({survey.totalResponses || 0})
+            <Text style={[styles.viewResponsesText, { color: colors.info }]} maxFontSizeMultiplier={FONT_SCALE.button}>
+              View Responses ({responseCount})
             </Text>
             <ChevronRight size={14} color={colors.info} strokeWidth={2} />
           </Pressable>
@@ -399,17 +424,17 @@ function SurveyCardComponent({
         {variant !== 'compact' && (
           <View style={[styles.footer, { borderTopColor: withAlpha(colors.border, 0.5) }]}>
             <View style={styles.statsRow}>
-              {!isScheduled && (survey.totalResponses ?? 0) > 0 && (
+              {!isScheduled && hasResponseCap && responseCount > 0 && (
                 <View style={styles.statItem}>
                   <TrendingUp size={12} color={colors.success} strokeWidth={2} />
-                  <Text style={[styles.statText, { color: colors.success }]}>
+                  <Text style={[styles.statText, { color: colors.success }]} maxFontSizeMultiplier={FONT_SCALE.body}>
                     {progressPercent}% filled
                   </Text>
                 </View>
               )}
             </View>
             <View style={[styles.actionHint, { backgroundColor: withAlpha(colors.primary, 0.08) }]}>
-              <Text style={[styles.actionText, { color: colors.primary }]}>
+              <Text style={[styles.actionText, { color: colors.primary }]} maxFontSizeMultiplier={FONT_SCALE.button}>
                 {isOwner ? 'Manage' : isScheduled ? 'Details' : 'Start'}
               </Text>
               <ChevronRight size={14} color={colors.primary} strokeWidth={2.5} />
@@ -612,7 +637,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.lg,
     borderWidth: 1,
     marginTop: SPACING.md,
-    minHeight: 44,
+    minHeight: 48,
   },
   viewResponsesText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,

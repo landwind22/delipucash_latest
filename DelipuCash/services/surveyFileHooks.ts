@@ -39,16 +39,22 @@ export function useUploadSurveyFile() {
     Error,
     UseUploadSurveyFileParams
   >({
-    mutationFn: ({ surveyId, questionId, fileUri, fileName, mimeType }) => {
-      abortRef.current = new AbortController();
-      return uploadSurveyFile(surveyId, questionId, fileUri, fileName, mimeType, {
-        onProgress: (event: UploadProgressEvent) => setProgress(event.progress),
-        signal: abortRef.current.signal,
-      });
+    mutationFn: async ({ surveyId, questionId, fileUri, fileName, mimeType }) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      try {
+        return await uploadSurveyFile(surveyId, questionId, fileUri, fileName, mimeType, {
+          onProgress: (event: UploadProgressEvent) => setProgress(event.progress),
+          signal: controller.signal,
+        });
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+      }
     },
     onSuccess: (result, variables) => {
       if (result.success) {
-        // Invalidate any cached file queries for this survey
         queryClient.invalidateQueries({
           queryKey: ['surveyFile', variables.surveyId],
         });
@@ -57,9 +63,6 @@ export function useUploadSurveyFile() {
     },
     onError: () => {
       setProgress(0);
-    },
-    onSettled: () => {
-      abortRef.current = null;
     },
   });
 

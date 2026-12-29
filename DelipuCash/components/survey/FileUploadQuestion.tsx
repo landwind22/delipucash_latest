@@ -9,7 +9,7 @@
  * - Haptic feedback on complete
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -28,7 +28,7 @@ import {
 } from 'lucide-react-native';
 import { SPACING, RADIUS, TYPOGRAPHY, useTheme, withAlpha } from '@/utils/theme';
 import { useUploadSurveyFile, useDeleteSurveyFile } from '@/services/surveyFileHooks';
-import type { SurveyFileUploadResult } from '@/services/surveyFileApi';
+import { ALLOWED_SURVEY_FILE_TYPES, type SurveyFileUploadResult } from '@/services/surveyFileApi';
 
 // ============================================================================
 // TYPES
@@ -86,35 +86,45 @@ export const FileUploadQuestion: React.FC<FileUploadQuestionProps> = ({
 
   const { mutate: deleteFile, isPending: isDeleting } = useDeleteSurveyFile();
 
-  // Surface the in-flight upload state to the parent so it can prevent the user
-  // navigating to the next question (and losing the answer) mid-upload. Always
-  // signal "not uploading" on unmount so a stranded flag can't block the survey.
+  const isUploadingRef = useRef(isUploading);
+  isUploadingRef.current = isUploading;
+  const cancelUploadRef = useRef(cancelUpload);
+  cancelUploadRef.current = cancelUpload;
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  onUploadingChangeRef.current = onUploadingChange;
+  const activeQuestionIdRef = useRef(questionId);
+  activeQuestionIdRef.current = questionId;
+
   useEffect(() => {
-    onUploadingChange?.(isUploading);
-  }, [isUploading, onUploadingChange]);
+    onUploadingChangeRef.current?.(isUploading);
+  }, [isUploading]);
   useEffect(() => {
-    return () => onUploadingChange?.(false);
-  }, [onUploadingChange]);
+    return () => {
+      if (isUploadingRef.current) {
+        cancelUploadRef.current?.();
+      }
+      onUploadingChangeRef.current?.(false);
+    };
+  }, []);
+
+  const prevQuestionIdRef = useRef(questionId);
+  useEffect(() => {
+    if (prevQuestionIdRef.current === questionId) return;
+    prevQuestionIdRef.current = questionId;
+    if (isUploadingRef.current) {
+      cancelUploadRef.current?.();
+    }
+    setUploadedFile(null);
+    setError(null);
+  }, [questionId]);
 
   const handlePickFile = useCallback(async () => {
     setError(null);
+    const requestQuestionId = questionId;
 
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          'application/pdf',
-          'application/msword',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'application/vnd.ms-excel',
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'text/plain',
-          'text/csv',
-          'image/jpeg',
-          'image/png',
-          'image/webp',
-          'image/gif',
-          'application/zip',
-        ],
+        type: ALLOWED_SURVEY_FILE_TYPES,
         copyToCacheDirectory: true,
       });
 
@@ -122,8 +132,6 @@ export const FileUploadQuestion: React.FC<FileUploadQuestionProps> = ({
 
       const file = result.assets[0];
 
-      // Enforce the 25MB cap client-side — otherwise an oversized file uploads
-      // fully before the server rejects it, wasting the respondent's bandwidth.
       if (typeof file.size === 'number' && file.size > MAX_FILE_BYTES) {
         setError(`File is too large (${formatFileSize(file.size)}). Maximum size is 25MB.`);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -135,13 +143,16 @@ export const FileUploadQuestion: React.FC<FileUploadQuestionProps> = ({
       uploadFile(
         {
           surveyId,
-          questionId,
+          questionId: requestQuestionId,
           fileUri: file.uri,
           fileName: file.name,
           mimeType: file.mimeType || 'application/octet-stream',
         },
         {
           onSuccess: (uploadResult) => {
+            if (activeQuestionIdRef.current !== requestQuestionId || uploadResult.cancelled) {
+              return;
+            }
             if (uploadResult.success && uploadResult.data) {
               setUploadedFile(uploadResult.data);
               onFileUploaded(uploadResult.data.id);
@@ -152,16 +163,13 @@ export const FileUploadQuestion: React.FC<FileUploadQuestionProps> = ({
             }
           },
           onError: (err) => {
+            if (activeQuestionIdRef.current !== requestQuestionId) return;
             setError(err.message || 'Upload failed');
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
           },
         },
       );
-    } catch (err: any) {
-      // DocumentPicker cancellation is not an error
-      if (err?.code === 'DOCUMENT_PICKER_CANCELED' || err?.message?.includes('cancel')) {
-        return;
-      }
+    } catch {
       setError('Failed to pick file. Please try again.');
     }
   }, [surveyId, questionId, uploadFile, onFileUploaded]);
@@ -175,7 +183,11 @@ export const FileUploadQuestion: React.FC<FileUploadQuestionProps> = ({
     deleteFile(
       { surveyId, fileId },
       {
-        onSuccess: () => {
+        onSuccess: (result) => {
+          if (!result?.success) {
+            setError(result?.error || 'Failed to delete file');
+            return;
+          }
           setUploadedFile(null);
           onFileDeleted?.();
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -405,6 +417,7 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.md,
+    minHeight: 48,
   },
   retryText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -415,6 +428,10 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs,
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.md,
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   cancelBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,

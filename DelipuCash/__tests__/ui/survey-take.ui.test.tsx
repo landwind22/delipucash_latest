@@ -262,7 +262,11 @@ describe('SurveyAttemptScreen — review & submit', () => {
     expect(submitMutate).toHaveBeenCalledTimes(1);
     // The answer is the option TEXT ("Yes") — not a synthetic "opt_0" id — so it
     // matches conditional-logic rule values and analytics buckets server-side.
-    expect(submitMutate.mock.calls[0][0]).toEqual({ surveyId: 's-1', responses: { q1: 'Yes' } });
+    expect(submitMutate.mock.calls[0][0]).toEqual({
+      surveyId: 's-1',
+      responses: { q1: 'Yes' },
+      startedAt: expect.any(String),
+    });
     // onSuccess → success overlay (stubbed) receives the awarded points.
     expect(screen.getByText('Completed: 500 pts')).toBeOnTheScreen();
   });
@@ -294,6 +298,75 @@ describe('SurveyAttemptScreen — answer encoding', () => {
     expect(submitMutate.mock.calls[0][0]).toEqual({
       surveyId: 's-1',
       responses: { q1: ['Red', 'Blue'] },
+      startedAt: expect.any(String),
     });
+  });
+
+  it('enforces number min/max, accepts 0, converts to number, and strips hidden conditional answers', async () => {
+    await render(
+      makeSurveyDetailQuery(
+        makeSurveyWithQuestions([
+          radio({ id: 'q1', text: 'Want detail?' }),
+          makeUploadSurvey({
+            id: 'q2',
+            text: 'Hidden detail',
+            type: 'text',
+            required: false,
+            conditionalLogic: {
+              logicType: 'all',
+              rules: [{ sourceQuestionId: 'q1', operator: 'equals', value: 'Yes', action: 'show' }],
+            },
+          }),
+          makeUploadSurvey({
+            id: 'q3',
+            text: 'Weekly spend',
+            type: 'number',
+            minValue: 0,
+            maxValue: 100,
+          }),
+        ])
+      )
+    );
+
+    fireEvent.press(screen.getByRole('radio', { name: 'Yes' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.changeText(screen.getByLabelText('Answer for: Hidden detail'), 'Secret');
+    fireEvent.press(screen.getByRole('button', { name: 'Previous' }));
+    fireEvent.press(screen.getByRole('radio', { name: 'No' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Next' }));
+
+    const numInput = screen.getByLabelText('Number input for: Weekly spend');
+    fireEvent.changeText(numInput, '150');
+    expect(screen.getByText('Value must be at most 100.')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Review & Submit' })).toBeDisabled();
+
+    fireEvent.changeText(numInput, '0');
+    expect(screen.queryByText('Value must be at most 100.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Review & Submit' })).toBeEnabled();
+
+    fireEvent.press(screen.getByRole('button', { name: 'Review & Submit' }));
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', { name: 'Submit survey responses' }));
+    });
+
+    expect(submitMutate.mock.calls[0][0]).toEqual({
+      surveyId: 's-1',
+      responses: { q1: 'No', q3: 0 },
+      startedAt: expect.any(String),
+    });
+  });
+
+  it('renders numbered radio buttons for 10-point rating scales', async () => {
+    await render(
+      makeSurveyDetailQuery(
+        makeSurveyWithQuestions([
+          makeUploadSurvey({ id: 'q1', text: 'NPS', type: 'rating', minValue: 1, maxValue: 10 }),
+        ])
+      )
+    );
+    expect(screen.getByRole('radio', { name: 'Rate 1 of 10' })).toBeOnTheScreen();
+    expect(screen.getByRole('radio', { name: 'Rate 10 of 10' })).toBeOnTheScreen();
+    fireEvent.press(screen.getByRole('radio', { name: 'Rate 8 of 10' }));
+    expect(screen.getByRole('button', { name: 'Review & Submit' })).toBeEnabled();
   });
 });

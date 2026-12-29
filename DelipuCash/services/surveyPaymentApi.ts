@@ -15,6 +15,7 @@ import {
   PaymentProvider,
 } from "@/types";
 import { useAuthStore } from "@/utils/auth/store";
+import { silentRefresh, isTokenExpiredResponse } from "./tokenRefresh";
 
 // ============================================================================
 // TYPES & INTERFACES
@@ -125,12 +126,8 @@ export interface SubscriptionStatusResponse {
 // API CONFIGURATION
 // ============================================================================
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || "";
-
-// Validate that API URL is configured
-if (!API_BASE_URL) {
-  console.warn('[SurveyPaymentAPI] EXPO_PUBLIC_API_URL is not configured. API calls will fail.');
-}
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || "https://delipucash-latest.vercel.app";
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 // ============================================================================
 // API ROUTES
@@ -160,26 +157,56 @@ async function fetchJson<T>(
   init?: RequestInit
 ): Promise<ApiResponse<T>> {
   const url = `${API_BASE_URL}${path}`;
-  try {
-    const response = await fetch(url, {
+  const { headers: initHeaders, ...initRest } = init || {};
+  const safeInitHeaders =
+    initHeaders && typeof initHeaders === 'object' && !Array.isArray(initHeaders)
+      ? (initHeaders as Record<string, string>)
+      : {};
+  const doFetch = (overrideAuth?: Record<string, string>) =>
+    fetch(url, {
+      ...initRest,
       headers: {
         "Content-Type": "application/json",
-        ...getAuthHeaders(),
-        ...(init?.headers || {}),
+        Accept: "application/json",
+        ...safeInitHeaders,
+        ...(overrideAuth ?? getAuthHeaders()),
       },
-      ...init,
     });
+  try {
+    let response = await doFetch();
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        response = await doFetch({ Authorization: `Bearer ${refreshed.token}` });
+      }
+    }
 
-    const json = await response.json();
+    const contentType = response.headers?.get?.('content-type');
+    const looksJson = !contentType || contentType.includes('application/json');
+    const json = looksJson
+      ? await response.json().catch(() => null)
+      : { message: await response.text() };
+    if (response.status === 403 && json?.code === 'INVALID_TOKEN') {
+      useAuthStore.getState().setAuth(null);
+    }
+    if (!looksJson || json === null) {
+      return {
+        success: false,
+        data: {} as T,
+        status: response.status,
+        error: `Invalid server response (status ${response.status})`,
+      };
+    }
     if (!response.ok) {
       return {
         success: false,
         data: json as T,
+        status: response.status,
         error: json?.message || json?.error || "Request failed",
       };
     }
 
-    return { success: true, data: json as T };
+    return { success: true, data: json as T, status: response.status };
   } catch (error) {
     return {
       success: false,

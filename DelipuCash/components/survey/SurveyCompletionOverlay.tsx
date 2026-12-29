@@ -56,7 +56,9 @@ import {
   withAlpha,
 } from '@/utils/theme';
 import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
-import { useRewardConfig, pointsToUgx } from '@/services/configHooks';
+import { useRewardConfig, pointsToUgx, formatRespondentSurveyReward } from '@/services/configHooks';
+import { estimateSurveyMinutes } from '@/utils/conditionalLogic';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // CONSTANTS
@@ -210,9 +212,14 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
   const pointsToGo = Math.max(minWithdrawalPoints - userPoints, 0);
 
   const nextSurvey = useMemo(() => {
-    if (!runningSurveys) return null;
-    return runningSurveys.find((s) => s.id !== completedSurveyId) ?? null;
-  }, [runningSurveys, completedSurveyId]);
+    if (!runningSurveys || !userData?.id) return null;
+    return runningSurveys.find((s) => s.id !== completedSurveyId && s.userId !== userData.id) ?? null;
+  }, [runningSurveys, completedSurveyId, userData?.id]);
+
+  const respondentRewardLabel = useMemo(
+    () => formatRespondentSurveyReward(rewardConfig, formatCurrency),
+    [rewardConfig],
+  );
 
   // Animations
   const iconScale = useSharedValue(reducedMotion ? 1 : 0);
@@ -347,9 +354,8 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
 
   if (!visible) return null;
 
-  const estimatedTime = nextSurvey?.uploads?.length
-    ? nextSurvey.uploads.length * 2
-    : 0;
+  const nextQuestionCount = nextSurvey?.questionsCount ?? nextSurvey?.uploads?.length ?? 0;
+  const estimatedTime = nextQuestionCount > 0 ? estimateSurveyMinutes(nextQuestionCount) : 0;
 
   return (
     <View
@@ -394,10 +400,10 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
 
         {/* ── Title ── */}
         <Animated.View style={titleAnimStyle}>
-          <Text style={[styles.title, { color: colors.text }]}>
+          <Text style={[styles.title, { color: colors.text }]} maxFontSizeMultiplier={FONT_SCALE.heading}>
             Survey Completed!
           </Text>
-          <Text style={[styles.subtitle, { color: colors.textMuted }]}>
+          <Text style={[styles.subtitle, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
             Thank you for your responses. Your feedback is valuable.
           </Text>
         </Animated.View>
@@ -514,13 +520,13 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
               ]}
               onPress={handleNextSurvey}
               accessibilityRole="button"
-              accessibilityLabel={`Start next survey: ${nextSurvey.title}. Reward: ${formatCurrency(nextSurvey.rewardAmount ?? 0)}`}
+              accessibilityLabel={`Start next survey: ${nextSurvey.title}. Earn ${respondentRewardLabel}`}
               accessibilityHint="Navigate to this survey"
             >
               <View style={styles.nextSurveyHeader}>
                 <View style={[styles.nextSurveyBadge, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
                   <FileText size={14} color={colors.primary} strokeWidth={1.5} />
-                  <Text style={[styles.nextSurveyBadgeText, { color: colors.primary }]}>
+                  <Text style={[styles.nextSurveyBadgeText, { color: colors.primary }]} maxFontSizeMultiplier={FONT_SCALE.body}>
                     Next Survey
                   </Text>
                 </View>
@@ -530,32 +536,31 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
               <Text
                 style={[styles.nextSurveyTitle, { color: colors.text }]}
                 numberOfLines={2}
+                maxFontSizeMultiplier={FONT_SCALE.heading}
               >
                 {nextSurvey.title}
               </Text>
 
               <View style={styles.nextSurveyMeta}>
-                {(nextSurvey.rewardAmount ?? 0) > 0 && (
-                  <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
-                    <CheckCircle2 size={12} color={colors.success} strokeWidth={1.5} />
-                    <Text style={[styles.metaChipText, { color: colors.success }]}>
-                      {formatCurrency(nextSurvey.rewardAmount ?? 0)}
-                    </Text>
-                  </View>
-                )}
+                <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
+                  <CheckCircle2 size={12} color={colors.success} strokeWidth={1.5} />
+                  <Text style={[styles.metaChipText, { color: colors.success }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                    {respondentRewardLabel}
+                  </Text>
+                </View>
                 {estimatedTime > 0 && (
                   <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.textMuted, 0.08) }]}>
                     <Clock size={12} color={colors.textMuted} strokeWidth={1.5} />
-                    <Text style={[styles.metaChipText, { color: colors.textMuted }]}>
+                    <Text style={[styles.metaChipText, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
                       ~{estimatedTime} min
                     </Text>
                   </View>
                 )}
-                {(nextSurvey.uploads?.length ?? 0) > 0 && (
+                {nextQuestionCount > 0 && (
                   <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.textMuted, 0.08) }]}>
                     <FileText size={12} color={colors.textMuted} strokeWidth={1.5} />
-                    <Text style={[styles.metaChipText, { color: colors.textMuted }]}>
-                      {nextSurvey.uploads!.length} Q
+                    <Text style={[styles.metaChipText, { color: colors.textMuted }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                      {nextQuestionCount} Q
                     </Text>
                   </View>
                 )}
@@ -715,24 +720,6 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
-  },
-
-  // MoMo banner
-  momoBanner: {
-    width: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.base,
-    paddingVertical: SPACING.md,
-    borderRadius: RADIUS.lg,
-    borderWidth: BORDER_WIDTH.thin,
-    marginBottom: SPACING.base,
-  },
-  momoText: {
-    fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.sm,
-    flex: 1,
   },
 
   // CTA

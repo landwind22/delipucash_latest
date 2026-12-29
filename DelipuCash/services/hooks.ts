@@ -867,47 +867,42 @@ export function useCheckSurveyAttempt(
 }
 
 /**
- * Hook to submit survey response
- * Industry standard: sends userId, invalidates caches, prevents re-submission
+ * Submit a survey response and invalidate related survey and user caches.
  */
 export function useSubmitSurvey(): UseMutationResult<
   { pointsAwarded?: number; cashEquivalent?: number; reward?: number; message: string },
   Error,
-  { surveyId: string; responses: Record<string, unknown> }
+  { surveyId: string; responses: Record<string, unknown>; startedAt?: string }
 > {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationKey: ['surveys', 'submit'],
-    mutationFn: async ({ surveyId, responses }) => {
-      // Submit through the dedicated survey API layer (services/surveyApi.ts) —
-      // reads already live there; the legacy services/api.ts submit path had
-      // drifted (untyped pointsAwarded/cashEquivalent).
-      const response = await surveyApi.submitResponse(surveyId, responses);
+    mutationFn: async ({ surveyId, responses, startedAt }) => {
+      const response = startedAt
+        ? await surveyApi.submitResponse(surveyId, responses, startedAt)
+        : await surveyApi.submitResponse(surveyId, responses);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
     onSuccess: (_data, variables) => {
-      // Invalidate surveys list to update response counts
       queryClient.invalidateQueries({ queryKey: queryKeys.surveys });
+      queryClient.invalidateQueries({ queryKey: queryKeys.runningSurveys });
+      queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
+      queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
+      queryClient.invalidateQueries({ queryKey: queryKeys.survey(variables.surveyId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.userStats });
-      // Refresh user profile so walletBalance reflects the new reward
       queryClient.invalidateQueries({ queryKey: queryKeys.user });
-
-      // Invalidate attempt check cache for this survey
       queryClient.invalidateQueries({
         queryKey: ["surveyAttempt", variables.surveyId]
       });
-
-      // Invalidate survey responses cache
       queryClient.invalidateQueries({
         queryKey: ["surveyResponses", "list", variables.surveyId]
       });
+      queryClient.invalidateQueries({
+        queryKey: ["surveyResponses", "analytics", variables.surveyId]
+      });
     },
-    // Submitting a survey response is non-idempotent and the server enforces a
-    // single attempt per user (unique (userId, surveyId) → 409). Auto-retrying a
-    // POST whose success response was merely lost would re-submit and surface a
-    // confusing "already completed" error, so never retry — let the caller decide.
     retry: 0,
   });
 }
@@ -939,6 +934,7 @@ export function useCreateSurvey(): UseMutationResult<Survey, Error, {
       queryClient.invalidateQueries({ queryKey: queryKeys.surveys });
       queryClient.invalidateQueries({ queryKey: queryKeys.runningSurveys });
       queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
+      queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
     },
   });
 }
@@ -960,6 +956,7 @@ export function useDeleteSurvey(): UseMutationResult<{ deleted: boolean }, Error
       queryClient.invalidateQueries({ queryKey: queryKeys.surveys });
       queryClient.invalidateQueries({ queryKey: queryKeys.runningSurveys });
       queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
+      queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
     },
   });
 }

@@ -95,4 +95,33 @@ describe('SurveyAttemptStore — reset clears pending draft timer', () => {
     expect(store().drafts['s-timer']).toBeUndefined();
     expect(store().drafts['s-other']?.answers).toEqual({ 'q-other': 'world' });
   });
+
+  it('cancels debounced draft persistence on setSubmitted and clearDraft', () => {
+    jest.useFakeTimers();
+    store().startAttempt('s-sub', 2);
+    store().setAnswer('q-1', 'done');
+    store().setSubmitted(10);
+    jest.advanceTimersByTime(600);
+    expect(store().drafts['s-sub']).toBeUndefined();
+
+    store().startAttempt('s-clr', 2);
+    store().setAnswer('q-1', 'draft');
+    store().clearDraft('s-clr');
+    jest.advanceTimersByTime(600);
+    expect(store().drafts['s-clr']).toBeUndefined();
+  });
+});
+
+describe('SurveyAttemptStore — numeric 0/negative answers and progress clamp', () => {
+  it('treats 0 and negative finite numbers as answered and clamps progress to 0..100', () => {
+    store().startAttempt('s-num', 2);
+    store().setAnswer('q-zero', 0);
+    store().setAnswer('q-neg', -5);
+    store().setAnswer('q-extra', 'bonus');
+
+    expect(store().isAnswered('q-zero')).toBe(true);
+    expect(store().isAnswered('q-neg')).toBe(true);
+    expect(store().getAnsweredCount()).toBe(3);
+    expect(store().getProgress()).toBe(100);
+  });
 });

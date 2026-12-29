@@ -15,6 +15,7 @@ import {
   getOperatorsForType,
   getOperatorLabel,
   operatorRequiresValue,
+  estimateSurveyMinutes,
   type AnswerMap,
 } from '@/utils/conditionalLogic';
 import type { ConditionalRule, ConditionalLogicConfig } from '@/store/SurveyBuilderStore';
@@ -85,6 +86,22 @@ describe('evaluateCondition — per operator', () => {
     // non-numeric answer → NaN → false for both
     expect(evaluateCondition(rule({ operator: 'greater_than', value: 3 }), { q1: 'abc' })).toBe(false);
     expect(evaluateCondition(rule({ operator: 'less_than', value: 3 }), { q1: 'abc' })).toBe(false);
+    // blank/empty answers never match comparisons
+    expect(evaluateCondition(rule({ operator: 'greater_than', value: -1 }), { q1: '' })).toBe(false);
+    expect(evaluateCondition(rule({ operator: 'less_than', value: 10 }), { q1: '' })).toBe(false);
+    expect(evaluateCondition(rule({ operator: 'not_equals', value: 'yes' }), { q1: '' })).toBe(false);
+    expect(evaluateCondition(rule({ operator: 'not_equals', value: 'yes' }), {})).toBe(false);
+    expect(evaluateCondition(rule({ operator: 'equals', value: '' }), { q1: '' })).toBe(false);
+    expect(evaluateCondition(rule({ operator: 'greater_than', value: -1 }), { q1: 0 })).toBe(true);
+    expect(evaluateCondition(rule({ operator: 'greater_than', value: -1 }), { q1: [] })).toBe(false);
+    expect(evaluateCondition(rule({ operator: 'contains', value: undefined as unknown as string }), { q1: 'hello' })).toBe(true);
+  });
+
+  it('estimateSurveyMinutes rounds up with minimum 1 minute', () => {
+    expect(estimateSurveyMinutes(0)).toBe(1);
+    expect(estimateSurveyMinutes(1)).toBe(1);
+    expect(estimateSurveyMinutes(4)).toBe(2);
+    expect(estimateSurveyMinutes(5)).toBe(3);
   });
 
   it('defaults to visible (true) for an unknown operator', () => {

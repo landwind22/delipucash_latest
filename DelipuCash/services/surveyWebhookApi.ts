@@ -5,17 +5,19 @@
  */
 
 import { useAuthStore } from '@/utils/auth/store';
+import { silentRefresh, isTokenExpiredResponse } from './tokenRefresh';
 
-const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || '';
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://delipucash-latest.vercel.app';
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 function getAuthToken(): string | null {
   return useAuthStore.getState().auth?.token || null;
 }
 
-function authHeaders(): Record<string, string> {
-  const token = getAuthToken();
+function authHeaders(token: string | null = getAuthToken()): Record<string, string> {
   return {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 }
@@ -24,10 +26,57 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
-    return res;
+    return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+async function fetchWebhookJson<T extends { success: boolean; message?: string }>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const url = `${API_BASE_URL}${path}`;
+  try {
+    let res = await fetchWithTimeout(url, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string> || {}), ...authHeaders() },
+    });
+    if (isTokenExpiredResponse(res.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        res = await fetchWithTimeout(url, {
+          ...init,
+          headers: { ...(init.headers as Record<string, string> || {}), ...authHeaders(refreshed.token) },
+        });
+      }
+    }
+    const contentType = res.headers?.get?.('content-type');
+    const looksJson = !contentType || contentType.includes('application/json');
+    const json = looksJson
+      ? await res.json().catch(() => null)
+      : { message: await res.text() };
+    if (res.status === 403 && json?.code === 'INVALID_TOKEN') {
+      useAuthStore.getState().setAuth(null);
+    }
+    if (!looksJson || json === null) {
+      return {
+        success: false,
+        message: `Invalid server response (status ${res.status})`,
+      } as T;
+    }
+    if (!res.ok) {
+      return {
+        success: false,
+        message: json?.message || json?.error || `Request failed with status ${res.status}`,
+      } as T;
+    }
+    return json as T;
+  } catch (error) {
+    return {
+      success: false,
+      message: error instanceof Error ? error.message : 'Network error',
+    } as T;
   }
 }
 
@@ -39,6 +88,7 @@ export interface SurveyWebhook {
   url: string;
   events: string[];
   secret?: string | null;
+  hasSecret?: boolean;
   isActive: boolean;
   lastFired?: string | null;
   lastStatus?: number | null;
@@ -66,21 +116,16 @@ export async function createWebhook(
   surveyId: string,
   payload: CreateWebhookPayload,
 ): Promise<{ success: boolean; data?: SurveyWebhook; message?: string }> {
-  const res = await fetchWithTimeout(`${API_BASE_URL}/api/surveys/${surveyId}/webhooks`, {
+  return fetchWebhookJson(`/api/surveys/${surveyId}/webhooks`, {
     method: 'POST',
-    headers: authHeaders(),
     body: JSON.stringify(payload),
   });
-  return res.json();
 }
 
 export async function listWebhooks(
   surveyId: string,
 ): Promise<{ success: boolean; data?: SurveyWebhook[]; message?: string }> {
-  const res = await fetchWithTimeout(`${API_BASE_URL}/api/surveys/${surveyId}/webhooks`, {
-    headers: authHeaders(),
-  });
-  return res.json();
+  return fetchWebhookJson(`/api/surveys/${surveyId}/webhooks`);
 }
 
 export async function updateWebhook(
@@ -88,32 +133,26 @@ export async function updateWebhook(
   webhookId: string,
   payload: UpdateWebhookPayload,
 ): Promise<{ success: boolean; data?: SurveyWebhook; message?: string }> {
-  const res = await fetchWithTimeout(`${API_BASE_URL}/api/surveys/${surveyId}/webhooks/${webhookId}`, {
+  return fetchWebhookJson(`/api/surveys/${surveyId}/webhooks/${webhookId}`, {
     method: 'PUT',
-    headers: authHeaders(),
     body: JSON.stringify(payload),
   });
-  return res.json();
 }
 
 export async function deleteWebhook(
   surveyId: string,
   webhookId: string,
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await fetchWithTimeout(`${API_BASE_URL}/api/surveys/${surveyId}/webhooks/${webhookId}`, {
+  return fetchWebhookJson(`/api/surveys/${surveyId}/webhooks/${webhookId}`, {
     method: 'DELETE',
-    headers: authHeaders(),
   });
-  return res.json();
 }
 
 export async function testWebhook(
   surveyId: string,
   webhookId: string,
-): Promise<{ success: boolean; status?: number; message?: string }> {
-  const res = await fetchWithTimeout(`${API_BASE_URL}/api/surveys/${surveyId}/webhooks/${webhookId}/test`, {
+): Promise<{ success: boolean; statusCode?: number; status?: number; message?: string }> {
+  return fetchWebhookJson(`/api/surveys/${surveyId}/webhooks/${webhookId}/test`, {
     method: 'POST',
-    headers: authHeaders(),
   });
-  return res.json();
 }
