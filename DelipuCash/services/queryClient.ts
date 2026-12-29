@@ -82,7 +82,9 @@ export const asyncStoragePersister = createAsyncStoragePersister({
 if (Platform.OS !== 'web') {
   onlineManager.setEventListener((setOnline) => {
     return NetInfo.addEventListener((state) => {
-      setOnline(!!state.isConnected);
+      if (state.isConnected !== null) {
+        setOnline(state.isConnected);
+      }
     });
   });
 }

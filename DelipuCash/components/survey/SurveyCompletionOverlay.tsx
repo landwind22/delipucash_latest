@@ -27,7 +27,6 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
 import { router } from 'expo-router';
 import * as Haptics from '@/utils/haptics';
 import {
@@ -178,7 +177,7 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
 }) => {
   // Backward compat: use earnedAmount as points if pointsEarned not provided
   const displayPoints = pointsEarned || earnedAmount || 0;
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
   const { data: rewardConfig } = useRewardConfig();
   // Compute cash equivalent from config if not passed explicitly
   const displayCash = cashEquivalent > 0
@@ -363,8 +362,6 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
       accessibilityRole="alert"
       accessibilityLiveRegion="assertive"
     >
-      <StatusBar style={statusBarStyle} />
-
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[

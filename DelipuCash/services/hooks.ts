@@ -903,6 +903,7 @@ export function useSubmitSurvey(): UseMutationResult<
         queryKey: ["surveyResponses", "analytics", variables.surveyId]
       });
     },
+    networkMode: 'always',
     retry: 0,
   });
 }
@@ -926,7 +927,7 @@ export function useCreateSurvey(): UseMutationResult<Survey, Error, {
   return useMutation({
     mutationKey: ['surveys', 'create'],
     mutationFn: async (data) => {
-      const response = await apis.surveys.create(data);
+      const response = await surveyApi.create(data);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -936,6 +937,8 @@ export function useCreateSurvey(): UseMutationResult<Survey, Error, {
       queryClient.invalidateQueries({ queryKey: queryKeys.upcomingSurveys });
       queryClient.invalidateQueries({ queryKey: queryKeys.completedSurveys });
     },
+    networkMode: 'always',
+    retry: 0,
   });
 }
 

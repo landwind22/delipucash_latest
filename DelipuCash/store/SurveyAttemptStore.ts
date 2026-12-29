@@ -124,7 +124,11 @@ const flushDraftPersist = (set: any, get: any): void => {
     _draftPersistTimeout = null;
   }
   const state = get();
-  if (state.activeSurveyId && Object.keys(state.answers).length > 0) {
+  if (
+    state.activeSurveyId &&
+    state.submissionStatus !== 'submitted' &&
+    Object.keys(state.answers).length > 0
+  ) {
     const draft: SurveyAttemptDraft = {
       surveyId: state.activeSurveyId,
       answers: state.answers,

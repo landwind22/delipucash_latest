@@ -68,6 +68,49 @@ export interface SurveySubmissionResult {
   alreadyAttempted?: boolean;
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+const IMPORT_TIMEOUT_MS = 60_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const externalSignal = init.signal;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    if (!controller.signal.aborted) {
+      timedOut = true;
+      controller.abort();
+    }
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut) {
+      throw new Error('Request timed out. Please check your connection and try again.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 async function fetchJson<T>(
   path: string,
   init?: RequestInit,
@@ -87,7 +130,7 @@ async function fetchJson<T>(
       ...safeInitHeaders,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
-    return fetch(url, { ...initRest, headers });
+    return fetchWithTimeout(url, { ...initRest, headers }, REQUEST_TIMEOUT_MS);
   };
 
   try {
@@ -350,6 +393,7 @@ export const surveyApi = {
     description?: string;
     rewardAmount?: number;
     maxResponses?: number;
+    totalBudget?: number;
     startDate?: string;
     endDate?: string;
     questions: Partial<UploadSurvey>[];
@@ -439,13 +483,17 @@ export const surveyApi = {
 
     const url = `${API_BASE_URL}${SURVEY_ROUTES.importPreview}`;
     const doUpload = (authTok: string) =>
-      fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${authTok}`,
+      fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authTok}`,
+          },
+          body: formData,
         },
-        body: formData,
-      });
+        IMPORT_TIMEOUT_MS,
+      );
 
     try {
       let response = await doUpload(token);

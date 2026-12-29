@@ -9,8 +9,9 @@
  * meaningful even though the test client also defaults to no retries.
  */
 import { renderHook, act, waitFor } from '@testing-library/react-native';
+import { onlineManager } from '@tanstack/react-query';
 import { createProvidersWrapper } from '@/test-utils';
-import { useSubmitSurvey } from '@/services/hooks';
+import { useCreateSurvey, useSubmitSurvey } from '@/services/hooks';
 import { surveyApi } from '@/services/surveyApi';
 
 describe('useSubmitSurvey', () => {
@@ -73,5 +74,82 @@ describe('useSubmitSurvey', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(submitSpy).toHaveBeenCalledWith('s-1', { q1: 'yes' }, startedAt);
+  });
+
+  it('executes immediately when offline instead of pausing silently', async () => {
+    submitSpy = jest
+      .spyOn(surveyApi, 'submitResponse')
+      .mockResolvedValue({ success: false, error: 'offline network error' } as never);
+
+    onlineManager.setOnline(false);
+    try {
+      const { result } = renderHook(() => useSubmitSurvey(), {
+        wrapper: createProvidersWrapper(),
+      });
+
+      act(() => {
+        result.current.mutate({ surveyId: 's-1', responses: { q1: 'yes' } });
+      });
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
+
+  it('aborts stalled survey submission requests after timeout', async () => {
+    const originalFetch = global.fetch;
+    jest.useFakeTimers();
+    try {
+      global.fetch = jest.fn((_url, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener('abort', () => {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          });
+        });
+      }) as typeof fetch;
+
+      const pending = surveyApi.submitResponse('s-1', { q1: 'yes' });
+      await jest.advanceTimersByTimeAsync(30_000);
+      const result = await pending;
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/timed out/i);
+    } finally {
+      jest.useRealTimers();
+      global.fetch = originalFetch;
+    }
+  });
+});
+
+describe('useCreateSurvey', () => {
+  let createSpy: jest.SpyInstance;
+
+  afterEach(() => createSpy?.mockRestore());
+
+  it('routes survey creation through surveyApi.create and does NOT retry on failure', async () => {
+    createSpy = jest
+      .spyOn(surveyApi, 'create')
+      .mockResolvedValue({ success: false, error: 'timeout' } as never);
+
+    const { result } = renderHook(() => useCreateSurvey(), {
+      wrapper: createProvidersWrapper(),
+    });
+
+    act(() => {
+      result.current.mutate({
+        title: 'Test Survey',
+        startDate: '2026-12-29T00:00:00.000Z',
+        endDate: '2027-01-10T00:00:00.000Z',
+        questions: [],
+      });
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(createSpy).toHaveBeenCalledTimes(1);
   });
 });
