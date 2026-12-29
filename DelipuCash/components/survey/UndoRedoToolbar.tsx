@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.base,
     borderWidth: 1,
-    minHeight: 40,
+    minHeight: 52,
   },
   actions: {
     flexDirection: 'row',
@@ -179,8 +179,8 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   button: {
-    width: 36,
-    height: 36,
+    minWidth: 48,
+    minHeight: 48,
     borderRadius: RADIUS.sm,
     alignItems: 'center',
     justifyContent: 'center',

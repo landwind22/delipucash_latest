@@ -67,8 +67,9 @@ export const SurveyCardSkeleton: React.FC<SurveyCardSkeletonProps> = ({
           styles.cardCompact,
           { backgroundColor: colors.card, borderColor: colors.border },
         ]}
-        accessibilityLabel="Loading survey list"
-        accessibilityRole="none"
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
       >
         <View style={styles.compactContent}>
           <Skeleton width="70%" height={16} />
@@ -86,8 +87,9 @@ export const SurveyCardSkeleton: React.FC<SurveyCardSkeletonProps> = ({
           styles.cardGrid,
           { backgroundColor: colors.card, borderColor: colors.border },
         ]}
-        accessibilityLabel="Loading survey list"
-        accessibilityRole="none"
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
       >
         <Skeleton width="100%" height={80} borderRadius={RADIUS.md} />
         <View style={styles.gridContent}>
@@ -109,8 +111,9 @@ export const SurveyCardSkeleton: React.FC<SurveyCardSkeletonProps> = ({
         styles.cardDetailed,
         { backgroundColor: colors.card, borderColor: colors.border },
       ]}
-      accessibilityLabel="Loading survey list"
-      accessibilityRole="none"
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      accessibilityElementsHidden
     >
       <View style={styles.cardHeader}>
         <Skeleton width={48} height={48} borderRadius={RADIUS.md} />
@@ -146,7 +149,9 @@ export const AnalyticsMetricSkeleton: React.FC = () => {
         styles.metricCard,
         { backgroundColor: colors.card, borderColor: colors.border },
       ]}
-      accessibilityLabel="Loading metric"
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      accessibilityElementsHidden
     >
       <Skeleton width={32} height={32} borderRadius={RADIUS.full} />
       <Skeleton width="60%" height={24} style={{ marginTop: SPACING.sm }} />
@@ -166,7 +171,9 @@ export const AnalyticsChartSkeleton: React.FC<{ height?: number }> = ({
         styles.chartCard,
         { backgroundColor: colors.card, borderColor: colors.border },
       ]}
-      accessibilityLabel="Loading chart"
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      accessibilityElementsHidden
     >
       <View style={styles.chartHeader}>
         <Skeleton width="40%" height={16} />
@@ -179,7 +186,12 @@ export const AnalyticsChartSkeleton: React.FC<{ height?: number }> = ({
 
 export const AnalyticsDashboardSkeleton: React.FC = () => {
   return (
-    <View style={styles.dashboardContainer}>
+    <View
+      style={styles.dashboardContainer}
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel="Loading analytics dashboard"
+    >
       {/* Key Metrics Row */}
       <View style={styles.metricsRow}>
         <AnalyticsMetricSkeleton />
@@ -210,7 +222,9 @@ export const TemplateCardSkeleton: React.FC = () => {
         styles.templateCard,
         { backgroundColor: colors.card, borderColor: colors.border },
       ]}
-      accessibilityLabel="Loading template"
+      accessible={false}
+      importantForAccessibility="no-hide-descendants"
+      accessibilityElementsHidden
     >
       <Skeleton width={40} height={40} borderRadius={RADIUS.md} />
       <View style={styles.templateContent}>
@@ -239,7 +253,12 @@ export const SurveyListSkeleton: React.FC<ListSkeletonProps> = ({
   variant = 'detailed',
 }) => {
   return (
-    <View style={styles.listContainer}>
+    <View
+      style={styles.listContainer}
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel="Loading survey list"
+    >
       {Array.from({ length: count }).map((_, index) => (
         <SurveyCardSkeleton key={`skeleton-${index}`} variant={variant} />
       ))}
@@ -251,7 +270,12 @@ export const TemplateListSkeleton: React.FC<{ count?: number }> = ({
   count = 4,
 }) => {
   return (
-    <View style={styles.templateListContainer}>
+    <View
+      style={styles.templateListContainer}
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel="Loading templates"
+    >
       {Array.from({ length: count }).map((_, index) => (
         <TemplateCardSkeleton key={`template-skeleton-${index}`} />
       ))}

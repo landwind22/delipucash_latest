@@ -26,10 +26,14 @@ import {
   TextInput,
   AccessibilityInfo,
   Alert,
+  Linking,
+  Platform,
   Share as RNShare,
-  Clipboard,
   Switch,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import {
   X,
   Link as LinkIcon,
@@ -134,7 +138,12 @@ const QRCodeDisplay: React.FC<{ url: string; size: number; colors: { bg: string;
   }, [pattern, gridSize]);
 
   return (
-    <View style={[styles.qrContainer, { width: size, height: size, backgroundColor: colors.bg }]}>
+    <View
+      style={[styles.qrContainer, { width: size, height: size, backgroundColor: colors.bg }]}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel="Survey share QR code"
+    >
       <View style={styles.qrGrid}>
         {cells.map((cell, index) => (
           <View
@@ -175,12 +184,14 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
   onSettingsChange,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
 
   // State
   const [copied, setCopied] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showWebhooks, setShowWebhooks] = useState(false);
+  const [showExpiryPicker, setShowExpiryPicker] = useState(false);
   const [settings, setSettings] = useState<ShareSettings>({
     isPasswordProtected: initialPasswordProtected,
     password: '',
@@ -188,6 +199,19 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
     expiryDate: initialExpiryDate,
     allowAnonymous: true,
   });
+
+  useEffect(() => {
+    if (visible) {
+      setSettings((prev) => ({
+        ...prev,
+        isPasswordProtected: initialPasswordProtected,
+        responseLimit: initialResponseLimit,
+        expiryDate: initialExpiryDate,
+      }));
+    } else {
+      setShowExpiryPicker(false);
+    }
+  }, [visible, initialPasswordProtected, initialResponseLimit, initialExpiryDate]);
 
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -204,7 +228,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
   // Copy to clipboard
   const handleCopyLink = useCallback(async () => {
     try {
-      Clipboard.setString(shareUrl);
+      await Clipboard.setStringAsync(shareUrl);
       setCopied(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       AccessibilityInfo.announceForAccessibility('Link copied to clipboard');
@@ -235,15 +259,27 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
   }, [surveyTitle, shareUrl]);
 
   // Social sharing
-  const handleWhatsAppShare = useCallback(() => {
+  const handleWhatsAppShare = useCallback(async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const message = encodeURIComponent(`${surveyTitle}\n\nTake this survey: ${shareUrl}`);
     const whatsappUrl = `whatsapp://send?text=${message}`;
-    // In production: Linking.openURL(whatsappUrl)
-    Alert.alert('WhatsApp', `Would open: ${whatsappUrl}`);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const webUrl = `https://wa.me/?text=${message}`;
+    try {
+      const canOpenApp = await Linking.canOpenURL(whatsappUrl);
+      if (canOpenApp) {
+        await Linking.openURL(whatsappUrl);
+      } else if (await Linking.canOpenURL(webUrl)) {
+        await Linking.openURL(webUrl);
+      } else {
+        await RNShare.share({ title: surveyTitle, message: `${surveyTitle}\n\nTake this survey: ${shareUrl}` });
+      }
+    } catch {
+      await RNShare.share({ title: surveyTitle, message: `${surveyTitle}\n\nTake this survey: ${shareUrl}` }).catch(() => {});
+    }
   }, [surveyTitle, shareUrl]);
 
-  const handleEmailShare = useCallback(() => {
+  const handleEmailShare = useCallback(async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const subject = encodeURIComponent(`Take my survey: ${surveyTitle}`);
     const body = encodeURIComponent(
       `Hi,\n\nI'd love your feedback on this survey.\n\n${surveyTitle}${
@@ -251,23 +287,44 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
       }\n\nTake the survey here: ${shareUrl}\n\nThank you!`
     );
     const mailtoUrl = `mailto:?subject=${subject}&body=${body}`;
-    Alert.alert('Email', `Would open: ${mailtoUrl}`);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      const canOpen = await Linking.canOpenURL(mailtoUrl);
+      if (canOpen) {
+        await Linking.openURL(mailtoUrl);
+      } else {
+        await RNShare.share({ title: surveyTitle, message: `${surveyTitle}\n\nTake this survey: ${shareUrl}` });
+      }
+    } catch {
+      await RNShare.share({ title: surveyTitle, message: `${surveyTitle}\n\nTake this survey: ${shareUrl}` }).catch(() => {});
+    }
   }, [surveyTitle, surveyDescription, shareUrl]);
 
-  const handleTwitterShare = useCallback(() => {
+  const handleTwitterShare = useCallback(async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const text = encodeURIComponent(`Take my survey: ${surveyTitle}`);
     const twitterUrl = `https://twitter.com/intent/tweet?text=${text}&url=${encodeURIComponent(shareUrl)}`;
-    Alert.alert('Twitter/X', `Would open: ${twitterUrl}`);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    try {
+      const canOpen = await Linking.canOpenURL(twitterUrl);
+      if (canOpen) {
+        await Linking.openURL(twitterUrl);
+      } else {
+        await RNShare.share({ title: surveyTitle, message: `${surveyTitle}\n\nTake this survey: ${shareUrl}` });
+      }
+    } catch {
+      await RNShare.share({ title: surveyTitle, message: `${surveyTitle}\n\nTake this survey: ${shareUrl}` }).catch(() => {});
+    }
   }, [surveyTitle, shareUrl]);
 
   // Copy embed code
-  const handleCopyEmbed = useCallback(() => {
+  const handleCopyEmbed = useCallback(async () => {
     const embedCode = `<iframe src="${shareUrl}/embed" width="100%" height="600" frameborder="0"></iframe>`;
-    Clipboard.setString(embedCode);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert('Copied!', 'Embed code copied to clipboard');
+    try {
+      await Clipboard.setStringAsync(embedCode);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert('Copied!', 'Embed code copied to clipboard');
+    } catch {
+      Alert.alert('Error', 'Failed to copy embed code');
+    }
   }, [shareUrl]);
 
   // Update settings
@@ -290,7 +347,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
     >
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         {/* Header */}
-        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: Math.max(SPACING.md, insets.top) }]}>
           <TouchableOpacity
             onPress={onClose}
             style={styles.closeBtn}
@@ -300,7 +357,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
             <X size={24} color={colors.text} />
           </TouchableOpacity>
           <Text style={[styles.headerTitle, { color: colors.text }]}>Share Survey</Text>
-          <View style={{ width: 44 }} />
+          <View style={{ width: 48 }} />
         </View>
 
         <ScrollView
@@ -327,7 +384,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
               <QRCodeDisplay
                 url={shareUrl}
                 size={180}
-                colors={{ bg: '#FFFFFF', fg: colors.text }}
+                colors={{ bg: '#FFFFFF', fg: '#111827' }}
               />
               <Text style={[styles.qrHint, { color: colors.textMuted }]}>
                 Scan with phone camera
@@ -353,9 +410,9 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
                 accessibilityLabel={copied ? 'Link copied' : 'Copy link'}
               >
                 {copied ? (
-                  <Check size={16} color="#FFF" />
+                  <Check size={16} color={colors.onSuccess} />
                 ) : (
-                  <Copy size={16} color="#FFF" />
+                  <Copy size={16} color={colors.primaryText} />
                 )}
               </TouchableOpacity>
             </View>
@@ -547,9 +604,11 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
                   placeholder="∞"
                   placeholderTextColor={colors.textMuted}
                   value={settings.responseLimit?.toString() || ''}
-                  onChangeText={(value) =>
-                    updateSetting('responseLimit', value ? parseInt(value, 10) : undefined)
-                  }
+                  onChangeText={(value) => {
+                    const digits = value.replace(/\D/g, '');
+                    const parsed = digits ? parseInt(digits, 10) : undefined;
+                    updateSetting('responseLimit', parsed && parsed > 0 ? parsed : undefined);
+                  }}
                   keyboardType="number-pad"
                   accessibilityLabel="Response limit"
                 />
@@ -570,6 +629,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
                 </View>
                 <TouchableOpacity
                   style={[styles.dateBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  onPress={() => setShowExpiryPicker(true)}
                   accessibilityRole="button"
                   accessibilityLabel="Set expiry date"
                 >
@@ -580,19 +640,55 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
                   </Text>
                 </TouchableOpacity>
               </View>
+              {showExpiryPicker && (
+                Platform.OS === 'ios' ? (
+                  <View style={[styles.iosPickerWrap, { borderColor: colors.border, backgroundColor: colors.card }]}>
+                    <TouchableOpacity
+                      onPress={() => setShowExpiryPicker(false)}
+                      style={styles.iosPickerDone}
+                      accessibilityRole="button"
+                      accessibilityLabel="Done selecting expiry date"
+                    >
+                      <Text style={[styles.dateBtnText, { color: colors.primary }]}>Done</Text>
+                    </TouchableOpacity>
+                    <DateTimePicker
+                      value={settings.expiryDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)}
+                      mode="date"
+                      display="spinner"
+                      minimumDate={new Date()}
+                      onChange={(_event, date) => {
+                        if (date) updateSetting('expiryDate', date);
+                      }}
+                    />
+                  </View>
+                ) : (
+                  <DateTimePicker
+                    value={settings.expiryDate || new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)}
+                    mode="date"
+                    display="default"
+                    minimumDate={new Date()}
+                    onChange={(event, date) => {
+                      setShowExpiryPicker(false);
+                      if (event.type === 'set' && date) {
+                        updateSetting('expiryDate', date);
+                      }
+                    }}
+                  />
+                )
+              )}
             </View>
           )}
         </ScrollView>
 
         {/* Footer */}
-        <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.card }]}>
+        <View style={[styles.footer, { borderTopColor: colors.border, backgroundColor: colors.card, paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.sm) }]}>
           <TouchableOpacity
             style={[styles.doneBtn, { backgroundColor: colors.primary }]}
             onPress={onClose}
             accessibilityRole="button"
             accessibilityLabel="Done"
           >
-            <Text style={styles.doneBtnText}>Done</Text>
+            <Text style={[styles.doneBtnText, { color: colors.primaryText }]}>Done</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -624,8 +720,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   closeBtn: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -731,8 +827,8 @@ const styles = StyleSheet.create({
     marginLeft: SPACING.sm,
   },
   copyBtn: {
-    width: 44,
-    height: 44,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -843,8 +939,8 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.sm,
   },
   limitInput: {
-    width: 70,
-    height: 36,
+    width: 72,
+    height: 48,
     paddingHorizontal: SPACING.sm,
     borderRadius: RADIUS.md,
     borderWidth: 1,
@@ -857,10 +953,25 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.md,
     borderWidth: 1,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   dateBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  iosPickerWrap: {
+    borderWidth: 1,
+    borderRadius: RADIUS.md,
+    padding: SPACING.sm,
+    marginTop: SPACING.xs,
+  },
+  iosPickerDone: {
+    alignSelf: 'flex-end',
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   // Footer
@@ -873,11 +984,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.xl,
+    minHeight: 48,
   },
   doneBtnText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
-    color: '#FFF',
   },
 });
 

@@ -19,6 +19,7 @@ import {
   Lock,
 } from 'lucide-react-native';
 import { SPACING, RADIUS, TYPOGRAPHY, useTheme, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   useSurveyBuilderStore,
   selectEarnedBadges,
@@ -51,17 +52,18 @@ const LOCK_ICON_SIZE = 12;
 
 export const CreationProgressBadges: React.FC = () => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const earnedBadges = useSurveyBuilderStore(selectEarnedBadges);
 
-  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const fadeAnim = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
 
   useEffect(() => {
     Animated.timing(fadeAnim, {
       toValue: 1,
-      duration: 400,
+      duration: reduceMotion ? 0 : 400,
       useNativeDriver: true,
     }).start();
-  }, [fadeAnim]);
+  }, [fadeAnim, reduceMotion]);
 
   const hasAnyBadge = earnedBadges.length > 0;
 
@@ -136,7 +138,8 @@ export const CreationProgressBadges: React.FC = () => {
 
 const styles = StyleSheet.create({
   container: {
-    height: 60,
+    minHeight: 68,
+    paddingVertical: SPACING.xs,
     borderRadius: RADIUS.base,
     borderWidth: 1,
     justifyContent: 'center',
@@ -156,7 +159,7 @@ const styles = StyleSheet.create({
   badgeItem: {
     alignItems: 'center',
     gap: SPACING.xxs,
-    width: 56,
+    minWidth: 64,
   },
   badgeCircle: {
     width: BADGE_SIZE,

@@ -8,6 +8,7 @@
  *    selectable empty row that submits "" — indistinguishable from no answer)
  *  - inverted rating/number bounds (min > max)
  *  - end date not after start date
+ *  - invalid conditional logic references (missing, self, or forward) when ids are present
  *  - a response limit that isn't a positive whole number
  *
  * Pure + UI-free so the rules can be unit-tested without rendering the screen.
@@ -15,14 +16,19 @@
  * or null when valid, plus the parsed response cap.
  */
 
+import type { ConditionalLogicConfig } from '@/store/SurveyBuilderStore';
+import { validateConditionalLogic } from '@/utils/conditionalLogic';
+
 const CHOICE_TYPES = ['radio', 'checkbox', 'dropdown'];
 
 export interface BuilderValidationQuestion {
+  id?: string;
   text: string;
   type: string;
   options: string[];
   minValue?: number | null;
   maxValue?: number | null;
+  conditionalLogic?: ConditionalLogicConfig | null;
 }
 
 export interface BuilderValidationInput {
@@ -78,6 +84,17 @@ export function validateBuilderSurvey(input: BuilderValidationInput): BuilderVal
 
   if (startDate >= endDate) {
     return { error: 'End date must be after start date' };
+  }
+
+  if (questions.every((q) => typeof q.id === 'string' && q.id.length > 0)) {
+    const logicErrors = validateConditionalLogic(
+      questions.map((q) => ({ id: q.id as string, conditionalLogic: q.conditionalLogic ?? null })),
+    );
+    if (logicErrors.length > 0) {
+      const first = logicErrors[0];
+      const idx = questions.findIndex((q) => q.id === first.questionId);
+      return { error: `Question ${idx + 1}: ${first.message}` };
+    }
   }
 
   const trimmedCap = input.maxResponses.trim();

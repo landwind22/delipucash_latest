@@ -61,6 +61,7 @@ import { useTheme, SPACING, TYPOGRAPHY, RADIUS, BORDER_WIDTH, SHADOWS, withAlpha
 import { useReducedMotion } from '@/utils/accessibility';
 import { validateBuilderSurvey } from '@/utils/surveyBuilderValidation';
 import { useCreateSurvey } from '@/services/hooks';
+import { ALLOWED_SURVEY_FILE_TYPES } from '@/services/surveyFileApi';
 import { UploadSurvey } from '@/types';
 import useUser from '@/utils/useUser';
 import {
@@ -89,19 +90,47 @@ import { ImportWizard, type ParsedImport } from '@/components/survey/ImportWizar
 type QuestionType = BuilderQuestionType;
 type QuestionData = BuilderQuestionData;
 
+const FILE_TYPE_PRESETS = [
+  { key: 'images', label: 'Images', mimes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] },
+  { key: 'pdf', label: 'PDF', mimes: ['application/pdf'] },
+  { key: 'docs', label: 'Documents', mimes: ['application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'] },
+  { key: 'sheets', label: 'Spreadsheets', mimes: ['application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'] },
+  { key: 'text', label: 'Text / CSV', mimes: ['text/plain', 'text/csv'] },
+] as const;
+
+const DEFAULT_FILE_UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].filter((m) =>
+  ALLOWED_SURVEY_FILE_TYPES.includes(m),
+);
+
+const MAX_FILE_SIZE_OPTIONS = [
+  { label: '5 MB', bytes: 5 * 1024 * 1024 },
+  { label: '10 MB', bytes: 10 * 1024 * 1024 },
+  { label: '25 MB', bytes: 25 * 1024 * 1024 },
+] as const;
+
 interface SurveyFormProps {
   onSuccess?: () => void;
   onCancel?: () => void;
-  /** When true, automatically open the JSON import modal (used by Import tab) */
+  /** When true, automatically open the import wizard for JSON, CSV, or TSV files. */
   startWithImport?: boolean;
+  /** Optional banner rendered at the top of the form's ScrollView. */
+  headerBanner?: React.ReactNode;
+  /** Controlled visibility for the ImportWizard modal. */
+  importWizardVisible?: boolean;
+  onImportWizardVisibleChange?: (visible: boolean) => void;
+  /** Called after an import replaces or loads builder questions. */
+  onImportComplete?: () => void;
 }
 
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
-
-const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithImport }) => {
+const SurveyForm: React.FC<SurveyFormProps> = ({
+  onSuccess,
+  onCancel,
+  startWithImport,
+  headerBanner,
+  importWizardVisible,
+  onImportWizardVisibleChange,
+  onImportComplete,
+}) => {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
@@ -125,13 +154,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
   // Reward & budget state
   const [rewardAmount, setRewardAmount] = useState('2000');
   const [maxResponses, setMaxResponses] = useState('');
-  // MoMo payouts are dormant server-side (no escrow/funding) — the toggle is
-  // shown disabled as "Coming soon". Kept as constants so the publish path
-  // stays inert (always false → no budget sent) without branching everywhere.
-  const enableMoMoPayout = false;
-  const totalBudget = '';
 
-  // Title/description synced with builder store for cross-mode persistence
   const title = useSurveyBuilderStore((s) => s.surveyTitle);
   const description = useSurveyBuilderStore((s) => s.surveyDescription);
   const setTitle = builderActions.setSurveyTitle;
@@ -141,23 +164,32 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
   const setExpandedQuestion = builderActions.setExpandedQuestion;
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
-  const [showImportWizard, setShowImportWizard] = useState(false);
+  const [internalShowImportWizard, setInternalShowImportWizard] = useState(false);
+  const showImportWizard = importWizardVisible ?? internalShowImportWizard;
+  const setShowImportWizard = useCallback(
+    (visible: boolean) => {
+      if (onImportWizardVisibleChange) {
+        onImportWizardVisibleChange(visible);
+      } else {
+        setInternalShowImportWizard(visible);
+      }
+    },
+    [onImportWizardVisibleChange],
+  );
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [conditionalLogicQuestionId, setConditionalLogicQuestionId] = useState<string | null>(null);
   const hasAutoOpenedImport = useRef(false);
 
-  // Animations
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     Animated.timing(fadeAnim, {
       toValue: 1,
-      duration: 500,
+      duration: reduceMotion ? 0 : 500,
       useNativeDriver: true,
     }).start();
-  }, [fadeAnim]);
+  }, [fadeAnim, reduceMotion]);
 
-  // Auto-open import wizard when the Import tab is active
   useEffect(() => {
     if (startWithImport && !hasAutoOpenedImport.current) {
       setShowImportWizard(true);
@@ -167,7 +199,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
     if (!startWithImport) {
       hasAutoOpenedImport.current = false;
     }
-  }, [startWithImport]);
+  }, [startWithImport, setShowImportWizard]);
 
   // Handle import from ImportWizard — maps parsed data into builder store
   const handleImportFromWizard = useCallback((data: ParsedImport) => {
@@ -192,6 +224,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
       builderActions.loadQuestions(builderQuestions);
 
       setShowImportWizard(false);
+      onImportComplete?.();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Alert.alert(
         'Import Successful',
@@ -212,7 +245,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
     } else {
       doImport();
     }
-  }, [questions, builderActions, setTitle, setDescription]);
+  }, [questions, builderActions, setTitle, setDescription, setShowImportWizard, onImportComplete]);
 
   // Question CRUD — delegated to SurveyBuilderStore (supports undo/redo)
   const addQuestion = useCallback(() => {
@@ -271,12 +304,12 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
 
       switch (q.type) {
         case 'rating':
-          minValue = q.minValue || 1;
-          maxValue = q.maxValue || 5;
+          minValue = q.minValue ?? 1;
+          maxValue = q.maxValue ?? 5;
           options = JSON.stringify({
             min: minValue,
             max: maxValue,
-            labels: Array.from({ length: maxValue - minValue + 1 }, (_, i) => String(minValue! + i))
+            labels: Array.from({ length: Math.max(1, maxValue - minValue + 1) }, (_, i) => String(minValue! + i))
           });
           break;
         case 'text':
@@ -287,8 +320,8 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
           break;
         case 'boolean':
           options = JSON.stringify({
-            yesLabel: q.options[0] || 'Yes',
-            noLabel: q.options[1] || 'No'
+            yesLabel: q.options[0]?.trim() || 'Yes',
+            noLabel: q.options[1]?.trim() || 'No'
           });
           break;
         case 'number':
@@ -310,7 +343,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
           break;
         case 'file_upload':
           options = JSON.stringify(q.fileUploadConfig || {
-            allowedTypes: ['image/*', 'application/pdf'],
+            allowedTypes: DEFAULT_FILE_UPLOAD_TYPES,
             maxSizeBytes: 25 * 1024 * 1024,
             maxFiles: 1,
           });
@@ -342,11 +375,14 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
       };
     });
 
-    try {
-      const parsedReward = parseFloat(rewardAmount) || 2000;
-      // MoMo payouts dormant → no budget is sent (enableMoMoPayout is always false).
-      const parsedBudget = enableMoMoPayout && totalBudget ? parseFloat(totalBudget) : undefined;
+    const trimmedReward = rewardAmount.trim();
+    const parsedReward = trimmedReward === '' ? 2000 : Number(trimmedReward);
+    if (!Number.isFinite(parsedReward) || parsedReward < 0) {
+      Alert.alert('Error', 'Reward per response must be 0 or a positive number');
+      return;
+    }
 
+    try {
       await createSurveyMutation.mutateAsync({
         title: title.trim(),
         description: description.trim() || undefined,
@@ -354,7 +390,6 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
         endDate: endDate.toISOString(),
         rewardAmount: parsedReward,
         maxResponses: parsedMaxResponses,
-        totalBudget: parsedBudget,
         questions: surveyQuestions,
         userId: user?.id,
       });
@@ -389,20 +424,20 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
     }
   };
 
-  const renderQuestionTypeIcon = (type: QuestionType, size: number = 16) => {
+  const renderQuestionTypeIcon = (type: QuestionType, size: number = 16, color: string = colors.primary) => {
     switch (type) {
-      case 'text': return <Type size={size} color={colors.primary} />;
-      case 'paragraph': return <AlignLeft size={size} color={colors.primary} />;
-      case 'radio': return <CircleDot size={size} color={colors.primary} />;
-      case 'checkbox': return <CheckSquare size={size} color={colors.primary} />;
-      case 'dropdown': return <List size={size} color={colors.primary} />;
-      case 'rating': return <Star size={size} color={colors.primary} />;
-      case 'boolean': return <ToggleLeft size={size} color={colors.primary} />;
-      case 'date': return <Calendar size={size} color={colors.primary} />;
-      case 'time': return <Clock size={size} color={colors.primary} />;
-      case 'number': return <Hash size={size} color={colors.primary} />;
-      case 'file_upload': return <Upload size={size} color={colors.primary} />;
-      default: return <FileText size={size} color={colors.primary} />;
+      case 'text': return <Type size={size} color={color} />;
+      case 'paragraph': return <AlignLeft size={size} color={color} />;
+      case 'radio': return <CircleDot size={size} color={color} />;
+      case 'checkbox': return <CheckSquare size={size} color={color} />;
+      case 'dropdown': return <List size={size} color={color} />;
+      case 'rating': return <Star size={size} color={color} />;
+      case 'boolean': return <ToggleLeft size={size} color={color} />;
+      case 'date': return <Calendar size={size} color={color} />;
+      case 'time': return <Clock size={size} color={color} />;
+      case 'number': return <Hash size={size} color={color} />;
+      case 'file_upload': return <Upload size={size} color={color} />;
+      default: return <FileText size={size} color={color} />;
     }
   };
 
@@ -484,7 +519,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                   },
                 ]}
               >
-                {isSelected && <Check size={12} color="#FFF" strokeWidth={3} />}
+                {isSelected && <Check size={12} color={colors.primaryText} strokeWidth={3} />}
               </View>
             ) : (
               <View style={[styles.questionNumberBadge, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
@@ -566,9 +601,22 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                       styles.typeOption,
                       { backgroundColor: question.type === type ? colors.primary : colors.background, borderColor: colors.border }
                     ]}
-                    onPress={() => updateQuestion(question.id, { type })}
+                onPress={() => {
+                  if (['radio', 'checkbox', 'dropdown'].includes(type) && question.options.length < 2) {
+                    const seeded = [...question.options];
+                    while (seeded.length < 2) {
+                      seeded.push(`Option ${seeded.length + 1}`);
+                    }
+                    updateQuestion(question.id, { type, options: seeded });
+                  } else {
+                    updateQuestion(question.id, { type });
+                  }
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: question.type === type }}
+                accessibilityLabel={getQuestionTypeLabel(type)}
                   >
-                    {renderQuestionTypeIcon(type)}
+                    {renderQuestionTypeIcon(type, 16, question.type === type ? colors.primaryText : colors.primary)}
                     <Text style={[
                       styles.typeText,
                       { color: question.type === type ? colors.primaryText : colors.text }
@@ -616,18 +664,42 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                   <View style={styles.ratingInput}>
                     <Text style={[styles.ratingLabel, { color: colors.textMuted }]}>Min</Text>
                     <TextInput
-                      value={String(question.minValue || 1)}
-                      onChangeText={(text) => updateQuestion(question.id, { minValue: parseInt(text) || 1 })}
+                      value={question.minValue != null ? String(question.minValue) : ''}
+                      onChangeText={(text) => {
+                        const trimmed = text.trim();
+                        if (!trimmed) {
+                          updateQuestion(question.id, { minValue: undefined });
+                          return;
+                        }
+                        if (/^-?\d+$/.test(trimmed)) {
+                          updateQuestion(question.id, { minValue: Number(trimmed) });
+                        }
+                      }}
                       keyboardType="numeric"
+                      placeholder="1"
+                      placeholderTextColor={colors.textMuted}
+                      accessibilityLabel={`Minimum rating for question ${questionIndex + 1}`}
                       style={[styles.ratingValue, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]}
                     />
                   </View>
                   <View style={styles.ratingInput}>
                     <Text style={[styles.ratingLabel, { color: colors.textMuted }]}>Max</Text>
                     <TextInput
-                      value={String(question.maxValue || 5)}
-                      onChangeText={(text) => updateQuestion(question.id, { maxValue: parseInt(text) || 5 })}
+                      value={question.maxValue != null ? String(question.maxValue) : ''}
+                      onChangeText={(text) => {
+                        const trimmed = text.trim();
+                        if (!trimmed) {
+                          updateQuestion(question.id, { maxValue: undefined });
+                          return;
+                        }
+                        if (/^-?\d+$/.test(trimmed)) {
+                          updateQuestion(question.id, { maxValue: Number(trimmed) });
+                        }
+                      }}
                       keyboardType="numeric"
+                      placeholder="5"
+                      placeholderTextColor={colors.textMuted}
+                      accessibilityLabel={`Maximum rating for question ${questionIndex + 1}`}
                       style={[styles.ratingValue, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]}
                     />
                   </View>
@@ -671,7 +743,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                   <View style={styles.booleanLabelInput}>
                     <Text style={[styles.ratingLabel, { color: colors.textMuted }]}>Yes Label</Text>
                     <TextInput
-                      value={question.options[0] || 'Yes'}
+                      value={question.options[0] ?? ''}
                       onChangeText={(text) => {
                         const newOptions = [...question.options];
                         newOptions[0] = text;
@@ -685,7 +757,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                   <View style={styles.booleanLabelInput}>
                     <Text style={[styles.ratingLabel, { color: colors.textMuted }]}>No Label</Text>
                     <TextInput
-                      value={question.options[1] || 'No'}
+                      value={question.options[1] ?? ''}
                       onChangeText={(text) => {
                         const newOptions = [...question.options];
                         newOptions[1] = text;
@@ -707,8 +779,18 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                   <View style={styles.ratingInput}>
                     <Text style={[styles.ratingLabel, { color: colors.textMuted }]}>Min</Text>
                     <TextInput
-                      value={question.minValue !== null && question.minValue !== undefined ? String(question.minValue) : ''}
-                      onChangeText={(text) => updateQuestion(question.id, { minValue: text ? parseInt(text) : undefined })}
+                      value={question.minValue != null ? String(question.minValue) : ''}
+                      onChangeText={(text) => {
+                        const trimmed = text.trim();
+                        if (!trimmed) {
+                          updateQuestion(question.id, { minValue: undefined });
+                          return;
+                        }
+                        const parsed = Number(trimmed);
+                        if (Number.isFinite(parsed)) {
+                          updateQuestion(question.id, { minValue: parsed });
+                        }
+                      }}
                       keyboardType="numeric"
                       placeholder="No min"
                       placeholderTextColor={colors.textMuted}
@@ -718,8 +800,18 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                   <View style={styles.ratingInput}>
                     <Text style={[styles.ratingLabel, { color: colors.textMuted }]}>Max</Text>
                     <TextInput
-                      value={question.maxValue !== null && question.maxValue !== undefined ? String(question.maxValue) : ''}
-                      onChangeText={(text) => updateQuestion(question.id, { maxValue: text ? parseInt(text) : undefined })}
+                      value={question.maxValue != null ? String(question.maxValue) : ''}
+                      onChangeText={(text) => {
+                        const trimmed = text.trim();
+                        if (!trimmed) {
+                          updateQuestion(question.id, { maxValue: undefined });
+                          return;
+                        }
+                        const parsed = Number(trimmed);
+                        if (Number.isFinite(parsed)) {
+                          updateQuestion(question.id, { maxValue: parsed });
+                        }
+                      }}
                       keyboardType="numeric"
                       placeholder="No max"
                       placeholderTextColor={colors.textMuted}
@@ -753,6 +845,85 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                 </Text>
               </View>
             )}
+
+            {question.type === 'file_upload' && (() => {
+              const currentConfig = question.fileUploadConfig ?? {
+                allowedTypes: DEFAULT_FILE_UPLOAD_TYPES,
+                maxSizeBytes: 25 * 1024 * 1024,
+                maxFiles: 1,
+              };
+              const togglePreset = (mimes: readonly string[]) => {
+                const hasAll = mimes.every((m) => currentConfig.allowedTypes.includes(m));
+                const next = hasAll
+                  ? currentConfig.allowedTypes.filter((m) => !mimes.includes(m))
+                  : Array.from(new Set([...currentConfig.allowedTypes, ...mimes])).filter((m) =>
+                      ALLOWED_SURVEY_FILE_TYPES.includes(m),
+                    );
+                if (next.length === 0) return;
+                useSurveyBuilderStore.getState().setFileUploadConfig(question.id, { ...currentConfig, allowedTypes: next });
+              };
+              return (
+                <View style={styles.inputGroup}>
+                  <Text style={[styles.inputLabel, { color: colors.textMuted }]}>Allowed File Types</Text>
+                  <View style={styles.typeSelector}>
+                    {FILE_TYPE_PRESETS.map((preset) => {
+                      const active = preset.mimes.every((m) => currentConfig.allowedTypes.includes(m));
+                      return (
+                        <TouchableOpacity
+                          key={preset.key}
+                          style={[
+                            styles.typeOption,
+                            {
+                              backgroundColor: active ? colors.primary : colors.background,
+                              borderColor: active ? colors.primary : colors.border,
+                            },
+                          ]}
+                          onPress={() => togglePreset(preset.mimes)}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: active }}
+                          accessibilityLabel={`Allow ${preset.label}`}
+                        >
+                          <Text style={[styles.typeText, { color: active ? colors.primaryText : colors.text }]}>
+                            {preset.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  <Text style={[styles.inputLabel, { color: colors.textMuted, marginTop: SPACING.sm }]}>Max File Size</Text>
+                  <View style={styles.typeSelector}>
+                    {MAX_FILE_SIZE_OPTIONS.map((opt) => {
+                      const active = currentConfig.maxSizeBytes === opt.bytes;
+                      return (
+                        <TouchableOpacity
+                          key={opt.label}
+                          style={[
+                            styles.typeOption,
+                            {
+                              backgroundColor: active ? colors.primary : colors.background,
+                              borderColor: active ? colors.primary : colors.border,
+                            },
+                          ]}
+                          onPress={() =>
+                            useSurveyBuilderStore.getState().setFileUploadConfig(question.id, {
+                              ...currentConfig,
+                              maxSizeBytes: opt.bytes,
+                            })
+                          }
+                          accessibilityRole="radio"
+                          accessibilityState={{ checked: active }}
+                          accessibilityLabel={`Maximum file size ${opt.label}`}
+                        >
+                          <Text style={[styles.typeText, { color: active ? colors.primaryText : colors.text }]}>
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              );
+            })()}
 
             {/* Required toggle */}
             <View style={styles.requiredRow}>
@@ -802,7 +973,9 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
         style={styles.scrollView}
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + SPACING.xl }]}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
+        {headerBanner}
         {/* Survey Details */}
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.sectionTitle, { color: colors.text }]}>Survey Details</Text>
@@ -1038,27 +1211,75 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
 
       {/* Date Pickers */}
       {showStartPicker && (
-        <DateTimePicker
-          value={startDate}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, date) => {
-            setShowStartPicker(false);
-            if (date) setStartDate(date);
-          }}
-        />
+        Platform.OS === 'ios' ? (
+          <View style={[styles.iosPickerWrap, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
+            <View style={styles.iosPickerHeader}>
+              <Text style={[styles.inputLabel, { color: colors.text }]}>Start Date</Text>
+              <TouchableOpacity
+                onPress={() => setShowStartPicker(false)}
+                style={styles.iosPickerDone}
+                accessibilityRole="button"
+                accessibilityLabel="Done selecting start date"
+              >
+                <Text style={[styles.addText, { color: colors.primary }]}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            <DateTimePicker
+              value={startDate}
+              mode="date"
+              display="spinner"
+              onChange={(_event, date) => {
+                if (date) setStartDate(date);
+              }}
+            />
+          </View>
+        ) : (
+          <DateTimePicker
+            value={startDate}
+            mode="date"
+            display="default"
+            onChange={(event, date) => {
+              setShowStartPicker(false);
+              if (event.type === 'set' && date) setStartDate(date);
+            }}
+          />
+        )
       )}
 
       {showEndPicker && (
-        <DateTimePicker
-          value={endDate}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, date) => {
-            setShowEndPicker(false);
-            if (date) setEndDate(date);
-          }}
-        />
+        Platform.OS === 'ios' ? (
+          <View style={[styles.iosPickerWrap, { backgroundColor: colors.card, borderTopColor: colors.border }]}>
+            <View style={styles.iosPickerHeader}>
+              <Text style={[styles.inputLabel, { color: colors.text }]}>End Date</Text>
+              <TouchableOpacity
+                onPress={() => setShowEndPicker(false)}
+                style={styles.iosPickerDone}
+                accessibilityRole="button"
+                accessibilityLabel="Done selecting end date"
+              >
+                <Text style={[styles.addText, { color: colors.primary }]}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            <DateTimePicker
+              value={endDate}
+              mode="date"
+              display="spinner"
+              onChange={(_event, date) => {
+                if (date) setEndDate(date);
+              }}
+            />
+          </View>
+        ) : (
+          <DateTimePicker
+            value={endDate}
+            mode="date"
+            display="default"
+            onChange={(event, date) => {
+              setShowEndPicker(false);
+              if (event.type === 'set' && date) setEndDate(date);
+            }}
+          />
+        )
       )}
 
       {/* Import Wizard — server-side parsing with client fallback */}
@@ -1147,18 +1368,23 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
                       </View>
                     )}
 
-                    {question.type === 'rating' && (
-                      <View style={styles.previewRating}>
-                        {Array.from({ length: (question.maxValue || 5) - (question.minValue || 1) + 1 }, (_, i) => (
-                          <View key={i} style={styles.previewRatingItem}>
-                            <Text style={[styles.previewRatingNumber, { color: colors.textMuted }]}>
-                              {(question.minValue || 1) + i}
-                            </Text>
-                            <View style={[styles.previewRatingCircle, { borderColor: colors.border }]} />
-                          </View>
-                        ))}
-                      </View>
-                    )}
+                    {question.type === 'rating' && (() => {
+                      const pMin = question.minValue ?? 1;
+                      const pMax = question.maxValue ?? 5;
+                      const pCount = Math.max(1, Math.min(11, pMax - pMin + 1));
+                      return (
+                        <View style={styles.previewRating}>
+                          {Array.from({ length: pCount }, (_, i) => (
+                            <View key={i} style={styles.previewRatingItem}>
+                              <Text style={[styles.previewRatingNumber, { color: colors.textMuted }]}>
+                                {pMin + i}
+                              </Text>
+                              <View style={[styles.previewRatingCircle, { borderColor: colors.border }]} />
+                            </View>
+                          ))}
+                        </View>
+                      );
+                    })()}
 
                     {question.type === 'boolean' && (
                       <View style={styles.previewBoolean}>
@@ -1299,6 +1525,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.sm,
     padding: SPACING.sm,
     gap: SPACING.xs,
+    minHeight: 48,
   },
   dateText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -1384,7 +1611,10 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   actionButton: {
-    padding: SPACING.xs,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   questionContent: {
     padding: SPACING.md,
@@ -1403,6 +1633,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.sm,
     borderWidth: BORDER_WIDTH.thin,
     gap: SPACING.xs,
+    minHeight: 48,
   },
   typeText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -1418,6 +1649,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
+    minHeight: 48,
+    paddingHorizontal: SPACING.xs,
   },
   addText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -1435,9 +1668,13 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.sm,
     padding: SPACING.sm,
     fontSize: TYPOGRAPHY.fontSize.base,
+    minHeight: 48,
   },
   removeOption: {
-    padding: SPACING.xs,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   ratingRow: {
     flexDirection: 'row',
@@ -1486,6 +1723,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.sm,
+    minHeight: 48,
   },
   checkboxBox: {
     width: 20,
@@ -1522,6 +1760,7 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.md,
     borderWidth: BORDER_WIDTH.thin,
     gap: SPACING.xs,
+    minHeight: 48,
   },
   secondaryActionText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -1594,12 +1833,29 @@ const styles = StyleSheet.create({
     lineHeight: TYPOGRAPHY.fontSize.sm * 1.4,
   },
   modalCloseBtn: {
-    width: 32,
-    height: 32,
+    width: 48,
+    height: 48,
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: SPACING.sm,
+  },
+  iosPickerWrap: {
+    borderTopWidth: BORDER_WIDTH.thin,
+    paddingHorizontal: SPACING.base,
+    paddingBottom: SPACING.base,
+  },
+  iosPickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: SPACING.xs,
+  },
+  iosPickerDone: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   modalCloseBtnText: {
     fontSize: TYPOGRAPHY.fontSize.lg,

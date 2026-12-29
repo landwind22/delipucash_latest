@@ -14,12 +14,11 @@
  * - Zustand: Client state (view mode, filters, UI preferences)
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,
   Alert,
-  Clipboard,
   DimensionValue,
   FlatList,
   Modal,
@@ -33,6 +32,8 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { generateSurveyShareUrl } from '@/utils/share';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -85,6 +86,7 @@ import {
   exportToCSV,
   exportToJSON,
   exportToPDFHtml,
+  hasActiveFilters,
   type QuestionAggregate,
 } from '@/store/SurveyResponseUIStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -118,6 +120,14 @@ const useDeviceType = (): DeviceType => {
   if (width >= BREAKPOINTS.desktop) return 'desktop';
   if (width >= BREAKPOINTS.tablet) return 'tablet';
   return 'phone';
+};
+
+const parseLocalDateLabel = (dateStr: string): Date => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (match) {
+    return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  return new Date(dateStr);
 };
 
 // Responsive values helper
@@ -161,10 +171,19 @@ const SurveyResponsesScreen = (): React.ReactElement => {
   const setViewMode = useSurveyResponseUIStore(s => s.setViewMode);
   const setSearchQuery = useSurveyResponseUIStore(s => s.setSearchQuery);
   const setFilters = useSurveyResponseUIStore(s => s.setFilters);
+  const clearFilters = useSurveyResponseUIStore(s => s.clearFilters);
+  const setCurrentResponseIndex = useSurveyResponseUIStore(s => s.setCurrentResponseIndex);
   const nextResponse = useSurveyResponseUIStore(s => s.nextResponse);
   const previousResponse = useSurveyResponseUIStore(s => s.previousResponse);
   const setExpandedQuestion = useSurveyResponseUIStore(s => s.setExpandedQuestion);
   const updateLastSync = useSurveyResponseUIStore(s => s.updateLastSync);
+
+  useEffect(() => {
+    setFilters({});
+    setSearchQuery('');
+    setCurrentResponseIndex(0);
+    setExpandedQuestion(null);
+  }, [surveyId, setFilters, setSearchQuery, setCurrentResponseIndex, setExpandedQuestion]);
 
   // Local UI state
   const [showFilters, setShowFilters] = useState(false);
@@ -178,18 +197,23 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     survey: currentSurvey,
     questions: surveyQuestions,
     responses,
+    analytics: serverAnalytics,
     isOwner,
+    isOwnershipError,
+    isPaused,
     isLoading,
     isFetching,
     isError,
     error,
     refetchAll,
     dataUpdatedAt,
-  } = useSurveyResponseData(surveyId, userId, filters);
+  } = useSurveyResponseData(surveyId, userId);
 
   // ============================================================================
   // DERIVED/COMPUTED DATA (from TanStack Query data + Zustand filters)
   // ============================================================================
+  const filtersActive = useMemo(() => hasActiveFilters(filters), [filters]);
+
   const parsedResponses = useMemo(() => {
     if (!responses) return [];
     return parseResponses(responses);
@@ -201,8 +225,24 @@ const SurveyResponsesScreen = (): React.ReactElement => {
 
   const analytics = useMemo(() => {
     if (!currentSurvey || !surveyQuestions || filteredResponses.length === 0) return null;
-    return computeAnalytics(currentSurvey, surveyQuestions, filteredResponses);
-  }, [currentSurvey, surveyQuestions, filteredResponses]);
+    const local = computeAnalytics(currentSurvey, surveyQuestions, filteredResponses);
+    if (!filtersActive && serverAnalytics) {
+      return {
+        ...local,
+        totalResponses: serverAnalytics.totalResponses ?? local.totalResponses,
+        completionRate: serverAnalytics.completionRate ?? local.completionRate,
+        averageCompletionTime:
+          serverAnalytics.averageCompletionTime > 0
+            ? serverAnalytics.averageCompletionTime
+            : local.averageCompletionTime,
+        responsesByDay:
+          serverAnalytics.responsesByDay?.length > 0
+            ? serverAnalytics.responsesByDay
+            : local.responsesByDay,
+      };
+    }
+    return local;
+  }, [currentSurvey, surveyQuestions, filteredResponses, filtersActive, serverAnalytics]);
 
   // Update last sync time when data is fetched
   const lastSyncedAt = useMemo(() => {
@@ -323,7 +363,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                 title: `Survey Responses - ${currentSurvey?.title}`,
               });
             } catch {
-              Clipboard.setString(content);
+              await Clipboard.setStringAsync(content);
               Alert.alert('Copied', 'Data copied to clipboard');
             }
           }
@@ -501,6 +541,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           {searchQuery ? (
             <TouchableOpacity 
               onPress={() => handleSearch('')}
+              style={styles.searchClearBtn}
               accessibilityRole="button"
               accessibilityLabel="Clear search"
             >
@@ -511,16 +552,16 @@ const SurveyResponsesScreen = (): React.ReactElement => {
         <TouchableOpacity
           style={[
             styles.filterButton,
-            { backgroundColor: Object.keys(filters).length > 0 ? withAlpha(colors.primary, 0.2) : colors.card },
+            { backgroundColor: filtersActive ? withAlpha(colors.primary, 0.2) : colors.card },
           ]}
           onPress={() => setShowFilters(!showFilters)}
           accessibilityRole="button"
-          accessibilityLabel={Object.keys(filters).length > 0 ? 'Filters active' : 'Open filters'}
+          accessibilityLabel={filtersActive ? 'Filters active' : 'Open filters'}
           accessibilityHint="Opens filter options for responses"
           accessibilityState={{ expanded: showFilters }}
         >
           <Filter
-            color={Object.keys(filters).length > 0 ? colors.primary : colors.textMuted}
+            color={filtersActive ? colors.primary : colors.textMuted}
             size={ICON_SIZE.md}
           />
         </TouchableOpacity>
@@ -554,7 +595,6 @@ const SurveyResponsesScreen = (): React.ReactElement => {
       {showFilters && (
         <View
           style={[styles.filterPanel, { backgroundColor: colors.card, borderColor: colors.border }]}
-          accessible
           accessibilityLabel="Response filters"
         >
           <Text style={[styles.filterPanelTitle, { color: colors.text }]}>Filters</Text>
@@ -588,10 +628,10 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           </View>
 
           {/* Clear Filters */}
-          {(filters.completionStatus || filters.dateRange || filters.respondentId) && (
+          {filtersActive && (
             <TouchableOpacity
               style={[styles.clearFiltersBtn, { borderColor: colors.border }]}
-              onPress={() => setFilters({ completionStatus: undefined, dateRange: undefined, respondentId: undefined })}
+              onPress={clearFilters}
               accessibilityRole="button"
               accessibilityLabel="Clear all filters"
             >
@@ -618,8 +658,8 @@ const SurveyResponsesScreen = (): React.ReactElement => {
       );
     }
 
-    const responseData = analytics.responsesByDay.map((d) => ({
-      label: new Date(d.date).toLocaleDateString('en-US', { weekday: 'short' }),
+    const responseData = analytics.responsesByDay.slice(-14).map((d) => ({
+      label: parseLocalDateLabel(d.date).toLocaleDateString('en-US', { weekday: 'short' }),
       value: d.count,
     }));
 
@@ -646,7 +686,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               label="Total Responses"
               value={analytics.totalResponses}
               icon={<Users color={colors.primary} size={ICON_SIZE.md} />}
-              subtext={`of ${currentSurvey?.maxResponses || 500} max`}
+              subtext={currentSurvey?.maxResponses ? `of ${currentSurvey.maxResponses} max` : 'Unlimited'}
             />
           </View>
           <View style={{ width: statCardWidth }}>
@@ -660,9 +700,15 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <View style={{ width: statCardWidth }}>
             <StatCard
               label="Avg. Time"
-              value={`${Math.floor(analytics.averageCompletionTime / 60)}m`}
+              value={
+                analytics.averageCompletionTime <= 0
+                  ? '—'
+                  : analytics.averageCompletionTime < 60
+                    ? `${analytics.averageCompletionTime}s`
+                    : `${Math.floor(analytics.averageCompletionTime / 60)}m ${analytics.averageCompletionTime % 60}s`
+              }
               icon={<Clock color={colors.info} size={ICON_SIZE.md} />}
-              subtext="to complete"
+              subtext={analytics.averageCompletionTime > 0 ? 'to complete' : 'no timing yet'}
             />
           </View>
           <View style={{ width: statCardWidth }}>
@@ -686,6 +732,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <BarChart
             data={responseData}
             showValues
+            maxBars={14}
             height={getResponsiveValue(deviceType, { phone: 180, tablet: 220, desktop: 250 })}
           />
         </View>
@@ -750,6 +797,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
             average={aggregate.averageRating || 0}
             distribution={aggregate.ratingDistribution || []}
             total={aggregate.totalResponses}
+            maxRating={aggregate.maxRating || 5}
           />
         );
 
@@ -896,9 +944,13 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                           <TouchableOpacity
                             key={idx}
                             style={[styles.textResponseItem, { backgroundColor: colors.elevated }]}
-                            onPress={() => {
-                              Clipboard.setString(response);
-                              Alert.alert('Copied', 'Response copied to clipboard');
+                            onPress={async () => {
+                              try {
+                                await Clipboard.setStringAsync(response);
+                                Alert.alert('Copied', 'Response copied to clipboard');
+                              } catch {
+                                Alert.alert('Copy Error', 'Failed to copy response');
+                              }
                             }}
                           >
                             <Text style={[styles.textResponseText, { color: colors.text }]}>
@@ -981,7 +1033,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           contentContainerStyle={styles.responsesContent}
           showsVerticalScrollIndicator={false}
         >
-          {surveyQuestions?.map((question: { id: string; text: string; type: string }, index: number) => {
+          {surveyQuestions?.map((question: { id: string; text: string; type: string; maxValue?: number | null }, index: number) => {
             const answer = currentResponse.responses[question.id];
             
             return (
@@ -993,7 +1045,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                   Q{index + 1}. {question.text}
                 </Text>
                 <View style={styles.responseAnswer}>
-                  {renderAnswer(answer, question.type)}
+                  {renderAnswer(answer, question.type, question.maxValue)}
                 </View>
               </View>
             );
@@ -1003,7 +1055,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     );
   };
 
-  const renderAnswer = (answer: unknown, type: string) => {
+  const renderAnswer = (answer: unknown, type: string, maxValue?: number | null) => {
     if (answer === undefined || answer === null) {
       return (
         <Text style={[styles.answerText, { color: colors.textMuted, fontStyle: 'italic' }]}>
@@ -1015,11 +1067,21 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     const typeLower = type.toLowerCase();
 
     switch (typeLower) {
-      case 'rating':
+      case 'rating': {
         const rating = Number(answer);
+        const maxRating = Math.max(1, maxValue || 5);
+        if (maxRating > 5) {
+          return (
+            <View style={[styles.booleanAnswer, { backgroundColor: withAlpha(colors.warning, 0.16) }]}>
+              <Text style={[styles.booleanAnswerText, { color: colors.warning }]}>
+                {rating} / {maxRating} ★
+              </Text>
+            </View>
+          );
+        }
         return (
           <View style={styles.ratingAnswer}>
-            {Array.from({ length: 5 }, (_, i) => (
+            {Array.from({ length: maxRating }, (_, i) => (
               <Text
                 key={i}
                 style={[
@@ -1031,10 +1093,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               </Text>
             ))}
             <Text style={[styles.answerText, { color: colors.text, marginLeft: SPACING.sm }]}>
-              ({rating}/5)
+              ({rating}/{maxRating})
             </Text>
           </View>
         );
+      }
 
       case 'boolean':
         const boolValue = String(answer).toLowerCase() === 'true' || answer === true;
@@ -1099,13 +1162,13 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               maxWidth: getResponsiveValue(deviceType, { phone: '90%' as DimensionValue, tablet: 480, desktop: 520 }),
             }
           ]}
-          accessible
           accessibilityLabel="Export survey responses"
         >
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>Export Responses</Text>
             <TouchableOpacity 
               onPress={() => setShowExportModal(false)}
+              style={styles.modalCloseBtn}
               accessibilityRole="button"
               accessibilityLabel="Close export dialog"
               accessibilityHint="Dismisses the export options"
@@ -1118,7 +1181,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           </Text>
           
           {isExporting && (
-            <View style={styles.exportLoadingOverlay}>
+            <View style={[styles.exportLoadingOverlay, { backgroundColor: withAlpha(colors.card, 0.92) }]}>
               <ActivityIndicator size="large" color={colors.primary} />
               <Text style={[styles.exportLoadingText, { color: colors.text }]}>
                 Generating export...
@@ -1183,8 +1246,8 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <TouchableOpacity
             style={[styles.exportOption, { backgroundColor: colors.elevated, borderColor: colors.border }]}
             onPress={async () => {
-              const url = `https://app.example.com/survey/${surveyId}/responses`;
-              await RNShare.share({ message: `View survey responses: ${url}` });
+              const url = generateSurveyShareUrl(surveyId || '');
+              await RNShare.share({ message: `View survey: ${url}` });
               setShowExportModal(false);
             }}
             disabled={isExporting}
@@ -1210,6 +1273,37 @@ const SurveyResponsesScreen = (): React.ReactElement => {
   // LOADING & ERROR STATES
   // ============================================================================
 
+  if (isPaused && !currentSurvey && !isError && isOwner !== false) {
+    return (
+      <View
+        style={[styles.errorContainer, { backgroundColor: colors.background, paddingTop: insets.top }]}
+        accessibilityRole="alert"
+      >
+        <StatusBar style={statusBarStyle} />
+        <TouchableOpacity
+          style={styles.backButtonAbsolute}
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <ChevronLeft color={colors.text} size={ICON_SIZE.xl} />
+        </TouchableOpacity>
+        <View style={styles.errorContent}>
+          <View style={[styles.errorIcon, { backgroundColor: withAlpha(colors.warning, 0.2) }]}>
+            <RefreshCw color={colors.warning} size={40} accessibilityElementsHidden />
+          </View>
+          <Text style={[styles.errorTitle, { color: colors.text }]} accessibilityRole="header">
+            You Appear Offline
+          </Text>
+          <Text style={[styles.errorMessage, { color: colors.textSecondary }]}>
+            Reconnect to the internet to load survey responses.
+          </Text>
+          <PrimaryButton title="Retry" onPress={refetchAll} />
+        </View>
+      </View>
+    );
+  }
+
   if (isLoading && !currentSurvey) {
     return (
       <View 
@@ -1226,11 +1320,24 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     );
   }
 
-  if (isError) {
-    const isAccessDenied = !isOwner;
+  if (isError || (!isLoading && (!userId || (isOwner === false && !isOwnershipError)))) {
+    const isAccessDenied =
+      !userId ||
+      (!isOwnershipError && isOwner === false) ||
+      (error instanceof Error && /access denied|403|permission/i.test(error.message));
+    const isOfflineError = Boolean(isPaused && !currentSurvey && !isAccessDenied);
+    const errorTitle = isAccessDenied
+      ? 'Access Denied'
+      : isOfflineError
+        ? 'You Appear Offline'
+        : 'Error Loading Data';
     const errorMessage = isAccessDenied
       ? 'You do not have permission to view these responses.'
-      : error instanceof Error ? error.message : 'Something went wrong loading responses.';
+      : isOfflineError
+        ? 'Reconnect to the internet to load survey responses.'
+        : error instanceof Error
+          ? error.message
+          : 'Something went wrong loading responses.';
     return (
       <View
         style={[styles.errorContainer, { backgroundColor: colors.background, paddingTop: insets.top }]}
@@ -1253,7 +1360,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
             style={[styles.errorTitle, { color: colors.text }]}
             accessibilityRole="header"
           >
-            {isAccessDenied ? 'Access Denied' : 'Error Loading Data'}
+            {errorTitle}
           </Text>
           <Text style={[styles.errorMessage, { color: colors.textSecondary }]}>
             {errorMessage}
@@ -1275,7 +1382,6 @@ const SurveyResponsesScreen = (): React.ReactElement => {
   return (
     <View 
       style={[styles.container, { backgroundColor: colors.background }]}
-      accessible
       accessibilityLabel="Survey Responses Screen"
     >
       <StatusBar style={statusBarStyle} />
@@ -1362,7 +1468,10 @@ const styles = StyleSheet.create({
     top: SPACING.xl,
     left: SPACING.md,
     zIndex: 10,
-    padding: SPACING.sm,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   // Header
@@ -1458,6 +1567,13 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.base,
   },
+  searchClearBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -SPACING.sm,
+  },
   filterButton: {
     width: 48,
     height: 48,
@@ -1505,10 +1621,12 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   filterChip: {
-    paddingHorizontal: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
+    minHeight: 48,
+    justifyContent: 'center',
   },
   filterChipText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -1520,10 +1638,11 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     gap: SPACING.xs,
     paddingVertical: SPACING.xs,
-    paddingHorizontal: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.sm,
     borderWidth: BORDER_WIDTH.thin,
     marginTop: SPACING.xs,
+    minHeight: 48,
   },
   clearFiltersText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
@@ -1724,7 +1843,10 @@ const styles = StyleSheet.create({
     borderBottomWidth: BORDER_WIDTH.thin,
   },
   navArrow: {
-    padding: SPACING.md,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   navCenter: {
     alignItems: 'center',
@@ -1858,6 +1980,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  modalCloseBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   modalTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.xl,
@@ -1895,7 +2023,6 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: RADIUS.xl,

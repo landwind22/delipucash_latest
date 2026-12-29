@@ -23,6 +23,7 @@ import {
   ActivityIndicator,
   Alert,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   X,
   Plus,
@@ -59,9 +60,14 @@ interface WebhookSetupModalProps {
 
 const WEBHOOK_EVENTS = [
   { key: 'response.submitted', label: 'Response Submitted', description: 'When someone completes the survey' },
-  { key: 'response.started', label: 'Response Started', description: 'When someone begins the survey' },
-  { key: 'survey.closed', label: 'Survey Closed', description: 'When the survey reaches its end date' },
+  { key: 'response.deleted', label: 'Response Deleted', description: 'When a response is removed' },
+  { key: 'survey.started', label: 'Survey Started', description: 'When the survey goes live' },
+  { key: 'survey.ended', label: 'Survey Ended', description: 'When the survey closes' },
+  { key: 'survey.updated', label: 'Survey Updated', description: 'When survey details change' },
+  { key: 'survey.deleted', label: 'Survey Deleted', description: 'When the survey is removed' },
 ];
+
+const hasCryptoRandom = typeof globalThis.crypto?.getRandomValues === 'function';
 
 // ============================================================================
 // COMPONENT
@@ -73,6 +79,7 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
   surveyId,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
 
   // Data
@@ -194,12 +201,17 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
   }, []);
 
   const generateSecret = useCallback(() => {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let result = 'whsec_';
-    for (let i = 0; i < 32; i++) {
-      result += chars.charAt(Math.floor(Math.random() * chars.length));
+    if (!hasCryptoRandom) {
+      Alert.alert(
+        'Enter Secret Manually',
+        'Secure random generation is unavailable on this device. Enter your own secret or leave this field blank.',
+      );
+      return;
     }
-    setSecret(result);
+    const bytes = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    setSecret(`whsec_${hex}`);
   }, []);
 
   // ── Render ────────────────────────────────────────────────────────
@@ -208,7 +220,7 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
     <Modal visible={visible} animationType={reduceMotion ? "none" : "slide"} presentationStyle="pageSheet" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         {/* Header */}
-        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: Math.max(SPACING.md, insets.top) }]}>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn} accessibilityRole="button" accessibilityLabel="Close">
             <X size={24} color={colors.text} />
           </TouchableOpacity>
@@ -219,7 +231,7 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
             accessibilityRole="button"
             accessibilityLabel="Add webhook"
           >
-            <Plus size={18} color="#FFF" />
+            <Plus size={18} color={colors.primaryText} />
           </TouchableOpacity>
         </View>
 
@@ -264,14 +276,16 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
                     autoCapitalize="none"
                     accessibilityLabel="Webhook secret"
                   />
-                  <TouchableOpacity
-                    onPress={generateSecret}
-                    style={[styles.generateBtn, { backgroundColor: withAlpha(colors.primary, 0.1) }]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Auto-generate secret"
-                  >
-                    <RefreshCw size={16} color={colors.primary} />
-                  </TouchableOpacity>
+                  {hasCryptoRandom && (
+                    <TouchableOpacity
+                      onPress={generateSecret}
+                      style={[styles.generateBtn, { backgroundColor: withAlpha(colors.primary, 0.1) }]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Auto-generate secret"
+                    >
+                      <RefreshCw size={16} color={colors.primary} />
+                    </TouchableOpacity>
+                  )}
                 </View>
               </View>
 
@@ -303,7 +317,7 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
                       ]}
                     >
                       {selectedEvents.includes(event.key) && (
-                        <CheckCircle2 size={12} color="#FFF" />
+                        <CheckCircle2 size={12} color={colors.primaryText} />
                       )}
                     </View>
                     <View style={styles.eventInfo}>
@@ -332,9 +346,9 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
                   accessibilityLabel="Create webhook"
                 >
                   {createMutation.isPending ? (
-                    <ActivityIndicator size="small" color="#FFF" />
+                    <ActivityIndicator size="small" color={colors.primaryText} />
                   ) : (
-                    <Text style={styles.createBtnText}>Create</Text>
+                    <Text style={[styles.createBtnText, { color: colors.primaryText }]}>Create</Text>
                   )}
                 </TouchableOpacity>
               </View>
@@ -439,9 +453,9 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     borderBottomWidth: 1,
   },
-  closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  closeBtn: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.lg },
-  addBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  addBtn: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
   scroll: { flex: 1 },
   scrollContent: { padding: SPACING.lg, paddingBottom: SPACING['3xl'] },
 
@@ -451,20 +465,20 @@ const styles = StyleSheet.create({
   fieldGroup: { marginBottom: SPACING.md },
   fieldLabel: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xxs, marginBottom: SPACING.xs },
   label: { fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.xs },
-  input: { height: 44, paddingHorizontal: SPACING.md, borderRadius: RADIUS.md, borderWidth: 1, fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.sm },
+  input: { height: 48, paddingHorizontal: SPACING.md, borderRadius: RADIUS.md, borderWidth: 1, fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.sm },
   secretRow: { flexDirection: 'row', gap: SPACING.xs },
   secretInput: { flex: 1 },
-  generateBtn: { width: 44, height: 44, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
-  eventRow: { flexDirection: 'row', alignItems: 'center', padding: SPACING.sm, borderRadius: RADIUS.md, borderWidth: 1, marginTop: SPACING.xs, gap: SPACING.sm },
+  generateBtn: { width: 48, height: 48, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
+  eventRow: { flexDirection: 'row', alignItems: 'center', padding: SPACING.sm, borderRadius: RADIUS.md, borderWidth: 1, marginTop: SPACING.xs, gap: SPACING.sm, minHeight: 48 },
   checkbox: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   eventInfo: { flex: 1 },
   eventLabel: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm },
   eventDesc: { fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.xs },
   formActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm },
-  cancelBtn: { flex: 1, height: 44, borderRadius: RADIUS.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  cancelBtn: { flex: 1, height: 48, borderRadius: RADIUS.md, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   cancelBtnText: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm },
-  createBtn: { flex: 1, height: 44, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
-  createBtnText: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm, color: '#FFF' },
+  createBtn: { flex: 1, height: 48, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
+  createBtnText: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm },
 
   // Webhook Card
   webhookCard: { padding: SPACING.md, borderRadius: RADIUS.xl, borderWidth: 1, marginBottom: SPACING.sm },
@@ -477,9 +491,9 @@ const styles = StyleSheet.create({
   eventChipText: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.xs },
   lastFired: { fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.xs, marginTop: SPACING.sm },
   webhookActions: { flexDirection: 'row', gap: SPACING.xs, marginTop: SPACING.sm },
-  testBtn: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs, borderRadius: RADIUS.md },
+  testBtn: { flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, paddingHorizontal: SPACING.md, paddingVertical: SPACING.xs, borderRadius: RADIUS.md, minHeight: 48 },
   testBtnText: { fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm },
-  deleteBtn: { width: 36, height: 36, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
+  deleteBtn: { width: 48, height: 48, borderRadius: RADIUS.md, alignItems: 'center', justifyContent: 'center' },
 
   // Empty state
   emptyState: { alignItems: 'center', paddingTop: SPACING['3xl'], gap: SPACING.sm },

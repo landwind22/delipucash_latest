@@ -213,6 +213,7 @@ const RatingDisplay: React.FC<{
   distribution: number[];
 }> = ({ average, distribution }) => {
   const { colors } = useTheme();
+  const maxRating = distribution.length || 5;
   const total = distribution.reduce((sum, d) => sum + d, 0);
 
   return (
@@ -221,15 +222,16 @@ const RatingDisplay: React.FC<{
         <Text style={[styles.ratingValue, { color: colors.text }]}>
           {average.toFixed(1)}
         </Text>
-        <Text style={[styles.ratingMax, { color: colors.textMuted }]}>/5</Text>
+        <Text style={[styles.ratingMax, { color: colors.textMuted }]}>/{maxRating}</Text>
       </View>
       <View style={styles.ratingBars}>
-        {distribution.map((count, index) => {
+        {distribution.slice().reverse().map((count, index) => {
+          const stars = maxRating - index;
           const width = total > 0 ? (count / total) * 100 : 0;
           return (
-            <View key={index} style={styles.ratingBarRow}>
+            <View key={stars} style={styles.ratingBarRow}>
               <Text style={[styles.ratingStarLabel, { color: colors.textMuted }]}>
-                {5 - index}★
+                {stars}★
               </Text>
               <View style={[styles.ratingBarTrack, { backgroundColor: withAlpha(colors.warning, 0.2) }]}>
                 <View
@@ -415,7 +417,12 @@ const ExportModal: React.FC<{
         <View style={[styles.exportModal, { backgroundColor: colors.card }]}>
           <View style={styles.exportHeader}>
             <Text style={[styles.exportTitle, { color: colors.text }]}>Export Responses</Text>
-            <TouchableOpacity onPress={onClose}>
+            <TouchableOpacity
+              onPress={onClose}
+              style={styles.exportCloseBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Close export dialog"
+            >
               <X size={20} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
@@ -474,21 +481,21 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
   // Generate metrics from analytics
   const metrics: MetricCardData[] = useMemo(() => {
     if (!analytics) return [];
+    const avgTime = analytics.averageCompletionTime;
+    const avgValue = avgTime <= 0 ? '—' : avgTime < 60 ? `${avgTime}s` : `${Math.floor(avgTime / 60)}m`;
+    const avgSubValue = avgTime >= 60 ? `${avgTime % 60}s` : undefined;
 
     return [
       {
         label: 'Total Responses',
         value: analytics.totalResponses,
-        icon: <Users size={22} />,
+        icon: <Users size={22} color={colors.primary} />,
         color: colors.primary,
-        trend: analytics.totalResponses > 10
-          ? { direction: 'up', value: '+12%' }
-          : undefined,
       },
       {
         label: 'Completion Rate',
         value: `${analytics.completionRate.toFixed(0)}%`,
-        icon: <CheckCircle2 size={22} />,
+        icon: <CheckCircle2 size={22} color={colors.success} />,
         color: colors.success,
         trend: analytics.completionRate > 70
           ? { direction: 'up', value: 'Good' }
@@ -498,15 +505,15 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
       },
       {
         label: 'Avg. Time',
-        value: `${Math.round(analytics.averageCompletionTime / 60)}m`,
-        subValue: `${analytics.averageCompletionTime % 60}s`,
-        icon: <Clock size={22} />,
+        value: avgValue,
+        subValue: avgSubValue,
+        icon: <Clock size={22} color={colors.warning} />,
         color: colors.warning,
       },
       {
         label: 'Questions',
         value: analytics.questionAggregates.length,
-        icon: <BarChart3 size={22} />,
+        icon: <BarChart3 size={22} color={colors.info} />,
         color: colors.info,
       },
     ];
@@ -592,26 +599,33 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             </View>
           </View>
           <View style={styles.trendChart}>
-            {analytics.responsesByDay.slice(-7).map((day, index) => {
-              const maxCount = Math.max(...analytics.responsesByDay.map((d) => d.count), 1);
-              const height = (day.count / maxCount) * 60;
-              return (
-                <View key={index} style={styles.trendBarWrapper}>
-                  <View
-                    style={[
-                      styles.trendBar,
-                      {
-                        height: Math.max(height, 4),
-                        backgroundColor: withAlpha(colors.primary, 0.7 + index * 0.04),
-                      },
-                    ]}
-                  />
-                  <Text style={[styles.trendBarLabel, { color: colors.textMuted }]}>
-                    {new Date(day.date).toLocaleDateString('en', { weekday: 'narrow' })}
-                  </Text>
-                </View>
-              );
-            })}
+            {(() => {
+              const recentDays = analytics.responsesByDay.slice(-7);
+              const maxCount = Math.max(...recentDays.map((d) => d.count), 1);
+              return recentDays.map((day, index) => {
+                const height = (day.count / maxCount) * 60;
+                const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.date);
+                const parsedDate = match
+                  ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+                  : new Date(day.date);
+                return (
+                  <View key={index} style={styles.trendBarWrapper}>
+                    <View
+                      style={[
+                        styles.trendBar,
+                        {
+                          height: Math.max(height, 4),
+                          backgroundColor: withAlpha(colors.primary, 0.7 + index * 0.04),
+                        },
+                      ]}
+                    />
+                    <Text style={[styles.trendBarLabel, { color: colors.textMuted }]}>
+                      {parsedDate.toLocaleDateString('en', { weekday: 'narrow' })}
+                    </Text>
+                  </View>
+                );
+              });
+            })()}
           </View>
         </View>
       )}
@@ -1037,6 +1051,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: SPACING.lg,
+  },
+  exportCloseBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   exportTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,

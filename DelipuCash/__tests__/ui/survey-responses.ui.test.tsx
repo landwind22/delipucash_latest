@@ -10,8 +10,18 @@
 import React from 'react';
 import { renderWithProviders, screen, fireEvent, act } from '@/test-utils';
 import { useSurveyResponseData } from '@/services/surveyResponseHooks';
-import { useSurveyResponseUIStore } from '@/store/SurveyResponseUIStore';
-import { makeResponseData, makeSurveyResponses } from '@/__tests__/fixtures/survey.factory';
+import * as Clipboard from 'expo-clipboard';
+import {
+  useSurveyResponseUIStore,
+  parseResponses,
+  filterResponses,
+  computeAnalytics,
+  exportToCSV,
+  exportToPDFHtml,
+  cleanFilters,
+  selectHasFilters,
+} from '@/store/SurveyResponseUIStore';
+import { makeResponseData, makeSurveyResponses, makeSurvey } from '@/__tests__/fixtures/survey.factory';
 import SurveyResponsesScreen from '@/app/survey-responses/[id]';
 
 jest.mock('expo-router', () => ({
@@ -84,6 +94,71 @@ describe('SurveyResponsesScreen — states', () => {
     await render(makeResponseData({ responses: [] }));
     expect(screen.getByLabelText('0 responses collected')).toBeOnTheScreen();
   });
+
+  it('shows offline state immediately when paused during cold load (no infinite spinner)', async () => {
+    await render(
+      makeResponseData({
+        isLoading: true,
+        isError: false,
+        isPaused: true,
+        isOwner: undefined,
+        survey: undefined,
+      }),
+    );
+    expect(screen.getByText('You Appear Offline')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeOnTheScreen();
+    expect(screen.queryByText('Loading survey responses...')).toBeNull();
+  });
+
+  it('does not re-query the server when client search text changes', async () => {
+    mockUseResponseData.mockClear();
+    await render(makeResponseData({ responses: makeSurveyResponses(2) }));
+    fireEvent.changeText(screen.getByLabelText('Search responses'), 'abc');
+    const lastCallArgs = mockUseResponseData.mock.calls[mockUseResponseData.mock.calls.length - 1];
+    expect(lastCallArgs[2]).toBeUndefined();
+  });
+
+  it('shows offline state instead of Access Denied when paused without survey', async () => {
+    await render(
+      makeResponseData({
+        isError: true,
+        isOwnershipError: true,
+        isPaused: true,
+        isOwner: undefined,
+        survey: undefined,
+        error: new Error('Network offline'),
+      }),
+    );
+    expect(screen.getByText('You Appear Offline')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeOnTheScreen();
+    expect(screen.queryByText('Access Denied')).toBeNull();
+  });
+
+  it('shows generic error with Retry on ownership lookup network error', async () => {
+    await render(
+      makeResponseData({
+        isError: true,
+        isOwnershipError: true,
+        isPaused: false,
+        isOwner: undefined,
+        survey: undefined,
+        error: new Error('Server 500'),
+      }),
+    );
+    expect(screen.getByText('Error Loading Data')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeOnTheScreen();
+  });
+
+  it('shows Access Denied when viewer is not owner even without isError flag', async () => {
+    await render(makeResponseData({ isError: false, isOwnershipError: false, isOwner: false }));
+    expect(screen.getByText('Access Denied')).toBeOnTheScreen();
+  });
+
+  it('keeps the screen root container non-accessible so interactive children stay exposed', async () => {
+    await render(makeResponseData({ responses: makeSurveyResponses(2) }));
+    const root = screen.getByLabelText('Survey Responses Screen');
+    expect(root.props.accessible).not.toBe(true);
+  });
 });
 
 describe('SurveyResponsesScreen — view tabs', () => {
@@ -96,5 +171,229 @@ describe('SurveyResponsesScreen — view tabs', () => {
 
     fireEvent.press(screen.getByRole('tab', { name: 'Individual view' }));
     expect(useSurveyResponseUIStore.getState().viewMode).toBe('individual');
+  });
+
+  it('renders NPS > 5 as compact rating badge and copies text answers with expo-clipboard', async () => {
+    const survey = makeSurvey({
+      id: 's-nps',
+      uploads: [
+        {
+          id: 'q-nps',
+          text: 'How likely are you to recommend?',
+          type: 'rating',
+          options: JSON.stringify({ min: 1, max: 10 }),
+          placeholder: null,
+          minValue: 1,
+          maxValue: 10,
+          required: true,
+          surveyId: 's-nps',
+          userId: 'u-1',
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        },
+        {
+          id: 'q-text',
+          text: 'Why?',
+          type: 'text',
+          options: '{}',
+          placeholder: null,
+          minValue: null,
+          maxValue: null,
+          required: false,
+          surveyId: 's-nps',
+          userId: 'u-1',
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const responses = [
+      {
+        id: 'r-1',
+        userId: 'u-2',
+        surveyId: 's-nps',
+        responses: JSON.stringify({ 'q-nps': 8, 'q-text': 'Great speed' }),
+        createdAt: '2026-06-02T10:00:00.000Z',
+        updatedAt: '2026-06-02T10:00:00.000Z',
+      },
+    ];
+    await render(
+      makeResponseData({
+        survey,
+        questions: survey.uploads,
+        responses,
+      }),
+    );
+
+    fireEvent.press(screen.getByRole('tab', { name: 'Individual view' }));
+    expect(screen.getByText('8 / 10 ★')).toBeOnTheScreen();
+
+    fireEvent.press(screen.getByRole('tab', { name: 'Questions view' }));
+    fireEvent.press(screen.getByText('Why?'));
+    fireEvent.press(screen.getByText('"Great speed"'));
+    await act(async () => {});
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith('Great speed');
+  });
+});
+
+describe('SurveyResponseUIStore helpers', () => {
+  const sampleSurvey = makeSurvey({ id: 's-h', title: 'Test <Script> & "Quotes"', maxResponses: undefined });
+  const sampleQuestions = [
+    {
+      id: 'q1',
+      text: '=HYPERLINK("bad")',
+      type: 'number',
+      options: '{}',
+      placeholder: null,
+      minValue: null,
+      maxValue: null,
+      required: true,
+      surveyId: 's-h',
+      userId: 'u-1',
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    },
+    {
+      id: 'q2',
+      text: 'Recommend?',
+      type: 'boolean',
+      options: '{}',
+      placeholder: null,
+      minValue: null,
+      maxValue: null,
+      required: true,
+      surveyId: 's-h',
+      userId: 'u-1',
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    },
+    {
+      id: 'q3',
+      text: 'NPS',
+      type: 'rating',
+      options: '{}',
+      placeholder: null,
+      minValue: 1,
+      maxValue: 10,
+      required: true,
+      surveyId: 's-h',
+      userId: 'u-1',
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    },
+  ];
+
+  it('quotes CSV headers, neutralizes formula injection, and keeps 0 and false', () => {
+    const parsed = parseResponses([
+      {
+        id: 'r-csv',
+        userId: 'u-2',
+        surveyId: 's-h',
+        responses: JSON.stringify({ q1: 0, q2: false, q3: '+cmd' }),
+        createdAt: '2026-06-02T10:00:00.000Z',
+        updatedAt: '2026-06-02T10:00:00.000Z',
+      },
+    ]);
+    const csv = exportToCSV(sampleSurvey, sampleQuestions, parsed);
+    const [headerLine, rowLine] = csv.split('\n');
+    expect(headerLine).toContain('"\'=HYPERLINK(""bad"")"');
+    expect(headerLine.startsWith('"Timestamp","Respondent"')).toBe(true);
+    expect(rowLine).toContain('"0"');
+    expect(rowLine).toContain('"false"');
+    expect(rowLine).toContain('"\'+cmd"');
+  });
+
+  it('escapes HTML in PDF export and uses question maxValue for ratings', () => {
+    const parsed = parseResponses([
+      {
+        id: 'r-pdf',
+        userId: '<img src=x>',
+        surveyId: 's-h',
+        responses: JSON.stringify({ q1: '<script>1</script>', q2: true, q3: 9 }),
+        createdAt: '2026-06-02T10:00:00.000Z',
+        updatedAt: '2026-06-02T10:00:00.000Z',
+      },
+    ]);
+    const analytics = computeAnalytics(sampleSurvey, sampleQuestions, parsed);
+    const html = exportToPDFHtml(sampleSurvey, sampleQuestions, parsed, analytics);
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img src=x>');
+    expect(html).toContain('&lt;script&gt;1&lt;/script&gt;');
+    expect(html).toContain('9 / 10 ★');
+  });
+
+  it('computes real average time, unlimited completionRate, and does not mutate input array', () => {
+    const parsed = parseResponses([
+      {
+        id: 'r-old',
+        userId: 'u-1',
+        surveyId: 's-h',
+        responses: JSON.stringify({ q1: 1 }),
+        startedAt: '2026-06-01T10:00:00.000Z',
+        completedAt: '2026-06-01T10:01:00.000Z',
+        createdAt: '2026-06-01T10:01:00.000Z',
+        updatedAt: '2026-06-01T10:01:00.000Z',
+      },
+      {
+        id: 'r-new',
+        userId: 'u-2',
+        surveyId: 's-h',
+        responses: JSON.stringify({ q1: 2 }),
+        startedAt: '2026-06-02T10:00:00.000Z',
+        completedAt: '2026-06-02T10:02:00.000Z',
+        createdAt: '2026-06-02T10:02:00.000Z',
+        updatedAt: '2026-06-02T10:02:00.000Z',
+      },
+    ]);
+    const firstBefore = parsed[0].userId;
+    const analytics = computeAnalytics(sampleSurvey, sampleQuestions, parsed);
+    expect(parsed[0].userId).toBe(firstBefore);
+    expect(analytics.averageCompletionTime).toBe(90);
+    expect(analytics.completionRate).toBe(100);
+    expect(analytics.lastResponseAt).toBe('2026-06-02T10:02:00.000Z');
+  });
+
+  it('computes real average time from server createdAt/completedAt rows without startedAt', () => {
+    const parsed = parseResponses([
+      {
+        id: 'r-srv',
+        userId: 'u-1',
+        surveyId: 's-h',
+        responses: JSON.stringify({ q1: 1 }),
+        createdAt: '2026-06-01T10:00:00.000Z',
+        completedAt: '2026-06-01T10:00:45.000Z',
+        updatedAt: '2026-06-01T10:00:45.000Z',
+      },
+    ]);
+    const analytics = computeAnalytics(sampleSurvey, sampleQuestions, parsed);
+    expect(analytics.averageCompletionTime).toBe(45);
+    expect(analytics.lastResponseAt).toBe('2026-06-01T10:00:45.000Z');
+  });
+
+  it('returns 0 averageCompletionTime when no timing fields are present', () => {
+    const parsed = parseResponses(makeSurveyResponses(2));
+    const analytics = computeAnalytics(sampleSurvey, sampleQuestions, parsed);
+    expect(analytics.averageCompletionTime).toBe(0);
+  });
+
+  it('treats date-only endDate as inclusive end-of-day and cleans undefined filters', () => {
+    const parsed = parseResponses([
+      {
+        id: 'r-day',
+        userId: 'u-1',
+        surveyId: 's-h',
+        responses: JSON.stringify({ q1: 5 }),
+        createdAt: '2026-06-05T23:30:00.000Z',
+        updatedAt: '2026-06-05T23:30:00.000Z',
+      },
+    ]);
+    const matched = filterResponses(parsed, {
+      dateRange: { startDate: '2026-06-01', endDate: '2026-06-05' },
+    });
+    expect(matched).toHaveLength(1);
+
+    useSurveyResponseUIStore.getState().setFilters({ completionStatus: 'all', respondentId: undefined });
+    expect(selectHasFilters(useSurveyResponseUIStore.getState())).toBe(false);
+    expect(cleanFilters({ completionStatus: 'all', searchQuery: '' })).toEqual({});
   });
 });

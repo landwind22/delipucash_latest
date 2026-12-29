@@ -226,6 +226,12 @@ jest.mock('expo-sharing', () => ({
   isAvailableAsync: jest.fn(() => Promise.resolve(false)),
   shareAsync: jest.fn(() => Promise.resolve()),
 }));
+jest.mock('expo-clipboard', () => ({
+  __esModule: true,
+  setStringAsync: jest.fn(() => Promise.resolve(true)),
+  getStringAsync: jest.fn(() => Promise.resolve('')),
+  hasStringAsync: jest.fn(() => Promise.resolve(false)),
+}));
 
 // lucide-react-native — every icon becomes a lightweight host stub so SVG cost and
 // non-deterministic paths stay out of render/snapshot output.

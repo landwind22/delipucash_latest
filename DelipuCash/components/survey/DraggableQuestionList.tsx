@@ -15,7 +15,6 @@ import React, { useCallback } from 'react';
 import {
   View,
   TouchableOpacity,
-  FlatList,
   StyleSheet,
   AccessibilityInfo,
 } from 'react-native';
@@ -81,9 +80,8 @@ export const DraggableQuestionList: React.FC<DraggableQuestionListProps> = ({
   );
 
   const renderDraggableItem = useCallback(
-    ({ item, index }: { item: DraggableItem; index: number }) => (
-      <View style={styles.itemWrapper}>
-        {/* Reorder controls (always visible for accessibility) */}
+    (item: DraggableItem, index: number) => (
+      <View key={item.id} style={styles.itemWrapper}>
         {dragEnabled && items.length > 1 && (
           <View style={styles.reorderControls}>
             <TouchableOpacity
@@ -93,14 +91,15 @@ export const DraggableQuestionList: React.FC<DraggableQuestionListProps> = ({
               accessibilityRole="button"
               accessibilityLabel={`Move question ${index + 1} up`}
               accessibilityState={{ disabled: index === 0 }}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <ChevronUp size={16} color={colors.textMuted} />
             </TouchableOpacity>
 
             <View
               style={styles.gripHandle}
-              accessibilityLabel={`Drag handle for question ${index + 1}`}
+              accessible={false}
+              importantForAccessibility="no"
+              accessibilityElementsHidden
             >
               <GripVertical size={16} color={withAlpha(colors.text, 0.25)} />
             </View>
@@ -112,14 +111,12 @@ export const DraggableQuestionList: React.FC<DraggableQuestionListProps> = ({
               accessibilityRole="button"
               accessibilityLabel={`Move question ${index + 1} down`}
               accessibilityState={{ disabled: index === items.length - 1 }}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
               <ChevronDown size={16} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
         )}
 
-        {/* Question content */}
         <View style={styles.itemContent}>
           {renderItem(item, index)}
         </View>
@@ -128,15 +125,7 @@ export const DraggableQuestionList: React.FC<DraggableQuestionListProps> = ({
     [items.length, dragEnabled, handleMoveUp, handleMoveDown, renderItem, colors],
   );
 
-  return (
-    <FlatList
-      data={items}
-      keyExtractor={(item) => item.id}
-      renderItem={renderDraggableItem}
-      scrollEnabled={false} // Parent ScrollView handles scrolling
-      removeClippedSubviews={false}
-    />
-  );
+  return <View>{items.map((item, index) => renderDraggableItem(item, index))}</View>;
 };
 
 // ============================================================================
@@ -149,21 +138,21 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.sm,
   },
   reorderControls: {
-    width: 28,
+    width: 48,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: SPACING.xs,
     gap: 2,
   },
   reorderBtn: {
-    width: 28,
-    height: 28,
+    minWidth: 48,
+    minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
   },
   gripHandle: {
-    width: 28,
-    height: 20,
+    width: 48,
+    height: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },

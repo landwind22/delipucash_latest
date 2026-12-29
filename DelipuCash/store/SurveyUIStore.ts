@@ -351,17 +351,6 @@ export const useViewPreferences = () => useSurveyUIStore(useShallow(selectViewPr
 // TEMPLATE DATA
 // ============================================================================
 
-export const TEMPLATE_CATEGORIES: TemplateCategory[] = [
-  { id: 'customer-feedback', name: 'Customer Feedback', icon: 'message-circle', count: 12 },
-  { id: 'employee-engagement', name: 'Employee Engagement', icon: 'users', count: 8 },
-  { id: 'market-research', name: 'Market Research', icon: 'trending-up', count: 15 },
-  { id: 'product-feedback', name: 'Product Feedback', icon: 'package', count: 10 },
-  { id: 'event-feedback', name: 'Event Feedback', icon: 'calendar', count: 6 },
-  { id: 'education', name: 'Education', icon: 'book-open', count: 9 },
-  { id: 'healthcare', name: 'Healthcare', icon: 'heart', count: 7 },
-  { id: 'nps', name: 'NPS & CSAT', icon: 'star', count: 5 },
-];
-
 export interface SurveyTemplate {
   id: string;
   name: string;
@@ -461,3 +450,19 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     ],
   },
 ];
+
+const TEMPLATE_CATEGORY_DEFS: Omit<TemplateCategory, 'count'>[] = [
+  { id: 'customer-feedback', name: 'Customer Feedback', icon: 'message-circle' },
+  { id: 'employee-engagement', name: 'Employee Engagement', icon: 'users' },
+  { id: 'market-research', name: 'Market Research', icon: 'trending-up' },
+  { id: 'product-feedback', name: 'Product Feedback', icon: 'package' },
+  { id: 'event-feedback', name: 'Event Feedback', icon: 'calendar' },
+  { id: 'education', name: 'Education', icon: 'book-open' },
+  { id: 'healthcare', name: 'Healthcare', icon: 'heart' },
+  { id: 'nps', name: 'NPS & CSAT', icon: 'star' },
+];
+
+export const TEMPLATE_CATEGORIES: TemplateCategory[] = TEMPLATE_CATEGORY_DEFS.map((cat) => ({
+  ...cat,
+  count: FEATURED_TEMPLATES.filter((t) => t.categoryId === cat.id).length,
+}));
