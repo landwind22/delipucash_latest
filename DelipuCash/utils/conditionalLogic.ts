@@ -280,6 +280,27 @@ export function validateConditionalLogic(
         });
         continue;
       }
+
+      if (operatorRequiresValue(rule.operator) && isBlankAnswer(rule.value)) {
+        errors.push({
+          questionId: question.id,
+          ruleIndex: i,
+          message: `Rule ${i + 1} requires a comparison value`,
+        });
+        continue;
+      }
+
+      if (
+        (rule.operator === 'greater_than' || rule.operator === 'less_than') &&
+        (typeof rule.value === 'boolean' || !Number.isFinite(Number(rule.value)))
+      ) {
+        errors.push({
+          questionId: question.id,
+          ruleIndex: i,
+          message: `Rule ${i + 1} requires a valid number`,
+        });
+        continue;
+      }
     }
   }
 

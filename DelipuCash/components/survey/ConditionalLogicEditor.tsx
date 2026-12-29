@@ -22,6 +22,9 @@ import {
   ScrollView,
   Modal,
   StyleSheet,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from '@/utils/haptics';
@@ -89,6 +92,26 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   const [logicType, setLogicType] = useState<'all' | 'any'>(config?.logicType || 'all');
   const [showSourcePicker, setShowSourcePicker] = useState<number | null>(null);
   const [showOperatorPicker, setShowOperatorPicker] = useState<number | null>(null);
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    if (!visible) {
+      setIsKeyboardVisible(false);
+      return;
+    }
+    const showSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => setIsKeyboardVisible(true),
+    );
+    const hideSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setIsKeyboardVisible(false),
+    );
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [visible]);
 
   useEffect(() => {
     if (!visible) {
@@ -373,10 +396,26 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
       visible={visible}
       animationType={reduceMotion ? 'none' : 'slide'}
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      accessibilityViewIsModal
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
-        <View style={[styles.modal, { backgroundColor: colors.card }]}>
+      <KeyboardAvoidingView
+        style={[styles.overlay, { paddingTop: insets.top + SPACING.md }]}
+        behavior="padding"
+        keyboardVerticalOffset={0}
+        enabled={Platform.OS === 'ios' || isKeyboardVisible}
+      >
+        <View
+          style={[
+            styles.modal,
+            {
+              backgroundColor: colors.card,
+              maxHeight: isKeyboardVisible ? '100%' : '85%',
+            },
+          ]}
+        >
           {/* Header */}
           <View style={[styles.header, { borderBottomColor: withAlpha(colors.border, 0.3) }]}>
             <View style={styles.headerLeft}>
@@ -405,6 +444,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
             ref={scrollViewRef}
             style={styles.body}
             contentContainerStyle={styles.bodyContent}
+            keyboardShouldPersistTaps="handled"
             onContentSizeChange={() => {
               if (shouldScrollToEndRef.current) {
                 shouldScrollToEndRef.current = false;
@@ -480,7 +520,9 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
               styles.footer,
               {
                 borderTopColor: withAlpha(colors.border, 0.3),
-                paddingBottom: Math.max(SPACING.base, insets.bottom + SPACING.sm),
+                paddingBottom: isKeyboardVisible
+                  ? SPACING.sm
+                  : Math.max(SPACING.base, insets.bottom + SPACING.sm),
               },
             ]}
           >
@@ -511,7 +553,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };
@@ -527,7 +569,6 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modal: {
-    maxHeight: '85%',
     borderTopLeftRadius: RADIUS.lg,
     borderTopRightRadius: RADIUS.lg,
   },
@@ -570,7 +611,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   body: {
-    maxHeight: 400,
   },
   bodyContent: {
     padding: SPACING.lg,

@@ -321,7 +321,7 @@ const CreateSurveyScreen: React.FC = () => {
     {
       key: 'build',
       label: 'Build',
-      description: responsive.isPhone ? 'Design manually' : 'Design with live preview',
+      description: responsive.isPhone ? 'Manual' : 'Design with live preview',
       icon: <PenTool size={ICON_SIZE.base} color={activeTab === 'build' ? colors.primaryText : colors.textSecondary} />,
       accessibilityHint: 'Create a survey by adding questions manually',
     },
@@ -335,7 +335,7 @@ const CreateSurveyScreen: React.FC = () => {
     {
       key: 'import',
       label: 'Import',
-      description: responsive.isPhone ? 'JSON, CSV, TSV' : 'Upload a ready-made survey file',
+      description: responsive.isPhone ? 'From file' : 'Upload a ready-made survey file',
       icon: <Upload size={ICON_SIZE.base} color={activeTab === 'import' ? colors.primaryText : colors.textSecondary} />,
       accessibilityHint: 'Import a survey from a JSON, CSV, or TSV file',
     },
@@ -509,7 +509,6 @@ const CreateSurveyScreen: React.FC = () => {
       style={[
         styles.tabBarContainer,
         {
-          paddingHorizontal: horizontalPadding,
           marginTop: SPACING.base,
           marginBottom: SPACING.md,
         },
@@ -561,6 +560,7 @@ const CreateSurveyScreen: React.FC = () => {
                       },
                     ]}
                     numberOfLines={1}
+                    maxFontSizeMultiplier={1.25}
                   >
                     {tab.label}
                   </Text>
@@ -580,6 +580,7 @@ const CreateSurveyScreen: React.FC = () => {
                     },
                   ]}
                   numberOfLines={1}
+                  maxFontSizeMultiplier={1.25}
                 >
                   {tab.description}
                 </Text>
@@ -698,7 +699,7 @@ const CreateSurveyScreen: React.FC = () => {
           styles.innerContent,
           {
             maxWidth: contentMaxWidth,
-            paddingHorizontal: horizontalPadding,
+            paddingHorizontal: responsive.isPhone ? SPACING.md : horizontalPadding,
           },
         ]}
       >
@@ -856,25 +857,27 @@ const styles = StyleSheet.create({
   tabItem: {
     flex: 1,
     borderRadius: RADIUS.lg,
-    paddingVertical: SPACING.md,
-    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm + 2,
+    paddingHorizontal: SPACING.sm,
     minHeight: COMPONENT_SIZE.touchTarget + 4,
     justifyContent: 'center',
   },
   tabContent: {
+    alignItems: 'center',
     gap: SPACING.xxs,
   },
   tabLabelRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    justifyContent: 'center',
+    gap: SPACING.xs,
   },
   tabLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
   },
   tabDescription: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
-    marginLeft: ICON_SIZE.base + SPACING.sm,
+    textAlign: 'center',
   },
 
   // Content

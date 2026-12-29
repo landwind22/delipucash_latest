@@ -159,6 +159,50 @@ describe('SurveyResponsesScreen — states', () => {
     const root = screen.getByLabelText('Survey Responses Screen');
     expect(root.props.accessible).not.toBe(true);
   });
+
+  it('derives header status pill from dates and cap when status is omitted (never shows Loading)', async () => {
+    const active = makeSurvey({
+      status: undefined,
+      startDate: '2020-01-01T00:00:00.000Z',
+      endDate: '2099-01-01T00:00:00.000Z',
+      maxResponses: undefined,
+    });
+    const first = await render(makeResponseData({ survey: active, responses: makeSurveyResponses(1) }));
+    expect(screen.getByText('Live')).toBeOnTheScreen();
+    expect(screen.queryByText('Loading')).toBeNull();
+    first.unmount();
+
+    const ended = makeSurvey({
+      status: undefined,
+      startDate: '2020-01-01T00:00:00.000Z',
+      endDate: '2021-01-01T00:00:00.000Z',
+    });
+    const second = await render(makeResponseData({ survey: ended, responses: makeSurveyResponses(1) }));
+    expect(screen.getByText('Completed')).toBeOnTheScreen();
+    expect(screen.queryByText('Loading')).toBeNull();
+    second.unmount();
+
+    const upcoming = makeSurvey({
+      status: undefined,
+      startDate: '2098-01-01T00:00:00.000Z',
+      endDate: '2099-01-01T00:00:00.000Z',
+    });
+    const third = await render(makeResponseData({ survey: upcoming, responses: [] }));
+    expect(screen.getByText('Upcoming')).toBeOnTheScreen();
+    expect(screen.queryByText('Loading')).toBeNull();
+    third.unmount();
+
+    const capped = makeSurvey({
+      status: undefined,
+      startDate: '2020-01-01T00:00:00.000Z',
+      endDate: '2099-01-01T00:00:00.000Z',
+      maxResponses: 2,
+      totalResponses: 2,
+    });
+    await render(makeResponseData({ survey: capped, responses: makeSurveyResponses(2) }));
+    expect(screen.getByText('Completed')).toBeOnTheScreen();
+    expect(screen.queryByText('Loading')).toBeNull();
+  });
 });
 
 describe('SurveyResponsesScreen — view tabs', () => {
@@ -320,6 +364,20 @@ describe('SurveyResponseUIStore helpers', () => {
     expect(html).not.toContain('<img src=x>');
     expect(html).toContain('&lt;script&gt;1&lt;/script&gt;');
     expect(html).toContain('9 / 10 ★');
+  });
+
+  it('stamps Completed in PDF export when responsesSubmitted hits maxResponses even with filtered slice', () => {
+    const cappedSurvey = makeSurvey({
+      status: undefined,
+      maxResponses: 10,
+      responsesSubmitted: 10,
+      startDate: '2020-01-01T00:00:00.000Z',
+      endDate: '2099-01-01T00:00:00.000Z',
+    });
+    const parsed = parseResponses(makeSurveyResponses(2));
+    const analytics = computeAnalytics(cappedSurvey, sampleQuestions, parsed);
+    const html = exportToPDFHtml(cappedSurvey, sampleQuestions, parsed, analytics);
+    expect(html).toContain('<strong>Status:</strong> Completed');
   });
 
   it('computes real average time, unlimited completionRate, and does not mutate input array', () => {

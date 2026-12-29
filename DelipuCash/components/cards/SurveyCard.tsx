@@ -59,6 +59,7 @@ import { triggerHaptic } from '@/utils/quiz-utils';
 import { useReducedMotion } from '@/utils/accessibility';
 import { useRewardConfig, formatRespondentSurveyReward } from '@/services/configHooks';
 import { estimateSurveyMinutes } from '@/utils/conditionalLogic';
+import { deriveSurveyStatus } from '@/utils/surveyStatus';
 import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
 export interface SurveyCardProps {
@@ -125,15 +126,10 @@ function SurveyCardComponent({
     return hasResponseCap ? (responseCount / (survey.maxResponses as number)) * 100 : 0;
   }, [hasResponseCap, responseCount, survey.maxResponses]);
 
-  const derivedStatus = useMemo(() => {
-    if (survey.status) return survey.status;
-    const now = Date.now();
-    const start = new Date(survey.startDate).getTime();
-    const end = new Date(survey.endDate).getTime();
-    if (Number.isFinite(end) && end < now) return 'completed';
-    if (Number.isFinite(start) && start > now) return 'scheduled';
-    return 'running';
-  }, [survey.status, survey.startDate, survey.endDate]);
+  const derivedStatus = useMemo(
+    () => deriveSurveyStatus(survey),
+    [survey],
+  );
 
   const isScheduled = derivedStatus === 'scheduled';
   const isCompleted = derivedStatus === 'completed';

@@ -92,6 +92,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 
 import { useAuth } from '@/utils/auth';
+import { deriveSurveyStatus, getSurveyStatusLabel } from '@/utils/surveyStatus';
 import {
   BORDER_WIDTH,
   ICON_SIZE,
@@ -198,6 +199,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     survey: currentSurvey,
     questions: surveyQuestions,
     responses,
+    pagination,
     analytics: serverAnalytics,
     isOwner,
     isOwnershipError,
@@ -244,6 +246,25 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     }
     return local;
   }, [currentSurvey, surveyQuestions, filteredResponses, filtersActive, serverAnalytics]);
+
+  const surveyStatus = useMemo(
+    () =>
+      deriveSurveyStatus(
+        currentSurvey
+          ? {
+              ...currentSurvey,
+              totalResponses:
+                currentSurvey.responsesCount ??
+                currentSurvey.responsesSubmitted ??
+                currentSurvey.totalResponses ??
+                serverAnalytics?.totalResponses ??
+                pagination?.total ??
+                responses?.length,
+            }
+          : null,
+      ),
+    [currentSurvey, serverAnalytics?.totalResponses, pagination?.total, responses?.length],
+  );
 
   // Update last sync time when data is fetched
   const lastSyncedAt = useMemo(() => {
@@ -449,17 +470,37 @@ const SurveyResponsesScreen = (): React.ReactElement => {
             {currentSurvey?.title || 'Survey Responses'}
           </Text>
           <View style={styles.headerMeta} accessibilityRole="text">
-            <View style={[
-              styles.statusBadge,
-              { backgroundColor: currentSurvey?.status === 'running' ? withAlpha(colors.success, 0.2) : withAlpha(colors.textMuted, 0.2) }
-            ]}>
-              <Text style={[
-                styles.statusText,
-                { color: currentSurvey?.status === 'running' ? colors.success : colors.textMuted }
-              ]}>
-                {currentSurvey?.status === 'running' ? 'Live' : currentSurvey?.status || 'Loading'}
-              </Text>
-            </View>
+            {surveyStatus && (
+              <View
+                style={[
+                  styles.statusBadge,
+                  {
+                    backgroundColor:
+                      surveyStatus === 'running'
+                        ? withAlpha(colors.success, 0.2)
+                        : surveyStatus === 'scheduled'
+                          ? withAlpha(colors.warning, 0.2)
+                          : withAlpha(colors.textMuted, 0.2),
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.statusText,
+                    {
+                      color:
+                        surveyStatus === 'running'
+                          ? colors.success
+                          : surveyStatus === 'scheduled'
+                            ? colors.warning
+                            : colors.textMuted,
+                    },
+                  ]}
+                >
+                  {getSurveyStatusLabel(surveyStatus)}
+                </Text>
+              </View>
+            )}
             <Text 
               style={[styles.responseCount, { color: colors.textSecondary }]}
               accessibilityLabel={`${filteredResponses.length} responses collected`}
