@@ -257,7 +257,8 @@ describe('SurveyForm builder defaults & icon contrast', () => {
     expect(StyleSheet.flatten(q2Delete.props.style).minHeight).toBeGreaterThanOrEqual(48);
 
     const headerButton = q2Group.findAll(
-      (node) => node.props?.accessibilityRole === 'button' && node.props?.accessibilityState?.expanded !== undefined,
+      (node: { props?: { accessibilityRole?: string; accessibilityState?: { expanded?: boolean } } }) =>
+        node.props?.accessibilityRole === 'button' && node.props?.accessibilityState?.expanded !== undefined,
     )[0];
     expect(headerButton).toBeTruthy();
 
