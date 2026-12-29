@@ -17,10 +17,15 @@ import {
 import { formatCurrency } from "@/services";
 import { useRegularRewardQuestions, useRegularRewardQuestionAttempts } from "@/services/hooks";
 import type { UserAttemptRecord } from "@/services/hooks";
-import { useInstantRewardStore, REWARD_CONSTANTS } from "@/store";
+import { useInstantRewardStore } from "@/store";
 import { useRewardConfig, pointsToUgx } from "@/services/configHooks";
 import { useAuth } from "@/utils/auth/useAuth";
 import { triggerHaptic } from "@/utils/quiz-utils";
+import {
+  DEFAULT_REGULAR_REWARD_AMOUNT,
+  hydrateMissingServerAttempts,
+  resolveDisplayedRewardEarned,
+} from "@/utils/reward-attempts";
 import { InstantRewardListSkeleton } from "@/components/question/QuestionSkeletons";
 import {
   BORDER_WIDTH,
@@ -344,7 +349,7 @@ const AvailableQuestionItem = memo(function AvailableQuestionItem({
 // ─── Main Screen ─────────────────────────────────────────────────────────────
 
 export default function RewardQuestionsScreen(): React.ReactElement {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors, isDark, statusBarStyle } = useTheme();
   const insets = useSafeAreaInsets();
   const { data: user } = useUser();
   const { isReady: authReady, isAuthenticated, auth } = useAuth();
@@ -397,52 +402,41 @@ export default function RewardQuestionsScreen(): React.ReactElement {
     }
   }, [user?.points, rewardConfig, syncWalletFromServer]);
 
-  // Hydrate local store from server-provided attempts so the UI stays in sync
-  // even after app restarts or store clears.
   useEffect(() => {
     if (!serverAttempts.length) return;
-    for (const sa of serverAttempts) {
-      if (!hasAttemptedQuestion(sa.rewardQuestionId)) {
-        markQuestionAttempted({
-          questionId: sa.rewardQuestionId,
-          isCorrect: sa.isCorrect,
-          selectedAnswer: sa.selectedAnswer,
-          rewardEarned: 0,
-          pointsEarned: 0,
-          isWinner: false,
-          position: null,
-          paymentStatus: null,
-        });
-      }
-    }
+    hydrateMissingServerAttempts(serverAttempts, hasAttemptedQuestion, markQuestionAttempted);
   }, [serverAttempts, hasAttemptedQuestion, markQuestionAttempted]);
 
-  // Build a fast lookup of server-side attempted question IDs
   const serverAttemptMap = useMemo(() => {
     const map = new Map<string, UserAttemptRecord>();
     for (const a of serverAttempts) map.set(a.rewardQuestionId, a);
     return map;
   }, [serverAttempts]);
 
-  // ── Build list items with attempt status ──
   const allItems = useMemo<RewardListItem[]>(() => {
     return (rewardQuestions || []).map((q) => {
       const localAttempt = getAttemptedQuestion(q.id);
       const serverAttempt = serverAttemptMap.get(q.id);
-      // Question is answered if EITHER the server or local store says so
       const isAnswered = hasAttemptedQuestion(q.id) || !!serverAttempt;
+      const isCorrect = localAttempt?.isCorrect ?? serverAttempt?.isCorrect ?? false;
+      const resolvedRewardAmount = q.rewardAmount || DEFAULT_REGULAR_REWARD_AMOUNT;
+      const rewardEarned = resolveDisplayedRewardEarned({
+        isCorrect,
+        rewardAmount: resolvedRewardAmount,
+        localAttempt,
+      });
       const spots = Math.max(q.maxWinners - q.winnersCount, 0);
       return {
         id: q.id,
         text: q.text,
-        rewardAmount: q.rewardAmount || REWARD_CONSTANTS.INSTANT_REWARD_AMOUNT,
+        rewardAmount: resolvedRewardAmount,
         expiryTime: q.expiryTime,
         maxWinners: q.maxWinners,
         winnersCount: q.winnersCount,
         createdAt: q.createdAt,
         isAnswered,
-        isCorrect: localAttempt?.isCorrect ?? serverAttempt?.isCorrect ?? false,
-        rewardEarned: localAttempt?.rewardEarned ?? 0,
+        isCorrect,
+        rewardEarned,
         spotsLeft: spots,
         isFull: spots <= 0 || q.isCompleted,
         isExpiringSoon: checkExpiringSoon(q.expiryTime),
@@ -543,10 +537,9 @@ export default function RewardQuestionsScreen(): React.ReactElement {
     setActiveTab("attempted");
   }, []);
 
-  // ── Dynamic display amount ──
   const displayRewardAmount = useMemo(() => {
     if (allItems.length > 0) return allItems[0].rewardAmount;
-    return REWARD_CONSTANTS.INSTANT_REWARD_AMOUNT;
+    return DEFAULT_REGULAR_REWARD_AMOUNT;
   }, [allItems]);
 
   // ── Key extractor ──
@@ -612,6 +605,7 @@ export default function RewardQuestionsScreen(): React.ReactElement {
           </Text>
           <View style={styles.heroStats}>
             <StatCard
+              variant="compact"
               icon={
                 <Circle
                   size={ICON_SIZE.sm}
@@ -624,6 +618,7 @@ export default function RewardQuestionsScreen(): React.ReactElement {
               subtitle="Spots available"
             />
             <StatCard
+              variant="compact"
               icon={
                 <Lock
                   size={ICON_SIZE.sm}
@@ -633,9 +628,10 @@ export default function RewardQuestionsScreen(): React.ReactElement {
               }
               title="Closed"
               value={closedQuestions.length + attemptedQuestions.length}
-              subtitle="Full or answered"
+              subtitle="Full or done"
             />
             <StatCard
+              variant="compact"
               icon={
                 <Trophy
                   size={ICON_SIZE.sm}
@@ -652,16 +648,17 @@ export default function RewardQuestionsScreen(): React.ReactElement {
 
         {/* Tabs */}
         <View
+          accessibilityRole="tablist"
           style={[
             styles.tabContainer,
-            { backgroundColor: colors.secondary, borderColor: colors.border },
+            { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderStrong },
           ]}
         >
           <Pressable
             style={[
               styles.tab,
               activeTab === "available" && {
-                backgroundColor: colors.card,
+                backgroundColor: isDark ? colors.surfaceHighest : colors.card,
               },
             ]}
             onPress={handleSelectAvailable}
@@ -695,7 +692,7 @@ export default function RewardQuestionsScreen(): React.ReactElement {
             style={[
               styles.tab,
               activeTab === "attempted" && {
-                backgroundColor: colors.card,
+                backgroundColor: isDark ? colors.surfaceHighest : colors.card,
               },
             ]}
             onPress={handleSelectAttempted}
@@ -787,6 +784,7 @@ export default function RewardQuestionsScreen(): React.ReactElement {
     ),
     [
       colors,
+      isDark,
       displayRewardAmount,
       availableQuestions.length,
       attemptedQuestions.length,
@@ -993,6 +991,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: SPACING.xs,
     paddingVertical: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.md,
   },
   tabText: {

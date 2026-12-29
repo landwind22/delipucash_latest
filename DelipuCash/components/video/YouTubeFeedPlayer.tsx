@@ -404,7 +404,13 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     }
 
     return (
-      <View style={styles.container} pointerEvents="none" testID={testID}>
+      <View
+        style={styles.container}
+        pointerEvents="none"
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+        testID={testID}
+      >
         <WebView
           key={`${videoId}-${reloadKey}`}
           ref={webViewRef}

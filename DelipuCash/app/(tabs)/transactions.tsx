@@ -17,6 +17,7 @@ import { router, Href } from "expo-router";
 import {
   ArrowUpRight,
   ArrowDownLeft,
+  AlertCircle,
   Clock,
   CheckCircle,
   XCircle,
@@ -188,10 +189,47 @@ interface WalletSummaryCardProps {
   cashEquivalentUGX: number;
   colors: ThemeColors;
   isLoading: boolean;
+  isError?: boolean;
+  isOffline?: boolean;
+  onRetry?: () => void;
 }
 
-const WalletSummaryCard = memo<WalletSummaryCardProps>(({ summary, cashEquivalentUGX, colors, isLoading }) => {
-  if (isLoading || !summary) return <WalletSkeleton colors={colors} />;
+const WalletSummaryCard = memo<WalletSummaryCardProps>(
+  ({ summary, cashEquivalentUGX, colors, isLoading, isError = false, isOffline = false, onRetry }) => {
+    if (isLoading) return <WalletSkeleton colors={colors} />;
+    if (!summary) {
+      if (isError || isOffline) {
+        return (
+          <View
+            accessibilityRole="alert"
+            style={[styles.walletCard, styles.walletErrorCard, { backgroundColor: colors.card }]}
+          >
+            <AlertCircle size={28} color={colors.error} strokeWidth={1.8} />
+            <Text style={[styles.walletErrorTitle, { color: colors.text }]}>
+              {isOffline ? "You're offline" : "Couldn't load wallet balance"}
+            </Text>
+            <Text style={[styles.walletErrorSubtitle, { color: colors.textMuted }]}>
+              Check your connection and try again.
+            </Text>
+            {onRetry && (
+              <TouchableOpacity
+                style={[styles.retryButton, { backgroundColor: colors.primary }]}
+                onPress={onRetry}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading wallet balance"
+                activeOpacity={0.8}
+              >
+                <RotateCcw size={16} color={colors.primaryText} strokeWidth={2} />
+                <Text style={[styles.retryButtonText, { color: colors.primaryText }]}>
+                  Retry
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        );
+      }
+      return <WalletSkeleton colors={colors} />;
+    }
 
   return (
     <Animated.View
@@ -244,8 +282,9 @@ const WalletSummaryCard = memo<WalletSummaryCardProps>(({ summary, cashEquivalen
         </View>
       )}
     </Animated.View>
-  );
-});
+    );
+  },
+);
 WalletSummaryCard.displayName = "WalletSummaryCard";
 
 // ---------------------------------------------------------------------------
@@ -679,6 +718,8 @@ export default function TransactionsScreen(): React.ReactElement {
     summary: pageSummary,
     activeTotal,
     isLoading,
+    isError: isListError,
+    isPaused: isListPaused,
     isFetchingNextPage,
     hasNextPage,
     fetchNextPage,
@@ -686,7 +727,13 @@ export default function TransactionsScreen(): React.ReactElement {
     data: queryData,
   } = useFlatTransactions({ type: selectedFilter });
 
-  const { data: summaryData, isLoading: isSummaryLoading } = useTransactionSummary();
+  const {
+    data: summaryData,
+    isLoading: isSummaryLoading,
+    isError: isSummaryError,
+    isPaused: isSummaryPaused,
+    refetch: refetchSummary,
+  } = useTransactionSummary();
   const { data: rewardConfig } = useRewardConfig();
   const summary = summaryData ?? pageSummary;
   const cashEquivalentUGX = pointsToUgx(
@@ -712,9 +759,9 @@ export default function TransactionsScreen(): React.ReactElement {
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    await refetch();
+    await Promise.all([refetch(), refetchSummary()]);
     setIsRefreshing(false);
-  }, [refetch]);
+  }, [refetch, refetchSummary]);
 
   const handleEndReached = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) {
@@ -787,6 +834,9 @@ export default function TransactionsScreen(): React.ReactElement {
           cashEquivalentUGX={cashEquivalentUGX}
           colors={colors}
           isLoading={isSummaryLoading && !summary}
+          isError={isSummaryError}
+          isOffline={Boolean(isSummaryPaused && !summary)}
+          onRetry={handleRefresh}
         />
 
         {/* Filter Chips */}
@@ -810,7 +860,7 @@ export default function TransactionsScreen(): React.ReactElement {
         </ScrollView>
       </View>
     ),
-    [colors, unreadCount, summary, cashEquivalentUGX, isSummaryLoading, activeTotal, selectedFilter, handleFilterPress],
+    [colors, unreadCount, summary, cashEquivalentUGX, isSummaryLoading, isSummaryError, isSummaryPaused, handleRefresh, activeTotal, selectedFilter, handleFilterPress],
   );
 
   // List empty state
@@ -825,6 +875,36 @@ export default function TransactionsScreen(): React.ReactElement {
       );
     }
 
+    if (isListError || isListPaused) {
+      return (
+        <Animated.View
+          entering={FadeIn.duration(300)}
+          accessibilityRole="alert"
+          style={[styles.emptyState, { backgroundColor: colors.card }]}
+        >
+          <AlertCircle size={48} color={colors.error} strokeWidth={1.5} />
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+            {isListPaused ? "You're offline" : "Couldn't load transactions"}
+          </Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>
+            Check your connection and try again.
+          </Text>
+          <TouchableOpacity
+            style={[styles.retryButton, { backgroundColor: colors.primary }]}
+            onPress={handleRefresh}
+            accessibilityRole="button"
+            accessibilityLabel="Retry loading transactions"
+            activeOpacity={0.8}
+          >
+            <RotateCcw size={16} color={colors.primaryText} strokeWidth={2} />
+            <Text style={[styles.retryButtonText, { color: colors.primaryText }]}>
+              Retry
+            </Text>
+          </TouchableOpacity>
+        </Animated.View>
+      );
+    }
+
     const { Icon, title, subtitle } = getEmptyState(selectedFilter);
     return (
       <Animated.View
@@ -836,7 +916,7 @@ export default function TransactionsScreen(): React.ReactElement {
         <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>{subtitle}</Text>
       </Animated.View>
     );
-  }, [isLoading, selectedFilter, colors]);
+  }, [isLoading, isListError, isListPaused, selectedFilter, colors, handleRefresh]);
 
   // List footer (infinite scroll indicator)
   const ListFooter = useMemo(() => {
@@ -929,6 +1009,35 @@ const styles = StyleSheet.create({
     padding: 20,
     marginBottom: 16,
   },
+  walletErrorCard: {
+    alignItems: "center",
+    gap: 8,
+  },
+  walletErrorTitle: {
+    fontFamily: "Roboto_500Medium",
+    fontSize: 16,
+    textAlign: "center",
+  },
+  walletErrorSubtitle: {
+    fontFamily: "Roboto_400Regular",
+    fontSize: 13,
+    textAlign: "center",
+  },
+  retryButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    minHeight: 48,
+    minWidth: 112,
+    paddingHorizontal: 20,
+    borderRadius: 24,
+    marginTop: 8,
+  },
+  retryButtonText: {
+    fontFamily: "Roboto_500Medium",
+    fontSize: 14,
+  },
   walletLabel: {
     fontFamily: "Roboto_400Regular",
     fontSize: 13,
@@ -992,10 +1101,12 @@ const styles = StyleSheet.create({
   filterChip: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
+    minHeight: 48,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 24,
     borderWidth: 1,
   },
   filterChipText: {
@@ -1194,6 +1305,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    minHeight: 48,
     paddingVertical: 12,
     borderRadius: 12,
     gap: 6,

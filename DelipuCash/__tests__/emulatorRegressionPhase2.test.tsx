@@ -19,10 +19,12 @@ import { ProfileUserCard } from '@/components/profile/ProfileUserCard';
 import { TransactionsCard } from '@/components/profile/TransactionsCard';
 import { PersonalizedHeader } from '@/components/home/PersonalizedHeader';
 import { useQuizStore } from '@/store/QuizStore';
+import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { useSurveyUIStore } from '@/store/SurveyUIStore';
 import { useAuthStore } from '@/utils/auth/store';
 import { UserRole, SubscriptionStatus, type AppUser } from '@/types';
 import QuizSessionScreen from '@/app/quiz-session';
+import RewardQuestionsScreen from '@/app/reward-questions';
 import TransactionsScreen from '@/app/(tabs)/transactions';
 import WithdrawScreen from '@/app/(tabs)/withdraw';
 import SubscriptionScreen from '@/app/subscription';
@@ -37,6 +39,8 @@ import useUser from '@/utils/useUser';
 const mockRefetchQuiz = jest.fn();
 const mockRouterReplace = jest.fn();
 const mockCanGoBack = jest.fn(() => false);
+const mockUseRegularRewardQuestions = jest.fn();
+const mockUseRegularRewardQuestionAttempts = jest.fn();
 
 jest.mock('expo-router', () => {
   const ReactActual = jest.requireActual<typeof import('react')>('react');
@@ -208,6 +212,8 @@ jest.mock('@/services/hooks', () => ({
   useUpcomingSurveys: () => ({ data: [], isLoading: false, isError: false, refetch: jest.fn() }),
   useCompletedSurveys: () => ({ data: [], isLoading: false, isError: false, refetch: jest.fn() }),
   usePrefetchSurvey: () => jest.fn(),
+  useRegularRewardQuestions: () => mockUseRegularRewardQuestions(),
+  useRegularRewardQuestionAttempts: () => mockUseRegularRewardQuestionAttempts(),
 }));
 
 jest.mock('@/services/useShouldShowAds', () => ({
@@ -294,7 +300,17 @@ describe('Emulator Regression Phase 2 Fixes', () => {
     });
     useQuizStore.getState().clearAttemptHistory();
     useQuizStore.getState().resetSession();
+    useInstantRewardStore.getState().initializeAttemptHistory('admin@example.com');
+    useInstantRewardStore.getState().clearAttemptHistory();
     useSurveyUIStore.setState({ activeTab: 'running' });
+    mockUseRegularRewardQuestions.mockReturnValue({
+      data: [],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+      isFetching: false,
+    });
+    mockUseRegularRewardQuestionAttempts.mockReturnValue({ data: [] });
   });
 
   afterEach(() => {
@@ -590,11 +606,14 @@ describe('Emulator Regression Phase 2 Fixes', () => {
       expect(html).toContain('touch-action: none;');
     });
 
-    it('configures Android WebView to never steal vertical swipe gestures', () => {
+    it('configures Android WebView and outer container to never steal swipes or leak a11y nodes', () => {
       const rendered = renderWithProviders(
         <YouTubeFeedPlayer videoId="XJwn-VYxWek" shouldMount testID="yt-test" />,
       );
-      const webView = rendered.getByTestId('yt-test', { includeHiddenElements: true }).children[0];
+      const container = rendered.getByTestId('yt-test', { includeHiddenElements: true });
+      expect(container.props.importantForAccessibility).toBe('no-hide-descendants');
+      expect(container.props.accessibilityElementsHidden).toBe(true);
+      const webView = container.children[0];
       expect(typeof webView).toBe('object');
       if (typeof webView === 'object') {
         expect(webView.props.scrollEnabled).toBe(false);
@@ -693,7 +712,152 @@ describe('Emulator Regression Phase 2 Fixes', () => {
       expect(screen.getByText('Access Restricted')).toBeOnTheScreen();
     });
 
-    it('clips SplashScreen logo inside its direct overflow-hidden badge with cover resize', () => {
+    it('renders explicit error states with 48dp Retry and 48dp filter chips on TransactionsScreen when offline', async () => {
+      const refetchList = jest.fn(() => Promise.resolve());
+      const refetchSummary = jest.fn(() => Promise.resolve());
+      mockUseFlatTransactions.mockReturnValue({
+        flatData: [],
+        summary: undefined,
+        activeTotal: 0,
+        isLoading: false,
+        isError: true,
+        isFetchingNextPage: false,
+        hasNextPage: false,
+        fetchNextPage: jest.fn(),
+        refetch: refetchList,
+        data: undefined,
+      });
+      mockUseTransactionSummary.mockReturnValue({
+        data: undefined,
+        isLoading: false,
+        isError: true,
+        refetch: refetchSummary,
+      });
+
+      renderWithProviders(<TransactionsScreen />);
+      expect(screen.queryByText('No activity yet')).toBeNull();
+      expect(screen.getByText("Couldn't load wallet balance")).toBeOnTheScreen();
+      expect(screen.getByText("Couldn't load transactions")).toBeOnTheScreen();
+
+      const walletRetry = screen.getByRole('button', { name: 'Retry loading wallet balance' });
+      const listRetry = screen.getByRole('button', { name: 'Retry loading transactions' });
+      expect(StyleSheet.flatten(walletRetry.props.style)?.minHeight).toBe(48);
+      expect(StyleSheet.flatten(listRetry.props.style)?.minHeight).toBe(48);
+
+      const allChip = screen.getByRole('button', { name: 'Filter by All' });
+      expect(StyleSheet.flatten(allChip.props.style)?.minHeight).toBe(48);
+
+      await act(async () => {
+        fireEvent.press(listRetry);
+      });
+      expect(refetchList).toHaveBeenCalledTimes(1);
+      expect(refetchSummary).toHaveBeenCalledTimes(1);
+    });
+
+    it('renders offline Retry states instead of skeleton or empty copy when Transactions queries are paused', () => {
+      mockUseFlatTransactions.mockReturnValue({
+        flatData: [],
+        summary: undefined,
+        activeTotal: 0,
+        isLoading: false,
+        isError: false,
+        isPaused: true,
+        isFetchingNextPage: false,
+        hasNextPage: false,
+        fetchNextPage: jest.fn(),
+        refetch: jest.fn(() => Promise.resolve()),
+        data: undefined,
+      });
+      mockUseTransactionSummary.mockReturnValue({
+        data: undefined,
+        isLoading: false,
+        isError: false,
+        isPaused: true,
+        refetch: jest.fn(() => Promise.resolve()),
+      });
+
+      renderWithProviders(<TransactionsScreen />);
+      expect(screen.queryByText('No activity yet')).toBeNull();
+      expect(screen.getAllByText("You're offline")).toHaveLength(2);
+    });
+
+    it('hydrates RewardQuestionsScreen earned total for correct attempts and enforces 48dp tablist', async () => {
+      useInstantRewardStore.getState().initializeAttemptHistory('admin@example.com');
+      useInstantRewardStore.getState().markQuestionAttempted({
+        questionId: 'rq-1',
+        isCorrect: true,
+        selectedAnswer: 'A',
+        rewardEarned: 0,
+        pointsEarned: 0,
+        isWinner: false,
+        position: null,
+        paymentStatus: null,
+      });
+      mockUseRegularRewardQuestions.mockReturnValue({
+        data: [
+          {
+            id: 'rq-1',
+            text: 'Capital city of Uganda?',
+            options: { A: 'Kampala', B: 'Entebbe' },
+            rewardAmount: 200,
+            maxWinners: 2,
+            winnersCount: 2,
+            isCompleted: true,
+            expiryTime: null,
+            createdAt: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: 'rq-2',
+            text: 'Largest lake in Africa?',
+            options: { A: 'Victoria', B: 'Tanganyika' },
+            rewardAmount: 200,
+            maxWinners: 2,
+            winnersCount: 2,
+            isCompleted: true,
+            expiryTime: null,
+            createdAt: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: 'rq-3',
+            text: 'Longest river?',
+            options: { A: 'Nile', B: 'Kafu' },
+            rewardAmount: 200,
+            maxWinners: 2,
+            winnersCount: 1,
+            isCompleted: false,
+            expiryTime: null,
+            createdAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        isLoading: false,
+        error: null,
+        refetch: jest.fn(),
+        isFetching: false,
+      });
+      mockUseRegularRewardQuestionAttempts.mockReturnValue({
+        data: [
+          { rewardQuestionId: 'rq-1', selectedAnswer: 'A', isCorrect: true, attemptedAt: '2026-12-28T00:00:00.000Z' },
+          { rewardQuestionId: 'rq-2', selectedAnswer: 'A', isCorrect: true, attemptedAt: '2026-12-28T00:00:00.000Z' },
+          { rewardQuestionId: 'rq-3', selectedAnswer: 'B', isCorrect: false, attemptedAt: '2026-12-28T00:00:00.000Z' },
+        ],
+      });
+
+      renderWithProviders(<RewardQuestionsScreen />);
+      await waitFor(() => {
+        expect(screen.getByText(/UGX\s*400/)).toBeOnTheScreen();
+      });
+      expect(screen.getByText('2 correct')).toBeOnTheScreen();
+      expect(screen.getByText('Full or done')).toBeOnTheScreen();
+      expect(useInstantRewardStore.getState().attemptHistory?.totalRewardsEarned).toBe(0);
+      expect(screen.UNSAFE_getByProps({ accessibilityRole: 'tablist' })).toBeTruthy();
+      const tabs = screen.getAllByRole('tab');
+      expect(tabs).toHaveLength(2);
+      for (const tab of tabs) {
+        expect(StyleSheet.flatten(tab.props.style)?.minHeight).toBe(48);
+      }
+    });
+
+    it('fits SplashScreen logo with contain resize inside its dark-green overflow-hidden badge', () => {
       type TestNode = {
         type: unknown;
         props: { style?: StyleProp<ViewStyle>; contentFit?: unknown };
@@ -705,12 +869,16 @@ describe('Emulator Regression Phase 2 Fixes', () => {
         (node: TestNode) => String(node.type) === 'ExpoImage',
       );
       expect(images).toHaveLength(1);
-      expect(images[0].props.contentFit).toBe('cover');
+      expect(images[0].props.contentFit).toBe('contain');
+      expect(StyleSheet.flatten(images[0].props.style)?.width).toBe('92%');
+      expect(StyleSheet.flatten(images[0].props.style)?.height).toBe('92%');
       let ancestor = images[0].parent;
       while (ancestor && ancestor.type !== View) {
         ancestor = ancestor.parent;
       }
-      expect(StyleSheet.flatten(ancestor?.props.style)?.overflow).toBe('hidden');
+      const badgeStyle = StyleSheet.flatten(ancestor?.props.style);
+      expect(badgeStyle?.overflow).toBe('hidden');
+      expect(badgeStyle?.backgroundColor).toBe('#003813');
       const containers: TestNode[] = logoContainer.findAll(
         (node: TestNode) => node.type === View,
       );

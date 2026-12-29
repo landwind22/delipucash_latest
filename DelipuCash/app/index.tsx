@@ -229,7 +229,7 @@ const AnimatedLogo = React.memo(function AnimatedLogo({
           <Image
             source={require("../assets/images/logo.png")}
             style={styles.logo}
-            contentFit="cover"
+            contentFit="contain"
             transition={200}
             placeholder={require("../assets/images/logo.png")}
             cachePolicy="memory-disk"
@@ -597,7 +597,7 @@ const styles = StyleSheet.create({
     zIndex: 1,
   },
   logoContainer: {
-    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    backgroundColor: "#003813",
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
@@ -609,8 +609,8 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   logo: {
-    width: "100%",
-    height: "100%",
+    width: "92%",
+    height: "92%",
   },
 
   // Headline Section
