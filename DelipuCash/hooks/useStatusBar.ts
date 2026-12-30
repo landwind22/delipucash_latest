@@ -24,7 +24,7 @@ function removeStyleOverride(token: symbol): boolean {
   return removed.isFocused;
 }
 
-function getTopFocusedStyleOverride(): 'light' | 'dark' | null {
+export function getTopFocusedStyleOverride(): 'light' | 'dark' | null {
   for (let i = activeStyleOverrides.length - 1; i >= 0; i -= 1) {
     if (activeStyleOverrides[i].isFocused) {
       return activeStyleOverrides[i].style;
@@ -153,7 +153,7 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
   useEffect(() => {
     if (!isEnabled) return;
     if (!hasStyleOverride) {
-      setStatusBarStyle(resolvedStyle, shouldAnimate);
+      setStatusBarStyle(getTopFocusedStyleOverride() ?? resolvedStyle, shouldAnimate);
       return;
     }
     const token = (tokenRef.current ??= Symbol('useStatusBar'));

@@ -10,6 +10,7 @@ import { createProvidersWrapper } from '@/test-utils';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import {
   acquireStatusBarHidden,
+  getTopFocusedStyleOverride,
   hasStatusBarHiddenOverride,
   releaseStatusBarHidden,
   useStatusBar,
@@ -387,5 +388,38 @@ describe('useStatusBar', () => {
     });
     expect(hasStatusBarHiddenOverride()).toBe(false);
     expect(setStatusBarHidden).toHaveBeenLastCalledWith(false, 'fade');
+  });
+
+  it('keeps focused fixed-style override active across no-override theme updates', () => {
+    const { result } = renderHook(() => themeModule.useTheme(), {
+      wrapper: createProvidersWrapper(),
+    });
+    const baseTheme = result.current;
+    const themeSpy = jest.spyOn(themeModule, 'useTheme').mockReturnValue({
+      ...baseTheme,
+      isDark: true,
+      statusBarStyle: 'light',
+    });
+
+    const fixed = renderHook(() => useStatusBar({ style: 'light' }), {
+      wrapper: createProvidersWrapper(),
+    });
+    jest.clearAllMocks();
+
+    themeSpy.mockReturnValue({
+      ...baseTheme,
+      isDark: false,
+      statusBarStyle: 'dark',
+    });
+    const passive = renderHook(() => useStatusBar(), {
+      wrapper: createProvidersWrapper(),
+    });
+
+    expect(getTopFocusedStyleOverride()).toBe('light');
+    expect(setStatusBarStyle).toHaveBeenLastCalledWith('light', true);
+
+    passive.unmount();
+    fixed.unmount();
+    expect(getTopFocusedStyleOverride()).toBeNull();
   });
 });

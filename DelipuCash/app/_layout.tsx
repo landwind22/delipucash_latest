@@ -45,6 +45,7 @@ import { SSEProvider } from '@/providers/SSEProvider';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import {
   acquireStatusBarHidden,
+  getTopFocusedStyleOverride,
   hasStatusBarHiddenOverride,
   releaseStatusBarHidden,
 } from '@/hooks/useStatusBar';
@@ -183,7 +184,7 @@ function GlobalSystemBars({ isDark }: { isDark: boolean }) {
   );
 
   useEffect(() => {
-    setStatusBarStyle(isDark ? 'light' : 'dark', true);
+    setStatusBarStyle(getTopFocusedStyleOverride() ?? (isDark ? 'light' : 'dark'), true);
 
     if (Platform.OS === 'android') {
       NavigationBar.setStyle(isDark ? 'dark' : 'light');
