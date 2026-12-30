@@ -154,6 +154,11 @@ export function getTemplateEstimatedMinutes(templateId: string): number {
   return count === 0 ? 0 : Math.max(1, Math.ceil(count * 0.6));
 }
 
+export function getTemplatePreviewQuestions(templateId: string, limit = 2): string[] {
+  if (limit <= 0) return [];
+  return (TEMPLATE_SEEDS[templateId]?.questions ?? []).slice(0, limit).map((q) => q.text);
+}
+
 const RENDERER_TYPES: BuilderQuestionType[] = [
   'text', 'paragraph', 'radio', 'checkbox', 'dropdown',
   'rating', 'boolean', 'date', 'time', 'number', 'file_upload',

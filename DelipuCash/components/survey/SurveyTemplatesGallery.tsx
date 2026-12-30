@@ -110,7 +110,7 @@ const CategoryChip: React.FC<CategoryChipProps> = React.memo(({ category, select
     onPress={() => onPress(category.id)}
     accessibilityRole="button"
     accessibilityState={{ selected }}
-    accessibilityLabel={`${category.name} category with ${category.count} templates`}
+    accessibilityLabel={`${category.name} category with ${category.count} ${category.count === 1 ? 'template' : 'templates'}`}
   >
     <View style={[
       styles.categoryIconBg,
@@ -150,7 +150,7 @@ const TemplateCard: React.FC<TemplateCardProps> = React.memo(({ template, colors
     ]}
     onPress={() => onPress(template)}
     accessibilityRole="button"
-    accessibilityLabel={`${template.name} template. ${template.questionsCount} questions, ${template.estimatedTime} minutes. ${template.isPremium ? 'Premium' : 'Free'}`}
+    accessibilityLabel={`${template.name} template. ${template.questionsCount} ${template.questionsCount === 1 ? 'question' : 'questions'}, ${template.estimatedTime} ${template.estimatedTime === 1 ? 'minute' : 'minutes'}. ${template.isPremium ? 'Premium' : 'Free'}`}
   >
     <View style={styles.templateHeader}>
       <View style={[styles.templateIcon, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
@@ -318,6 +318,10 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
     onClose();
   }, [previewTemplate, onClose]);
 
+  const remainingQuestionsCount = previewTemplate
+    ? Math.max(0, previewTemplate.questionsCount - previewTemplate.previewQuestions.length)
+    : 0;
+
   return (
     <Modal
       visible={visible}
@@ -371,7 +375,7 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
                     {previewTemplate.questionsCount}
                   </Text>
                   <Text style={[styles.previewStatLabel, { color: colors.textMuted }]}>
-                    Questions
+                    {previewTemplate.questionsCount === 1 ? 'Question' : 'Questions'}
                   </Text>
                 </View>
                 <View style={[styles.previewStatCard, { backgroundColor: withAlpha(colors.success, 0.08) }]}>
@@ -380,7 +384,7 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
                     {previewTemplate.estimatedTime}
                   </Text>
                   <Text style={[styles.previewStatLabel, { color: colors.textMuted }]}>
-                    Minutes
+                    {previewTemplate.estimatedTime === 1 ? 'Minute' : 'Minutes'}
                   </Text>
                 </View>
               </View>
@@ -406,9 +410,11 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
                   </Text>
                 </View>
               ))}
-              <Text style={[styles.moreQuestions, { color: colors.textMuted }]}>
-                + {previewTemplate.questionsCount - previewTemplate.previewQuestions.length} more questions
-              </Text>
+              {remainingQuestionsCount > 0 && (
+                <Text style={[styles.moreQuestions, { color: colors.textMuted }]}>
+                  + {remainingQuestionsCount} more {remainingQuestionsCount === 1 ? 'question' : 'questions'}
+                </Text>
+              )}
             </View>
 
             {/* Tags */}

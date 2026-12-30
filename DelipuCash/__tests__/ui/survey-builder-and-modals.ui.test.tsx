@@ -355,6 +355,8 @@ describe('SurveyTemplatesGallery & SurveyUIStore counts', () => {
     expect(utils.UNSAFE_getAllByType(Modal)).toHaveLength(1);
     expect(screen.queryByText('Education')).toBeNull();
     expect(screen.queryByText('Healthcare')).toBeNull();
+    expect(screen.getByLabelText('Customer Feedback category with 1 template')).toBeOnTheScreen();
+    expect(screen.queryByLabelText(/with 1 templates/)).toBeNull();
 
     const proLabel = screen.getAllByText('PRO')[0];
     const proStyles = Array.isArray(proLabel.props.style) ? Object.assign({}, ...proLabel.props.style) : proLabel.props.style;
@@ -364,6 +366,22 @@ describe('SurveyTemplatesGallery & SurveyUIStore counts', () => {
     expect(utils.UNSAFE_getAllByType(Modal)).toHaveLength(1);
     fireEvent.press(screen.getByRole('button', { name: 'Upgrade to use this premium template' }));
     expect(onUpgrade).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows synced NPS preview question wording and singular remaining count', () => {
+    renderWithProviders(
+      <SurveyTemplatesGallery
+        visible
+        onClose={jest.fn()}
+        onSelectTemplate={jest.fn()}
+        hasSubscription
+      />,
+    );
+
+    fireEvent.press(screen.getByText('Net Promoter Score (NPS)'));
+    expect(screen.getByText('How likely are you to recommend us to a friend or colleague?')).toBeOnTheScreen();
+    expect(screen.getByText('+ 1 more question')).toBeOnTheScreen();
+    expect(screen.queryByText('+ 1 more questions')).toBeNull();
   });
 });
 

@@ -1,6 +1,7 @@
 import React from 'react';
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { Keyboard, Platform } from 'react-native';
 import { act, renderHook } from '@testing-library/react-native';
 import { NavigationContext, type NavigationProp, type ParamListBase } from '@react-navigation/native';
@@ -33,6 +34,178 @@ function collectSourceFiles(dir: string): string[] {
     }
   }
   return results;
+}
+
+function isAttrEnabled(
+  attrs: ts.JsxAttributes,
+  name: string,
+  assumeDynamicIsTrue: boolean,
+): boolean {
+  for (const prop of attrs.properties) {
+    if (!ts.isJsxAttribute(prop) || !ts.isIdentifier(prop.name) || prop.name.text !== name) continue;
+    if (!prop.initializer) return true;
+    if (ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
+      if (prop.initializer.expression.kind === ts.SyntaxKind.TrueKeyword) return true;
+      if (prop.initializer.expression.kind === ts.SyntaxKind.FalseKeyword) return false;
+      return assumeDynamicIsTrue;
+    }
+    return assumeDynamicIsTrue;
+  }
+  return false;
+}
+
+function subtreeHasSafeAreaView(node: ts.Node): boolean {
+  let found = false;
+  const visit = (current: ts.Node) => {
+    if (found) return;
+    if (
+      (ts.isJsxOpeningElement(current) || ts.isJsxSelfClosingElement(current)) &&
+      ts.isIdentifier(current.tagName) &&
+      current.tagName.text === 'SafeAreaView'
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(node);
+  return found;
+}
+
+function getEnclosingFunction(node: ts.Node): ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration | undefined {
+  let current: ts.Node | undefined = node.parent;
+  while (current) {
+    if (
+      ts.isFunctionDeclaration(current) ||
+      ts.isFunctionExpression(current) ||
+      ts.isArrowFunction(current) ||
+      ts.isMethodDeclaration(current)
+    ) {
+      return current;
+    }
+    current = current.parent;
+  }
+  return undefined;
+}
+
+function identifierHasSafeAreaViewInFunction(
+  fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration,
+  name: string,
+): boolean {
+  let found = false;
+  const visit = (current: ts.Node) => {
+    if (found) return;
+    if (
+      ts.isVariableDeclaration(current) &&
+      ts.isIdentifier(current.name) &&
+      current.name.text === name &&
+      current.initializer &&
+      subtreeHasSafeAreaView(current.initializer)
+    ) {
+      found = true;
+      return;
+    }
+    if (
+      ts.isBinaryExpression(current) &&
+      current.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(current.left) &&
+      current.left.text === name &&
+      subtreeHasSafeAreaView(current.right)
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(current, visit);
+  };
+  if (fn.body) visit(fn.body);
+  return found;
+}
+
+function modalSubtreeHasSafeAreaView(modalScope: ts.Node): boolean {
+  if (subtreeHasSafeAreaView(modalScope)) return true;
+  const fn = getEnclosingFunction(modalScope);
+  if (!fn) return false;
+  let found = false;
+  const visit = (current: ts.Node) => {
+    if (found) return;
+    if (ts.isJsxExpression(current) && current.expression && ts.isIdentifier(current.expression)) {
+      if (identifierHasSafeAreaViewInFunction(fn, current.expression.text)) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(current, visit);
+  };
+  visit(modalScope);
+  return found;
+}
+
+function enclosingFunctionCallsUseSafeAreaInsets(node: ts.Node): boolean {
+  let current: ts.Node | undefined = node.parent;
+  while (current) {
+    if (
+      ts.isFunctionDeclaration(current) ||
+      ts.isFunctionExpression(current) ||
+      ts.isArrowFunction(current) ||
+      ts.isMethodDeclaration(current)
+    ) {
+      let called = false;
+      const visit = (child: ts.Node) => {
+        if (called) return;
+        if (
+          ts.isCallExpression(child) &&
+          ts.isIdentifier(child.expression) &&
+          child.expression.text === 'useSafeAreaInsets'
+        ) {
+          called = true;
+          return;
+        }
+        ts.forEachChild(child, visit);
+      };
+      if (current.body) visit(current.body);
+      if (called) return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+function hasUnsafeTranslucentModal(fileName: string, content: string): boolean {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  let unsafe = false;
+  const visit = (node: ts.Node) => {
+    if (unsafe) return;
+    const isModalOpening =
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      ts.isIdentifier(node.tagName) &&
+      node.tagName.text === 'Modal';
+    if (isModalOpening) {
+      const attrs = node.attributes;
+      const isTranslucent =
+        isAttrEnabled(attrs, 'statusBarTranslucent', true) ||
+        isAttrEnabled(attrs, 'navigationBarTranslucent', true);
+      const isTransparent = isAttrEnabled(attrs, 'transparent', false);
+      if (isTranslucent && !isTransparent) {
+        const modalScope = ts.isJsxOpeningElement(node) ? node.parent : node;
+        if (
+          !modalSubtreeHasSafeAreaView(modalScope) &&
+          !enclosingFunctionCallsUseSafeAreaInsets(modalScope)
+        ) {
+          unsafe = true;
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return unsafe;
 }
 
 describe('StatusBar and KeyboardAvoidingView consistency', () => {
@@ -71,6 +244,88 @@ describe('StatusBar and KeyboardAvoidingView consistency', () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it('applies safe-area handling in files with non-transparent translucent <Modal> elements', () => {
+    const violations: string[] = [];
+    for (const dir of scanDirs) {
+      for (const file of collectSourceFiles(dir)) {
+        const content = fs.readFileSync(file, 'utf8');
+        if (hasUnsafeTranslucentModal(file, content)) {
+          violations.push(path.relative(rootDir, file));
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('detects unsafe translucent <Modal> edge cases accurately with the AST scanner', () => {
+    expect(
+      hasUnsafeTranslucentModal(
+        'explicit-false.tsx',
+        'function C() { return <Modal transparent={false} statusBarTranslucent><View /></Modal>; }',
+      ),
+    ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'gt-in-string.tsx',
+        'function C() { return <Modal accessibilityLabel="a > b" statusBarTranslucent><View /></Modal>; }',
+      ),
+    ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'brace-in-callback.tsx',
+        "function C() { return <Modal onRequestClose={() => log('}')} navigationBarTranslucent><View /></Modal>; }",
+      ),
+    ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'outer-safe-area-and-unused-import.tsx',
+        "import { useSafeAreaInsets } from 'react-native-safe-area-context'; function C() { return <SafeAreaView><Modal statusBarTranslucent><View /></Modal></SafeAreaView>; }",
+      ),
+    ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'disabled-translucent.tsx',
+        'function C() { return <Modal statusBarTranslucent={false} navigationBarTranslucent={false}><View /></Modal>; }',
+      ),
+    ).toBe(false);
+    expect(
+      hasUnsafeTranslucentModal(
+        'commented-modal.tsx',
+        'function C() { /* <Modal statusBarTranslucent /> */ return <View />; }',
+      ),
+    ).toBe(false);
+    expect(
+      hasUnsafeTranslucentModal(
+        'transparent-modal.tsx',
+        'function C() { return <Modal transparent statusBarTranslucent><View /></Modal>; }',
+      ),
+    ).toBe(false);
+    expect(
+      hasUnsafeTranslucentModal(
+        'safe-modal-hook.tsx',
+        'function C() { const insets = useSafeAreaInsets(); return <Modal statusBarTranslucent><View style={{ paddingTop: insets.top }} /></Modal>; }',
+      ),
+    ).toBe(false);
+    expect(
+      hasUnsafeTranslucentModal(
+        'safe-modal-view.tsx',
+        'function C() { return <Modal statusBarTranslucent><SafeAreaView><View /></SafeAreaView></Modal>; }',
+      ),
+    ).toBe(false);
+    expect(
+      hasUnsafeTranslucentModal(
+        'safe-modal-var.tsx',
+        'function C() { const content = <SafeAreaView><View /></SafeAreaView>; return <Modal statusBarTranslucent>{content}</Modal>; }',
+      ),
+    ).toBe(false);
+    expect(
+      hasUnsafeTranslucentModal(
+        'unsafe-modal-var.tsx',
+        'function C() { const content = <View />; return <Modal statusBarTranslucent>{content}</Modal>; }',
+      ),
+    ).toBe(true);
   });
 });
 

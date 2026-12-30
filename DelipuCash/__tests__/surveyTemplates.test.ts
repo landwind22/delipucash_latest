@@ -11,6 +11,7 @@
 import {
   getTemplateContent,
   getTemplateEstimatedMinutes,
+  getTemplatePreviewQuestions,
   getTemplateQuestionCount,
   hasTemplateContent,
   resolveCreationEntry,
@@ -55,14 +56,27 @@ describe('getTemplateContent', () => {
     expect(hasTemplateContent('nps-simple')).toBe(true);
     expect(getTemplateQuestionCount('does-not-exist')).toBe(0);
     expect(getTemplateEstimatedMinutes('does-not-exist')).toBe(0);
+    expect(getTemplatePreviewQuestions('does-not-exist')).toEqual([]);
   });
 
-  it('keeps FEATURED_TEMPLATES counts and estimated times synced with TEMPLATE_SEEDS', () => {
+  it('derives preview questions from TEMPLATE_SEEDS with limit guards', () => {
+    const npsQuestions = getTemplateContent('nps-simple')!.questions.map((q) => q.text);
+    expect(getTemplatePreviewQuestions('nps-simple')).toEqual(npsQuestions.slice(0, 2));
+    expect(getTemplatePreviewQuestions('nps-simple', 1)).toEqual(npsQuestions.slice(0, 1));
+    expect(getTemplatePreviewQuestions('nps-simple', 0)).toEqual([]);
+    expect(getTemplatePreviewQuestions('nps-simple', -2)).toEqual([]);
+  });
+
+  it('keeps FEATURED_TEMPLATES counts, estimated times, and preview questions synced with TEMPLATE_SEEDS', () => {
     for (const tpl of FEATURED_TEMPLATES) {
       const content = getTemplateContent(tpl.id);
       expect(content).not.toBeNull();
       expect(tpl.questionsCount).toBe(content!.questions.length);
       expect(tpl.estimatedTime).toBe(getTemplateEstimatedMinutes(tpl.id));
+      expect(tpl.previewQuestions.length).toBeGreaterThan(0);
+      expect(tpl.previewQuestions).toEqual(
+        content!.questions.slice(0, tpl.previewQuestions.length).map((q) => q.text),
+      );
     }
   });
 });
