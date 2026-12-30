@@ -118,7 +118,7 @@ export const appleAppSiteAssociation = (_req, res) => {
       details: [
         {
           appID: `${teamId || 'YOUR_APPLE_TEAM_ID'}.com.arolainc.DelipuCash`,
-          paths: ['/reset-password*', '/verify-login*', '/video/*', '/invite/*'],
+          paths: ['/reset-password*', '/verify-login*', '/video/*', '/survey/*', '/invite/*'],
         },
       ],
     },

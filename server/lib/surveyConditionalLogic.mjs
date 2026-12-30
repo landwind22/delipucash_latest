@@ -24,6 +24,14 @@ const VALID_OPERATORS = new Set([
 ]);
 
 const VALID_LOGIC_TYPES = new Set(['all', 'any']);
+const VALUE_REQUIRED_OPERATORS = new Set([
+  'equals',
+  'not_equals',
+  'contains',
+  'greater_than',
+  'less_than',
+]);
+const NUMERIC_OPERATORS = new Set(['greater_than', 'less_than']);
 const MAX_RULES_PER_QUESTION = 50;
 
 export function validateConditionalLogic(questions) {
@@ -95,6 +103,32 @@ export function validateConditionalLogic(questions) {
           ruleIndex,
           message: 'Conditional logic can only reference questions that appear before this one',
         });
+        return;
+      }
+      if (VALUE_REQUIRED_OPERATORS.has(rule.operator)) {
+        const isBlank =
+          rule.value === undefined ||
+          rule.value === null ||
+          (typeof rule.value === 'string' && rule.value.trim() === '') ||
+          (Array.isArray(rule.value) && rule.value.length === 0);
+        if (isBlank) {
+          errors.push({
+            questionIndex,
+            ruleIndex,
+            message: 'Rule requires a comparison value',
+          });
+          return;
+        }
+        if (
+          NUMERIC_OPERATORS.has(rule.operator) &&
+          (typeof rule.value === 'boolean' || !Number.isFinite(Number(rule.value)))
+        ) {
+          errors.push({
+            questionIndex,
+            ruleIndex,
+            message: 'Numeric comparison requires a valid number',
+          });
+        }
       }
     });
   });

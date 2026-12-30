@@ -57,7 +57,7 @@ import {
   androidAssetLinks,
   inviteRedirect,
 } from './controllers/deepLinkController.mjs';
-import { videoOgRedirect } from './controllers/ogController.mjs';
+import { videoOgRedirect, surveyOgRedirect } from './controllers/ogController.mjs';
 import { accountDeletionPage } from './controllers/accountDeletionPageController.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -148,6 +148,7 @@ export function createApp() {
   app.get('/reset-password', resetPasswordRedirect);
   app.get('/verify-login', verifyLoginRedirect);
   app.get('/video/:id', videoOgRedirect);
+  app.get('/survey/:id', surveyOgRedirect);
   app.get('/invite/:code', inviteRedirect);
   app.get('/.well-known/apple-app-site-association', appleAppSiteAssociation);
   app.get('/.well-known/assetlinks.json', androidAssetLinks);

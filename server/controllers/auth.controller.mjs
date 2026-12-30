@@ -5,6 +5,7 @@ import { errorHandler } from '../utils/error.ts';
 import { send2FACode, sendPasswordResetEmail, isEmailConfigured } from '../lib/emailService.mjs';
 import {
   issueTokenPair,
+  rotateSessionInTx,
   hashToken,
   signPreAuthToken,
   verifyPreAuthToken,
@@ -1397,6 +1398,21 @@ export const validateResetToken = async (req, res) => {
   });
 };
 
+const DEFAULT_REFRESH_REPLAY_GRACE_MS = 15_000;
+const MAX_REFRESH_REPLAY_GRACE_MS = 60_000;
+const CLOCK_SKEW_TOLERANCE_MS = 2_000;
+
+class GraceRejectedError extends Error {}
+class AccountUnavailableError extends Error {}
+
+function getRefreshReplayGraceMs() {
+  const raw = process.env.REFRESH_REPLAY_GRACE_MS;
+  if (raw === undefined || raw === '') return DEFAULT_REFRESH_REPLAY_GRACE_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_REFRESH_REPLAY_GRACE_MS;
+  return Math.max(0, Math.min(MAX_REFRESH_REPLAY_GRACE_MS, Math.floor(parsed)));
+}
+
 export const refreshAccessToken = async (req, res) => {
   const { refreshToken } = req.body || {};
   if (!refreshToken || typeof refreshToken !== 'string') {
@@ -1404,6 +1420,7 @@ export const refreshAccessToken = async (req, res) => {
   }
 
   const hashed = hashToken(refreshToken);
+  const now = new Date();
 
   const session = await prisma.loginSession.findFirst({
     where: { refreshTokenHash: hashed, isActive: true },
@@ -1413,8 +1430,107 @@ export const refreshAccessToken = async (req, res) => {
   if (!session) {
     const staleSession = await prisma.loginSession.findFirst({
       where: { refreshTokenHash: hashed, isActive: false },
-      select: { tokenFamily: true },
+      select: {
+        id: true,
+        userId: true,
+        tokenFamily: true,
+        logoutTime: true,
+        refreshTokenExpiresAt: true,
+      },
     });
+
+    const graceMs = getRefreshReplayGraceMs();
+    const logoutMs = staleSession?.logoutTime ? new Date(staleSession.logoutTime).getTime() : NaN;
+    const elapsedMs = Number.isFinite(logoutMs) ? now.getTime() - logoutMs : Infinity;
+    const withinGrace =
+      graceMs > 0 &&
+      Boolean(staleSession?.id && staleSession?.userId && staleSession?.tokenFamily) &&
+      Number.isFinite(logoutMs) &&
+      elapsedMs >= -CLOCK_SKEW_TOLERANCE_MS &&
+      elapsedMs <= graceMs &&
+      (!staleSession.refreshTokenExpiresAt || staleSession.refreshTokenExpiresAt > now);
+
+    if (withinGrace) {
+      const logoutDate = new Date(logoutMs);
+      try {
+        const recovered = await prisma.$transaction(async (tx) => {
+          const user = await tx.appUser.findUnique({
+            where: { id: staleSession.userId },
+            select: { id: true, deletedAt: true },
+          });
+          if (!user || user.deletedAt) {
+            throw new AccountUnavailableError('Account unavailable');
+          }
+
+          const newerInactive = await tx.loginSession.findFirst({
+            where: {
+              tokenFamily: staleSession.tokenFamily,
+              isActive: false,
+              id: { not: staleSession.id },
+              logoutTime: { gte: logoutDate },
+            },
+            select: { id: true },
+          });
+          if (newerInactive) {
+            throw new GraceRejectedError('Stale token behind newer rotation');
+          }
+
+          const successor = await tx.loginSession.findFirst({
+            where: {
+              tokenFamily: staleSession.tokenFamily,
+              isActive: true,
+              refreshTokenHash: { not: null },
+              createdAt: { gte: new Date(logoutMs - CLOCK_SKEW_TOLERANCE_MS) },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              userId: true,
+              tokenFamily: true,
+              isActive: true,
+              refreshTokenHash: true,
+              createdAt: true,
+            },
+          });
+          if (!successor || successor.userId !== staleSession.userId) {
+            throw new GraceRejectedError('No matching active successor session');
+          }
+
+          const consumed = await tx.loginSession.updateMany({
+            where: { id: staleSession.id, isActive: false, refreshTokenHash: hashed },
+            data: { refreshTokenHash: null },
+          });
+          if (consumed.count !== 1) {
+            throw new GraceRejectedError('Grace replay already consumed');
+          }
+
+          const rotated = await rotateSessionInTx(tx, successor, req, now, { clearPrevHash: true });
+          if (!rotated) {
+            throw new GraceRejectedError('Successor rotation failed');
+          }
+
+          return rotated;
+        });
+
+        logger.info({ tokenFamily: staleSession.tokenFamily }, 'refresh_token_grace_recovered');
+        return res.status(200).json({
+          success: true,
+          token: recovered.accessToken,
+          refreshToken: recovered.refreshToken,
+        });
+      } catch (err) {
+        if (err instanceof AccountUnavailableError) {
+          await prisma.loginSession.updateMany({
+            where: { userId: staleSession.userId, isActive: true },
+            data: { isActive: false, logoutTime: now, refreshTokenHash: null, refreshTokenExpiresAt: null },
+          });
+          return res.status(401).json({ success: false, message: 'Account unavailable' });
+        }
+        if (!(err instanceof GraceRejectedError)) {
+          throw err;
+        }
+      }
+    }
 
     if (staleSession?.tokenFamily) {
       logger.warn({ tokenFamily: staleSession.tokenFamily }, 'refresh_token_reuse_detected');
@@ -1424,7 +1540,7 @@ export const refreshAccessToken = async (req, res) => {
           isActive: false,
           refreshTokenHash: null,
           refreshTokenExpiresAt: null,
-          logoutTime: new Date(),
+          logoutTime: now,
         },
       });
     }
