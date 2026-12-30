@@ -85,7 +85,7 @@ import {
   useBookmarkVideo,
   useShareVideo,
   useAddVideoComment,
-  useVideoCommentsQuery,
+  useInfiniteVideoComments,
   usePersonalizedFeed,
   useInfiniteTrendingVideos,
   useVideoSearchInfinite,
@@ -112,6 +112,7 @@ import type { VideoOptionsAction } from '@/components/video';
 import { LiveStreamScreen } from '@/components/livestream';
 import { useVideoStore } from '@/store/VideoStore';
 import { FloatingActionButton } from '@/components/ui/FloatingActionButton';
+import { useToast } from '@/components/ui/Toast';
 import { SearchOverlay } from '@/components/cards';
 import { InterstitialAd, AdFeedbackModal } from '@/components/ads';
 import { Video, Ad } from '@/types';
@@ -400,35 +401,27 @@ const MiniPlayerWrapper = React.memo(function MiniPlayerWrapper({
 
 export default function VideosScreen(): React.ReactElement {
   const { colors } = useTheme();
-  const { isReady: authReady, isAuthenticated } = useAuth();
+  const { isReady: authReady, isAuthenticated, auth } = useAuth();
+  const { showToast } = useToast();
   const { isPremium: hasVideoPremium, isLoading: videoPremiumLoading } = useVideoPremium();
-
-  // ============================================================================
-  // SYSTEM BARS - Industry-standard immersive video experience
-  // Following iOS HIG and Material Design 3 guidelines for video content
-  // ============================================================================
 
   useStatusBar();
   const insets = useSafeAreaInsets();
   const { isTablet } = useResponsiveLayout();
   const feedBottomInset = isTablet ? insets.bottom : 0;
 
-  // ============================================================================
-  // STORE STATE
-  // ============================================================================
-
   const feedMode = useVideoFeedStore(selectFeedMode);
   const activeTab = useVideoFeedStore(selectActiveTab);
   const ui = useFeedUI();
   const clearSeen = useVideoFeedStore(s => s.clearSeen);
 
-  // Hidden content store (persisted)
   const hiddenVideoIds = useHiddenContentStore(s => s.hiddenVideoIds);
   const hiddenCreatorIds = useHiddenContentStore(s => s.hiddenCreatorIds);
   const hideCreator = useHiddenContentStore(s => s.hideCreator);
+  const unhideCreator = useHiddenContentStore(s => s.unhideCreator);
   const markNotInterested = useHiddenContentStore(s => s.markNotInterested);
+  const unhideVideo = useHiddenContentStore(s => s.unhideVideo);
 
-  // Actions — individual selectors (stable references, no full-store subscription)
   const setActiveTab = useVideoFeedStore(s => s.setActiveTab);
   const setFeedMode = useVideoFeedStore(s => s.setFeedMode);
   const setVideoLiked = useVideoFeedStore(s => s.setVideoLiked);
@@ -572,7 +565,6 @@ export default function VideosScreen(): React.ReactElement {
     if (!isForYouLoading) prefetchVideos();
   }, [isForYouLoading, prefetchVideos]);
 
-  // User controls + completion tracking
   const { mutate: submitFeedback } = useVideoFeedback();
   const { mutate: recordCompletion } = useRecordVideoCompletion();
   const { mutate: blockUser } = useBlockUser();
@@ -585,9 +577,24 @@ export default function VideosScreen(): React.ReactElement {
   const {
     data: commentsData,
     isLoading: commentsLoading,
+    isError: isCommentsError,
+    error: commentsError,
     refetch: refetchComments,
     isRefetching: commentsRefetching,
-  } = useVideoCommentsQuery(ui.commentsVideoId || '');
+    fetchNextPage: fetchNextComments,
+    hasNextPage: hasNextComments,
+    isFetchingNextPage: isFetchingNextComments,
+  } = useInfiniteVideoComments(ui.commentsVideoId || '', 20);
+
+  const flatComments = useMemo(() => {
+    if (!commentsData?.pages) return [];
+    const seenIds = new Set<string>();
+    return commentsData.pages.flatMap((page) => page.comments).filter((comment) => {
+      if (seenIds.has(comment.id)) return false;
+      seenIds.add(comment.id);
+      return true;
+    });
+  }, [commentsData?.pages]);
 
   // Ad data - gated by premium status (premium users see no ads)
   const { shouldShowAds } = useShouldShowAds();
@@ -1217,51 +1224,168 @@ export default function VideosScreen(): React.ReactElement {
     setSessionAdCount(prev => prev + 1);
   }, [recordAdImpression, recordCreativeExposure]);
 
-  // 2026: More options handler for VideoOptionsSheet
+  const isMountedRef = useRef(true);
+  const pendingFeedbackRef = useRef<
+    Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void; wasHidden: boolean }>
+  >(new Map());
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const pending = pendingFeedbackRef.current;
+    return () => {
+      isMountedRef.current = false;
+      pending.forEach((entry) => {
+        clearTimeout(entry.timer);
+        entry.flush();
+      });
+      pending.clear();
+    };
+  }, []);
+
   const handleMoreOptions = useCallback((video: Video) => {
     if (video.isSponsored || video.id.startsWith('ad-')) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setMoreOptionsVideo(video);
   }, []);
 
-  const handleOptionsAction = useCallback((action: VideoOptionsAction, video: Video) => {
+  const handleOptionsAction = useCallback((action: VideoOptionsAction, video: Video, reason?: string) => {
+    const currentUserId = auth?.user?.id;
+    const creatorId = video.userId;
     switch (action) {
-      case 'not_interested':
+      case 'not_interested': {
+        const key = `video:${video.id}`;
+        const existing = pendingFeedbackRef.current.get(key);
+        if (existing) clearTimeout(existing.timer);
+        const wasHidden = existing ? existing.wasHidden : hiddenVideoIds.includes(video.id);
         markNotInterested(video.id);
-        submitFeedback({ videoId: video.id, action: 'not_interested' });
-        break;
-      case 'hide_creator':
-        if (video.userId) hideCreator(video.userId);
-        submitFeedback({ videoId: video.id, action: 'hide_creator' });
-        break;
-      case 'block_creator':
-        if (video.userId) {
-          Alert.alert(
-            'Block Creator',
-            `Block ${video.user?.firstName || 'this creator'}? You won't see their content anymore.`,
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Block',
-                style: 'destructive',
-                onPress: () => {
-                  blockUser(video.userId!);
-                  hideCreator(video.userId!);
-                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-                },
+        const flush = () => {
+          pendingFeedbackRef.current.delete(key);
+          submitFeedback(
+            { videoId: video.id, action: 'not_interested' },
+            {
+              onError: () => {
+                if (!wasHidden) unhideVideo(video.id);
+                if (isMountedRef.current) {
+                  showToast({ message: 'Could not update preference. Please try again.', type: 'error' });
+                }
               },
-            ],
+            },
           );
-        }
+        };
+        const timer = setTimeout(flush, 5200);
+        pendingFeedbackRef.current.set(key, { timer, flush, wasHidden });
+        showToast({
+          message: 'Marked as not interested',
+          type: 'info',
+          duration: 5000,
+          action: 'Undo',
+          onAction: () => {
+            const pending = pendingFeedbackRef.current.get(key);
+            if (pending) {
+              clearTimeout(pending.timer);
+              pendingFeedbackRef.current.delete(key);
+            }
+            if (!wasHidden) unhideVideo(video.id);
+          },
+        });
         break;
-      case 'report':
-        submitFeedback({ videoId: video.id, action: 'report' });
+      }
+      case 'hide_creator': {
+        if (!creatorId || creatorId === currentUserId) return;
+        const key = `creator:${creatorId}`;
+        const existing = pendingFeedbackRef.current.get(key);
+        if (existing) clearTimeout(existing.timer);
+        const wasHidden = existing ? existing.wasHidden : hiddenCreatorIds.includes(creatorId);
+        hideCreator(creatorId);
+        const flush = () => {
+          pendingFeedbackRef.current.delete(key);
+          submitFeedback(
+            { videoId: video.id, action: 'hide_creator' },
+            {
+              onError: () => {
+                if (!wasHidden) unhideCreator(creatorId);
+                if (isMountedRef.current) {
+                  showToast({ message: 'Could not hide creator. Please try again.', type: 'error' });
+                }
+              },
+            },
+          );
+        };
+        const timer = setTimeout(flush, 5200);
+        pendingFeedbackRef.current.set(key, { timer, flush, wasHidden });
+        showToast({
+          message: `Hidden ${video.user?.firstName || 'creator'}`,
+          type: 'info',
+          duration: 5000,
+          action: 'Undo',
+          onAction: () => {
+            const pending = pendingFeedbackRef.current.get(key);
+            if (pending) {
+              clearTimeout(pending.timer);
+              pendingFeedbackRef.current.delete(key);
+            }
+            if (!wasHidden) unhideCreator(creatorId);
+          },
+        });
         break;
+      }
+      case 'block_creator': {
+        if (!creatorId || creatorId === currentUserId) return;
+        Alert.alert(
+          'Block Creator',
+          `Block ${video.user?.firstName || 'this creator'}? You won't see their content anymore.`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Block',
+              style: 'destructive',
+              onPress: () => {
+                const key = `creator:${creatorId}`;
+                const pending = pendingFeedbackRef.current.get(key);
+                if (pending) {
+                  clearTimeout(pending.timer);
+                  pendingFeedbackRef.current.delete(key);
+                }
+                const wasHidden = pending
+                  ? pending.wasHidden
+                  : useHiddenContentStore.getState().hiddenCreatorIds.includes(creatorId);
+                hideCreator(creatorId);
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                blockUser(creatorId, {
+                  onSuccess: () => {
+                    showToast({ message: 'Creator blocked', type: 'info' });
+                  },
+                  onError: () => {
+                    if (!wasHidden) unhideCreator(creatorId);
+                    showToast({ message: 'Failed to block creator. Please try again.', type: 'error' });
+                  },
+                });
+              },
+            },
+          ],
+          { cancelable: true },
+        );
+        break;
+      }
+      case 'report': {
+        if (!reason) return;
+        submitFeedback(
+          { videoId: video.id, action: 'report', reason },
+          {
+            onSuccess: () => {
+              showToast({ message: 'Report submitted. Thank you.', type: 'success' });
+            },
+            onError: () => {
+              showToast({ message: 'Failed to submit report. Please try again.', type: 'error' });
+            },
+          },
+        );
+        break;
+      }
     }
-  }, [markNotInterested, hideCreator, submitFeedback, blockUser]);
+  }, [auth?.user?.id, hiddenVideoIds, hiddenCreatorIds, markNotInterested, unhideVideo, hideCreator, unhideCreator, submitFeedback, blockUser, showToast]);
 
   const handleVideoEnd = useCallback((video: Video) => {
-    // 2026: Record completion for trending score
     if (!video.isSponsored && !video.id.startsWith('ad-')) {
       recordCompletion(video.id);
     }
@@ -1637,13 +1761,27 @@ export default function VideosScreen(): React.ReactElement {
         />
       )}
 
-      {/* Comments Sheet */}
       <VideoCommentsSheet
         visible={ui.showComments}
         videoId={ui.commentsVideoId || ''}
-        comments={commentsData?.comments || []}
-        totalCount={commentsData?.pagination?.total}
+        creatorId={
+          ui.commentsVideoId
+            ? (getVideoById(ui.commentsVideoId)?.userId ?? videos.find((v) => v.id === ui.commentsVideoId)?.userId)
+            : undefined
+        }
+        comments={flatComments}
+        totalCount={commentsData?.pages[0]?.pagination?.total}
         isLoading={commentsLoading && ui.showComments}
+        isError={isCommentsError}
+        errorMessage={commentsError instanceof Error ? commentsError.message : undefined}
+        onRetry={() => refetchComments()}
+        hasMore={Boolean(hasNextComments)}
+        isLoadingMore={isFetchingNextComments}
+        onLoadMore={() => {
+          if (hasNextComments && !isFetchingNextComments) {
+            fetchNextComments();
+          }
+        }}
         onClose={closeComments}
         onAddComment={async (text: string) => {
           if (!authReady) return;
@@ -1656,14 +1794,14 @@ export default function VideosScreen(): React.ReactElement {
           }
         }}
         onRefresh={() => refetchComments()}
-        isRefreshing={commentsRefetching}
+        isRefreshing={commentsRefetching && !isFetchingNextComments}
         testID="comments-sheet"
       />
 
-      {/* Video Options Sheet — Not Interested, Hide Creator, Report */}
       <VideoOptionsSheet
         visible={!!moreOptionsVideo}
         video={moreOptionsVideo}
+        currentUserId={auth?.user?.id}
         onClose={() => setMoreOptionsVideo(null)}
         onAction={handleOptionsAction}
         testID="video-options-sheet"

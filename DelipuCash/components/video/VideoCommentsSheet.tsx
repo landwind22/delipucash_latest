@@ -1,22 +1,3 @@
-/**
- * VideoCommentsSheet Component — 2026 Industry-Standard Comments Experience
- * Immersive bottom sheet with social engagement and creator-first design
- *
- * 2026 Standards Applied:
- * 1. Pinned Comments — Creator-pinned comment with visual distinction
- * 2. Creator Hearts — Special heart icon for creator-liked comments
- * 3. Contextual Haptics — Action-specific feedback (Soft/Medium/Rigid/Success)
- * 4. WCAG 2.2 AAA — 48px touch targets, live regions, semantic roles, accessibilityViewIsModal
- * 5. Enhanced Gesture Dismiss — Velocity-aware sheet dismissal
- * 6. Smart Keyboard Avoidance — Platform-aware input handling
- * 7. Comment Timestamp — Relative time display
- * 8. Engagement Counts — Formatted counts with animation
- * 9. No double-state — single source of truth via props + React Query
- * 10. Character counter — visible progress toward limit
- *
- * @module components/video/VideoCommentsSheet
- */
-
 import React, { memo, useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import {
   View,
@@ -29,11 +10,13 @@ import {
   Platform,
   useWindowDimensions,
   ActivityIndicator,
-  Image,
   Alert,
   RefreshControl,
+  BackHandler,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withSpring,
@@ -51,8 +34,11 @@ import {
   Send,
   MessageCircle,
   BadgeCheck,
+  RotateCcw,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   useTheme,
   SPACING,
@@ -83,12 +69,17 @@ export interface VideoCommentsSheetProps {
   visible: boolean;
   /** Video ID to load comments for */
   videoId: string;
+  /** Video creator ID used to mark Creator badge accurately */
+  creatorId?: string;
   /** Comments data from React Query (single source of truth) */
   comments?: Comment[];
   /** Total comment count from server pagination */
   totalCount?: number;
   /** Whether comments are loading */
   isLoading?: boolean;
+  isError?: boolean;
+  errorMessage?: string;
+  onRetry?: () => void;
   /** Close handler */
   onClose: () => void;
   /** Add comment handler */
@@ -116,9 +107,12 @@ export interface VideoCommentsSheetProps {
 // ============================================================================
 
 const formatTimeAgo = (dateString: string): string => {
+  if (!dateString) return '';
   const date = new Date(dateString);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
+  const ts = date.getTime();
+  if (!Number.isFinite(ts)) return '';
+  const now = Date.now();
+  const diffMs = Math.max(0, now - ts);
   const diffMins = Math.floor(diffMs / 60000);
   const diffHours = Math.floor(diffMins / 60);
   const diffDays = Math.floor(diffHours / 24);
@@ -151,27 +145,37 @@ const getCommentAuthorInitial = (comment: Comment): string => {
 
 interface CommentItemProps {
   comment: Comment;
+  creatorId?: string;
   onLike: (commentId: string) => void;
   onReply: (commentId: string) => void;
   isLiked: boolean;
 }
 
-const CommentItem = memo(({ comment, onLike, onReply, isLiked }: CommentItemProps) => {
+const CommentItem = memo(({ comment, creatorId, onLike, onReply, isLiked }: CommentItemProps) => {
   const { colors } = useTheme();
+  const reducedMotion = useReducedMotion();
   const likeScale = useSharedValue(1);
 
-  // `likedComments` is a session-local toggle seeded empty, so the displayed
-  // count must layer the local like over the server base to stay consistent with
-  // the filled/outline heart (otherwise the heart fills but the number never moves).
+  useEffect(() => {
+    return () => {
+      cancelAnimation(likeScale);
+    };
+  }, [likeScale]);
+
   const displayLikes = (comment.likes || 0) + (isLiked ? 1 : 0);
+  const isCreator = Boolean(creatorId && comment.userId === creatorId);
+  const authorName = getCommentAuthorName(comment);
+  const timeLabel = formatTimeAgo(comment.createdAt);
 
   const handleLike = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    likeScale.value = withSpring(1.3, { damping: 6, stiffness: 400 }, () => {
-      likeScale.value = withSpring(1);
-    });
+    if (!reducedMotion) {
+      likeScale.value = withSpring(1.3, { damping: 6, stiffness: 400 }, (finished) => {
+        if (finished) likeScale.value = withSpring(1);
+      });
+    }
     onLike(comment.id);
-  }, [onLike, comment.id, likeScale]);
+  }, [onLike, comment.id, likeScale, reducedMotion]);
 
   const handleReply = useCallback(() => {
     onReply(comment.id);
@@ -182,14 +186,17 @@ const CommentItem = memo(({ comment, onLike, onReply, isLiked }: CommentItemProp
   }));
 
   return (
-    <View style={styles.commentItem} accessibilityRole="text">
+    <View style={styles.commentItem}>
       <View style={[styles.avatar, { backgroundColor: colors.border }]}>
         {comment.user?.avatar ? (
-          <Image
+          <ExpoImage
             source={{ uri: comment.user.avatar }}
             style={styles.avatarImage}
-            resizeMode="cover"
-            accessibilityLabel={`${getCommentAuthorName(comment)}'s avatar`}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            recyclingKey={comment.id}
+            transition={reducedMotion ? 0 : 120}
+            accessibilityLabel={`${authorName}'s avatar`}
           />
         ) : (
           <Text style={[styles.avatarText, { color: colors.text }]}>
@@ -202,21 +209,25 @@ const CommentItem = memo(({ comment, onLike, onReply, isLiked }: CommentItemProp
         <View style={styles.commentHeader}>
           <View style={styles.commentAuthorRow}>
             <Text style={[styles.commentAuthor, { color: colors.text }]}>
-              {getCommentAuthorName(comment)}
+              {authorName}
             </Text>
-            {comment.userId === 'creator' && (
-              <BadgeCheck size={14} color={colors.primary} strokeWidth={2.5} />
+            {isCreator && (
+              <BadgeCheck
+                size={14}
+                color={colors.primary}
+                strokeWidth={2.5}
+                accessibilityLabel="Creator"
+              />
             )}
           </View>
-          <Text style={[styles.commentTime, { color: colors.textMuted }]}>
-            {formatTimeAgo(comment.createdAt)}
-          </Text>
+          {timeLabel ? (
+            <Text style={[styles.commentTime, { color: colors.textMuted }]}>
+              {timeLabel}
+            </Text>
+          ) : null}
         </View>
 
-        <Text
-          style={[styles.commentText, { color: colors.text }]}
-          accessibilityRole="text"
-        >
+        <Text style={[styles.commentText, { color: colors.text }]}>
           {comment.text}
         </Text>
 
@@ -286,9 +297,13 @@ CommentSkeleton.displayName = 'CommentSkeleton';
 function VideoCommentsSheetComponent({
   visible,
   videoId,
+  creatorId,
   comments: propComments,
   totalCount,
   isLoading,
+  isError,
+  errorMessage,
+  onRetry,
   onClose,
   onAddComment,
   onLikeComment,
@@ -301,6 +316,8 @@ function VideoCommentsSheetComponent({
   testID,
 }: VideoCommentsSheetProps): React.ReactElement | null {
   const { colors } = useTheme();
+  const reducedMotion = useReducedMotion();
+  const { sheetMaxWidth } = useResponsiveLayout();
   const { height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const inputRef = useRef<TextInput>(null);
@@ -308,11 +325,9 @@ function VideoCommentsSheetComponent({
 
   const SHEET_MAX_HEIGHT = screenHeight * 0.75;
 
-  // Animation values
   const translateY = useSharedValue(SHEET_MAX_HEIGHT);
   const backdropOpacity = useSharedValue(0);
 
-  // Normalize comments from props (single source of truth — no local state duplication)
   const comments = useMemo(
     () => (propComments || []).map((comment) => ({
       ...comment,
@@ -321,93 +336,127 @@ function VideoCommentsSheetComponent({
     [propComments],
   );
 
-  // Display count: prefer server total, fallback to loaded count
   const displayCount = totalCount ?? comments.length;
 
-  // Local UI state only (not duplicated data)
   const [newComment, setNewComment] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [likedComments, setLikedComments] = useState<Set<string>>(new Set());
-  const [replyingTo, setReplyingTo] = useState<string | null>(null);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [replyTarget, setReplyTarget] = useState<{ id: string; name: string } | null>(null);
+
+  const activeVideoIdRef = useRef(videoId);
+  const submitSeqRef = useRef(0);
+  const isClosingRef = useRef(false);
+  const prevVisibleRef = useRef(visible);
+
+  useEffect(() => {
+    activeVideoIdRef.current = videoId;
+    submitSeqRef.current += 1;
+    setNewComment('');
+    setReplyTarget(null);
+    setLikedComments(new Set());
+    setIsSubmitting(false);
+  }, [videoId]);
 
   useEffect(() => {
     return () => {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
+      cancelAnimation(translateY);
+      cancelAnimation(backdropOpacity);
     };
+  }, [translateY, backdropOpacity]);
+
+  useEffect(() => {
+    const justOpened = visible && !prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+    if (justOpened) {
+      isClosingRef.current = false;
+    }
+    if (visible) {
+      if (isClosingRef.current) return;
+      if (reducedMotion) {
+        translateY.value = 0;
+        backdropOpacity.value = 0.5;
+      } else {
+        translateY.value = withSpring(0, { damping: 25, stiffness: 300 });
+        backdropOpacity.value = withTiming(0.5, { duration: 200 });
+      }
+    } else {
+      isClosingRef.current = false;
+      translateY.value = reducedMotion
+        ? SHEET_MAX_HEIGHT
+        : withTiming(SHEET_MAX_HEIGHT, { duration: 200 });
+      backdropOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 200 });
+    }
+  }, [visible, reducedMotion, translateY, backdropOpacity, SHEET_MAX_HEIGHT]);
+
+  const resetClosing = useCallback(() => {
+    isClosingRef.current = false;
   }, []);
 
-  // Resolve reply author name for display
-  const replyAuthorName = useMemo(() => {
-    if (!replyingTo) return null;
-    const replyComment = comments.find((c) => c.id === replyingTo);
-    return replyComment ? getCommentAuthorName(replyComment) : null;
-  }, [replyingTo, comments]);
-
-  // ============================================================================
-  // EFFECTS
-  // ============================================================================
-
-  // Cancel a pending close only when visible transitions to true (not on SHEET_MAX_HEIGHT changes)
-  useEffect(() => {
-    if (visible && closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, [visible]);
-
-  // Animate in/out
-  useEffect(() => {
-    if (visible) {
-      if (closeTimerRef.current) return;
-      translateY.value = withSpring(0, { damping: 25, stiffness: 300 });
-      backdropOpacity.value = withTiming(0.5, { duration: 200 });
-    } else {
-      translateY.value = withTiming(SHEET_MAX_HEIGHT, { duration: 200 });
-      backdropOpacity.value = withTiming(0, { duration: 200 });
-    }
-  }, [visible, translateY, backdropOpacity, SHEET_MAX_HEIGHT]);
-
-  // ============================================================================
-  // HANDLERS
-  // ============================================================================
-
   const handleClose = useCallback(() => {
-    translateY.value = withTiming(SHEET_MAX_HEIGHT, { duration: 200 });
-    backdropOpacity.value = withTiming(0, { duration: 200 });
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    if (reducedMotion) {
+      translateY.value = SHEET_MAX_HEIGHT;
+      backdropOpacity.value = 0;
       onClose();
-    }, 200);
-  }, [translateY, backdropOpacity, onClose, SHEET_MAX_HEIGHT]);
+      return;
+    }
+    backdropOpacity.value = withTiming(0, { duration: 200 });
+    translateY.value = withTiming(SHEET_MAX_HEIGHT, { duration: 200 }, (finished) => {
+      if (finished) {
+        runOnJS(onClose)();
+      } else {
+        runOnJS(resetClosing)();
+      }
+    });
+  }, [reducedMotion, translateY, backdropOpacity, onClose, resetClosing, SHEET_MAX_HEIGHT]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      handleClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, handleClose]);
 
   const handleSubmitComment = useCallback(async () => {
-    if (!newComment.trim() || isSubmitting) return;
+    const trimmed = newComment.trim();
+    if (!trimmed || isSubmitting) return;
+
+    const seq = ++submitSeqRef.current;
+    const submitVideoId = videoId;
+    const currentReply = replyTarget;
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setIsSubmitting(true);
 
     try {
-      if (onAddComment) {
-        await onAddComment(newComment.trim());
+      if (currentReply && onReplyComment) {
+        await onReplyComment(currentReply.id, trimmed);
+      } else if (currentReply && onAddComment) {
+        const payload = (
+          trimmed.startsWith('@') ? trimmed : `@${currentReply.name} ${trimmed}`
+        ).slice(0, MAX_COMMENT_LENGTH);
+        await onAddComment(payload);
+      } else if (onAddComment) {
+        await onAddComment(trimmed);
       }
+      if (seq !== submitSeqRef.current || activeVideoIdRef.current !== submitVideoId) return;
       setNewComment('');
-      setReplyingTo(null);
-      // Scroll to top to see optimistic comment
-      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      setReplyTarget(null);
+      listRef.current?.scrollToOffset({ offset: 0, animated: !reducedMotion });
     } catch (error) {
+      if (seq !== submitSeqRef.current || activeVideoIdRef.current !== submitVideoId) return;
       const message = error instanceof Error ? error.message : 'Something went wrong';
       Alert.alert('Comment failed', message);
     } finally {
-      setIsSubmitting(false);
+      if (seq === submitSeqRef.current && activeVideoIdRef.current === submitVideoId) {
+        setIsSubmitting(false);
+      }
     }
-  }, [newComment, isSubmitting, onAddComment]);
+  }, [newComment, isSubmitting, videoId, replyTarget, onReplyComment, onAddComment, reducedMotion]);
 
-  // Stable ID-based callbacks — avoids inline closures in renderComment
   const handleLikeComment = useCallback((commentId: string) => {
     setLikedComments((prev) => {
       const newSet = new Set(prev);
@@ -421,8 +470,14 @@ function VideoCommentsSheetComponent({
     onLikeComment?.(commentId);
   }, [onLikeComment]);
 
+  const commentsRef = useRef(comments);
+  useEffect(() => {
+    commentsRef.current = comments;
+  }, [comments]);
+
   const handleReply = useCallback((commentId: string) => {
-    setReplyingTo(commentId);
+    const match = commentsRef.current.find((c) => c.id === commentId);
+    setReplyTarget({ id: commentId, name: match ? getCommentAuthorName(match) : 'comment' });
     inputRef.current?.focus();
   }, []);
 
@@ -436,22 +491,21 @@ function VideoCommentsSheetComponent({
     }
   }, [hasMore, isLoadingMore, onLoadMore]);
 
-  // Stable FlatList callbacks
   const commentKeyExtractor = useCallback((item: Comment) => item.id, []);
 
   const renderComment = useCallback(
     ({ item }: { item: Comment }) => (
       <CommentItem
         comment={item}
+        creatorId={creatorId}
         onLike={handleLikeComment}
         onReply={handleReply}
         isLiked={likedComments.has(item.id)}
       />
     ),
-    [handleLikeComment, handleReply, likedComments],
+    [creatorId, handleLikeComment, handleReply, likedComments],
   );
 
-  // Loading skeleton list
   const loadingComponent = useMemo(
     () => (
       <View>
@@ -491,33 +545,28 @@ function VideoCommentsSheetComponent({
     [isLoadingMore, colors.textMuted],
   );
 
-  // ============================================================================
-  // GESTURE HANDLER (Reanimated v3 Gesture API)
-  // ============================================================================
-
   const startY = useSharedValue(0);
 
-  const panGesture = Gesture.Pan()
-    .onStart(() => {
-      startY.value = translateY.value;
-    })
-    .onUpdate((event) => {
-      const newY = startY.value + event.translationY;
-      translateY.value = Math.max(0, newY);
-    })
-    .onEnd((event) => {
-      if (event.translationY > DRAG_THRESHOLD || event.velocityY > 500) {
-        translateY.value = withTiming(SHEET_MAX_HEIGHT, { duration: 200 });
-        backdropOpacity.value = withTiming(0, { duration: 200 });
-        runOnJS(onClose)();
-      } else {
-        translateY.value = withSpring(0, { damping: 25 });
-      }
-    });
-
-  // ============================================================================
-  // ANIMATED STYLES
-  // ============================================================================
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .onStart(() => {
+          startY.value = translateY.value;
+        })
+        .onUpdate((event) => {
+          const newY = startY.value + event.translationY;
+          translateY.value = Math.max(0, newY);
+        })
+        .onEnd((event) => {
+          if (event.translationY > DRAG_THRESHOLD || event.velocityY > 500) {
+            runOnJS(handleClose)();
+          } else {
+            runOnJS(resetClosing)();
+            translateY.value = reducedMotion ? 0 : withSpring(0, { damping: 25 });
+          }
+        }),
+    [startY, translateY, handleClose, resetClosing, reducedMotion],
+  );
 
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: backdropOpacity.value,
@@ -527,14 +576,12 @@ function VideoCommentsSheetComponent({
     transform: [{ translateY: translateY.value }],
   }));
 
-  // ============================================================================
-  // RENDER
-  // ============================================================================
-
   if (!visible) return null;
 
+  const replyPrefix = replyTarget && !onReplyComment ? `@${replyTarget.name} ` : '';
+  const effectiveMaxLength = Math.max(1, MAX_COMMENT_LENGTH - replyPrefix.length);
   const charCount = newComment.length;
-  const charWarning = charCount > MAX_COMMENT_LENGTH * 0.9;
+  const charWarning = charCount > effectiveMaxLength * 0.9;
 
   return (
     <View
@@ -542,15 +589,23 @@ function VideoCommentsSheetComponent({
       testID={testID}
       accessibilityViewIsModal={true}
     >
-      {/* Backdrop */}
-      <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={handleClose}
+        accessibilityRole="button"
+        accessibilityLabel="Close comments"
+      >
         <Animated.View
-          style={[styles.backdrop, { backgroundColor: withAlpha(colors.background, 0.6) }, backdropStyle]}
+          style={[styles.backdrop, { backgroundColor: '#000000' }, backdropStyle]}
         />
       </Pressable>
 
-      {/* Sheet */}
-      <GestureDetector gesture={panGesture}>
+      <KeyboardAvoidingView
+        style={styles.keyboardAvoider}
+        pointerEvents="box-none"
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={0}
+      >
         <Animated.View
           style={[
             styles.sheet,
@@ -558,85 +613,105 @@ function VideoCommentsSheetComponent({
             {
               backgroundColor: colors.card,
               maxHeight: SHEET_MAX_HEIGHT,
+              maxWidth: sheetMaxWidth,
+              width: '100%',
+              alignSelf: 'center',
               paddingBottom: insets.bottom,
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
               borderColor: withAlpha(colors.border, 0.15),
             },
           ]}
         >
-          {/* Handle */}
-          <View style={styles.handleContainer}>
-            <View style={[styles.handle, { backgroundColor: colors.border }]} />
-          </View>
+          <GestureDetector gesture={panGesture}>
+            <View>
+              <View style={styles.handleContainer}>
+                <View style={[styles.handle, { backgroundColor: colors.border }]} />
+              </View>
 
-          {/* Header */}
-          <View style={[styles.header, { borderBottomColor: colors.border }]}>
-            <Text
-              style={[styles.headerTitle, { color: colors.text }]}
-              accessibilityRole="header"
-              accessibilityLiveRegion="polite"
-            >
-              {displayCount} {displayCount === 1 ? 'Comment' : 'Comments'}
-            </Text>
-            <Pressable
-              onPress={handleClose}
-              style={styles.closeButton}
-              accessibilityRole="button"
-              accessibilityLabel="Close comments"
-            >
-              <X size={ICON_SIZE.lg} color={colors.text} />
-            </Pressable>
-          </View>
+              <View style={[styles.header, { borderBottomColor: colors.border }]}>
+                <Text
+                  style={[styles.headerTitle, { color: colors.text }]}
+                  accessibilityRole="header"
+                  accessibilityLiveRegion="polite"
+                >
+                  {displayCount} {displayCount === 1 ? 'Comment' : 'Comments'}
+                </Text>
+                <Pressable
+                  onPress={handleClose}
+                  style={styles.closeButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close comments"
+                >
+                  <X size={ICON_SIZE.lg} color={colors.text} />
+                </Pressable>
+              </View>
+            </View>
+          </GestureDetector>
 
-          {/* Comments List */}
-          {isLoading ? (
-            loadingComponent
-          ) : (
-            <FlatList
-              ref={listRef}
-              data={comments}
-              keyExtractor={commentKeyExtractor}
-              renderItem={renderComment}
-              contentContainerStyle={styles.listContent}
-              showsVerticalScrollIndicator={false}
-              ListEmptyComponent={commentsEmptyComponent}
-              ListFooterComponent={listFooterComponent}
-              onEndReached={handleEndReached}
-              onEndReachedThreshold={0.3}
-              refreshControl={
-                onRefresh ? (
-                  <RefreshControl
-                    refreshing={isRefreshing ?? false}
-                    onRefresh={onRefresh}
-                    tintColor={colors.textMuted}
-                    colors={[colors.primary]}
-                  />
-                ) : undefined
-              }
-              // Performance optimizations
-              removeClippedSubviews={true}
-              maxToRenderPerBatch={10}
-              windowSize={7}
-              initialNumToRender={8}
-            />
-          )}
+            {isLoading ? (
+              loadingComponent
+            ) : isError && comments.length === 0 ? (
+              <View style={styles.emptyContainer} accessibilityRole="alert">
+                <MessageCircle size={48} color={colors.textMuted} />
+                <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                  {errorMessage || 'Unable to load comments.'}
+                </Text>
+                {onRetry && (
+                  <Pressable
+                    onPress={onRetry}
+                    style={[styles.retryButton, { backgroundColor: colors.primary }]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading comments"
+                  >
+                    <RotateCcw size={16} color={colors.primaryText} />
+                    <Text style={[styles.retryText, { color: colors.primaryText }]}>
+                      Retry
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            ) : (
+              <FlatList
+                ref={listRef}
+                data={comments}
+                keyExtractor={commentKeyExtractor}
+                renderItem={renderComment}
+                contentContainerStyle={styles.listContent}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                ListEmptyComponent={commentsEmptyComponent}
+                ListFooterComponent={listFooterComponent}
+                onEndReached={handleEndReached}
+                onEndReachedThreshold={0.3}
+                refreshControl={
+                  onRefresh ? (
+                    <RefreshControl
+                      refreshing={isRefreshing ?? false}
+                      onRefresh={onRefresh}
+                      tintColor={colors.textMuted}
+                      colors={[colors.primary]}
+                    />
+                  ) : undefined
+                }
+                removeClippedSubviews={false}
+                maxToRenderPerBatch={10}
+                windowSize={7}
+                initialNumToRender={8}
+              />
+            )}
 
-          {/* Input */}
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            keyboardVerticalOffset={100}
-          >
             <View style={[styles.inputContainer, { borderTopColor: colors.border }]}>
-              {replyingTo && (
+              {replyTarget && (
                 <View style={styles.replyingContainer}>
                   <Text style={[styles.replyingText, { color: colors.textMuted }]}>
-                    Replying to {replyAuthorName || 'comment'}
+                    Replying to {replyTarget.name}
                   </Text>
                   <Pressable
-                    onPress={() => setReplyingTo(null)}
+                    onPress={() => setReplyTarget(null)}
                     style={styles.replyDismiss}
                     accessibilityRole="button"
                     accessibilityLabel="Cancel reply"
-                    hitSlop={8}
                   >
                     <X size={14} color={colors.textMuted} />
                   </Pressable>
@@ -659,9 +734,9 @@ function VideoCommentsSheetComponent({
                     value={newComment}
                     onChangeText={setNewComment}
                     multiline
-                    maxLength={MAX_COMMENT_LENGTH}
+                    maxLength={effectiveMaxLength}
                     accessibilityLabel="Comment input"
-                    accessibilityHint={`${MAX_COMMENT_LENGTH - charCount} characters remaining`}
+                    accessibilityHint={`${Math.max(0, effectiveMaxLength - charCount)} characters remaining`}
                   />
                   {charCount > 0 && (
                     <Text
@@ -670,7 +745,7 @@ function VideoCommentsSheetComponent({
                         { color: charWarning ? colors.error : colors.textMuted },
                       ]}
                     >
-                      {charCount}/{MAX_COMMENT_LENGTH}
+                      {charCount}/{effectiveMaxLength}
                     </Text>
                   )}
                 </View>
@@ -695,9 +770,8 @@ function VideoCommentsSheetComponent({
                 </Pressable>
               </View>
             </View>
-          </KeyboardAvoidingView>
         </Animated.View>
-      </GestureDetector>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -715,7 +789,13 @@ const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFillObject,
   },
+  keyboardAvoider: {
+    flex: 1,
+    width: '100%',
+    justifyContent: 'flex-end',
+  },
   sheet: {
+    flexShrink: 1,
     borderTopLeftRadius: RADIUS['2xl'],
     borderTopRightRadius: RADIUS['2xl'],
     overflow: 'hidden',
@@ -833,6 +913,20 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
     textAlign: 'center',
+  },
+  retryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.sm,
+    borderRadius: RADIUS.full,
+    minHeight: COMPONENT_SIZE.touchTarget,
+  },
+  retryText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   loadingMore: {
     paddingVertical: SPACING.md,
