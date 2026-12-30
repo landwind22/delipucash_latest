@@ -18,7 +18,11 @@ import {
   BOTTOM_INFO_CLEARANCE,
   computeSideActionsLayout,
 } from '@/components/video/sideActionsLayout';
-import { YouTubeFeedPlayer, type YouTubeFeedPlayerHandle } from '@/components/video/YouTubeFeedPlayer';
+import {
+  YouTubeFeedPlayer,
+  isAllowedYouTubeNavigation,
+  type YouTubeFeedPlayerHandle,
+} from '@/components/video/YouTubeFeedPlayer';
 import { VerticalVideoFeed } from '@/components/video/VerticalVideoFeed';
 import { VideoGridFeed } from '@/components/video/VideoGridFeed';
 import { useVideoFeedStore } from '@/store/VideoFeedStore';
@@ -352,6 +356,73 @@ describe('YouTubeFeedPlayer', () => {
       Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
     }
   });
+
+  it('fires timeout error -101 after 12s when bridge never responds, and updates config on reload', () => {
+    jest.useFakeTimers();
+    try {
+      const ref = createRef<YouTubeFeedPlayerHandle>();
+      const onError = jest.fn();
+      const { getByTestId, rerender } = render(
+        <YouTubeFeedPlayer
+          ref={ref}
+          videoId="XJwn-VYxWek"
+          shouldMount
+          autoplay={false}
+          isMuted
+          onError={onError}
+        />,
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(12000);
+      });
+      expect(onError).toHaveBeenCalledWith(-101);
+
+      rerender(
+        <YouTubeFeedPlayer
+          ref={ref}
+          videoId="XJwn-VYxWek"
+          shouldMount
+          autoplay
+          isMuted={false}
+          onError={onError}
+        />,
+      );
+      act(() => {
+        ref.current?.reload();
+      });
+      const reloadedWebView = getByTestId('mock-webview', { includeHiddenElements: true });
+      expect(reloadedWebView.props.source.html).toContain('autoplay: 1');
+      expect(reloadedWebView.props.source.html).toContain('mute: 0');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('allows only YouTube/embed HTTPS navigations, about:blank, and about:srcdoc', () => {
+    expect(isAllowedYouTubeNavigation('about:blank')).toBe(true);
+    expect(isAllowedYouTubeNavigation('about:srcdoc')).toBe(true);
+    expect(isAllowedYouTubeNavigation('https://www.youtube.com/embed/XJwn-VYxWek')).toBe(true);
+    expect(isAllowedYouTubeNavigation('https://delipucash-latest.vercel.app/')).toBe(true);
+    expect(isAllowedYouTubeNavigation('https://evil.example/phish')).toBe(false);
+    expect(isAllowedYouTubeNavigation('http://www.youtube.com/embed/XJwn-VYxWek')).toBe(false);
+    expect(isAllowedYouTubeNavigation('javascript:alert(1)')).toBe(false);
+  });
+
+  it('uses wildcard originWhitelist so onShouldStartLoadWithRequest handles non-HTTPS blocks without Linking', () => {
+    const { getByTestId } = render(
+      <YouTubeFeedPlayer
+        videoId="XJwn-VYxWek"
+        shouldMount
+        autoplay={false}
+        isMuted
+      />,
+    );
+    const webView = getByTestId('mock-webview', { includeHiddenElements: true });
+    expect(webView.props.originWhitelist).toEqual(['*']);
+    expect(webView.props.onShouldStartLoadWithRequest({ url: 'http://evil.example/' })).toBe(false);
+    expect(webView.props.onShouldStartLoadWithRequest({ url: 'about:srcdoc' })).toBe(true);
+  });
 });
 
 describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
@@ -386,8 +457,52 @@ describe('VerticalVideoFeed & VideoGridFeed channel hardening', () => {
     );
     expect(getByText('Unable to load videos')).toBeTruthy();
     expect(getByText('Network offline')).toBeTruthy();
+    expect(getByText('Unable to load videos').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ color: '#FFFFFF' })]),
+    );
     fireEvent.press(getByRole('button', { name: 'Retry loading videos' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('computes getItemLayout offset as itemHeight * index and omits it when ListHeaderComponent is provided', () => {
+    const { View } = jest.requireActual<typeof import('react-native')>('react-native');
+    const feed = renderWithTheme(
+      <VerticalVideoFeed
+        videos={[makeVideo('l-1'), makeVideo('l-2'), makeVideo('l-3')]}
+        headerHeight={120}
+      />,
+    );
+    const list = feed.UNSAFE_getByType(FlatList);
+    const layout0 = list.props.getItemLayout(null, 0);
+    const layout2 = list.props.getItemLayout(null, 2);
+    expect(layout0.offset).toBe(0);
+    expect(layout2.offset).toBe(layout0.length * 2);
+
+    feed.rerender(
+      <VerticalVideoFeed
+        videos={[makeVideo('l-1'), makeVideo('l-2')]}
+        headerHeight={120}
+        ListHeaderComponent={React.createElement(View)}
+      />,
+    );
+    expect(feed.UNSAFE_getByType(FlatList).props.getItemLayout).toBeUndefined();
+  });
+
+  it('defaults bottomInset to safe-area bottom and respects explicit bottomInset={0}', () => {
+    const feed = renderWithTheme(
+      <VerticalVideoFeed
+        videos={[makeVideo('b-1')]}
+        bottomInset={0}
+      />,
+    );
+    const list = feed.UNSAFE_getByType(FlatList);
+    expect(list.props.data).toHaveLength(1);
+    const item = list.props.renderItem({ item: makeVideo('b-1'), index: 0 });
+    expect(item.props.bottomInset).toBe(0);
+
+    feed.rerender(<VerticalVideoFeed videos={[makeVideo('b-1')]} />);
+    const defaultItem = feed.UNSAFE_getByType(FlatList).props.renderItem({ item: makeVideo('b-1'), index: 0 });
+    expect(defaultItem.props.bottomInset).toBe(34);
   });
 
   it('renders grid cards with compact counts, handles selection, and shows error retry in VideoGridFeed', () => {

@@ -19,6 +19,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Pressable, Text, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withSequence,
@@ -32,6 +33,7 @@ import Animated, {
 import { Image } from 'expo-image';
 import { Plus } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
+import { useReducedMotion } from '@/utils/accessibility';
 import { TYPOGRAPHY } from '@/utils/theme';
 import { useAuthStore } from '@/utils/auth/store';
 import { router } from 'expo-router';
@@ -84,44 +86,48 @@ function CreatorAvatarButtonComponent({
   testID,
 }: CreatorAvatarButtonProps): React.ReactElement {
   const isAuthenticated = useAuthStore((s) => !!s.auth?.token);
+  const reducedMotion = useReducedMotion();
 
-  // ---------------------------------------------------------------------------
-  // Local badge visibility — decoupled from props to allow exit animation
-  // ---------------------------------------------------------------------------
   const [showBadge, setShowBadge] = useState(!isFollowing);
   const prevIsFollowingRef = useRef(isFollowing);
 
-  // Sync badge with isFollowing prop changes — guarded to prevent no-op setState
   useEffect(() => {
     if (isFollowing === prevIsFollowingRef.current) return;
     prevIsFollowingRef.current = isFollowing;
 
     if (isFollowing) {
-      // External follow (undo, SSE, query refetch) → hide badge
       setShowBadge(false);
     } else {
-      // Unfollow → show badge (enters with FadeIn)
       setShowBadge(true);
     }
   }, [isFollowing]);
 
-  // Avatar image error fallback
   const [imageError, setImageError] = useState(false);
+  useEffect(() => {
+    setImageError(false);
+  }, [avatarUrl]);
   const showFallback = !avatarUrl || imageError;
 
-  // Shared animation values
   const avatarScale = useSharedValue(1);
   const borderColorProgress = useSharedValue(0);
   const badgeScale = useSharedValue(1);
   const badgeOpacity = useSharedValue(1);
 
-  // Reset badge shared values when badge re-mounts
   useEffect(() => {
     if (showBadge) {
       badgeScale.value = 1;
       badgeOpacity.value = 1;
     }
   }, [showBadge, badgeScale, badgeOpacity]);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimation(avatarScale);
+      cancelAnimation(borderColorProgress);
+      cancelAnimation(badgeScale);
+      cancelAnimation(badgeOpacity);
+    };
+  }, [avatarScale, borderColorProgress, badgeScale, badgeOpacity]);
 
   // Animated styles — border color only interpolates when animating (progress !== 0)
   const avatarAnimatedStyle = useAnimatedStyle(() => ({
@@ -158,55 +164,54 @@ function CreatorAvatarButtonComponent({
 
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-    // Badge pop + shrink
-    badgeScale.value = withSequence(
-      withSpring(1.3, { damping: 8, stiffness: 300 }),
-      withDelay(400, withTiming(0, { duration: 150 })),
-    );
-    badgeOpacity.value = withSequence(
-      withTiming(1, { duration: 0 }),
-      withDelay(500, withTiming(0, { duration: 100 }, () => {
-        runOnJS(hideBadge)();
-      })),
-    );
+    if (reducedMotion) {
+      hideBadge();
+    } else {
+      badgeScale.value = withSequence(
+        withSpring(1.3, { damping: 8, stiffness: 300 }),
+        withDelay(400, withTiming(0, { duration: 150 })),
+      );
+      badgeOpacity.value = withSequence(
+        withTiming(1, { duration: 0 }),
+        withDelay(500, withTiming(0, { duration: 100 }, (finished) => {
+          if (finished) runOnJS(hideBadge)();
+        })),
+      );
+      borderColorProgress.value = withSequence(
+        withTiming(1, { duration: 200 }),
+        withDelay(300, withTiming(0, { duration: 300 })),
+      );
+    }
 
-    // Avatar border flash
-    borderColorProgress.value = withSequence(
-      withTiming(1, { duration: 200 }),
-      withDelay(300, withTiming(0, { duration: 300 })),
-    );
-
-    // Fire the mutation immediately. The parent's optimistic update flips
-    // isFollowing right away; the exit animation above runs independently.
-    // (Previously this was deferred 600ms — if the feed recycled the item within
-    // that window the timer was cleared on unmount and the follow was lost.)
     onFollow(creatorId);
-  }, [isAuthenticated, isFollowLoading, creatorId, onFollow, hideBadge, badgeScale, badgeOpacity, borderColorProgress]);
+  }, [isAuthenticated, isFollowLoading, reducedMotion, creatorId, onFollow, hideBadge, badgeScale, badgeOpacity, borderColorProgress]);
 
-  // Unfollow — long-press avatar
   const handleLongPress = useCallback(() => {
     if (!isFollowing || isFollowLoading) return;
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-    avatarScale.value = withSequence(
-      withTiming(0.92, { duration: 80 }),
-      withSpring(1, { damping: 12, stiffness: 200 }),
-    );
+    if (!reducedMotion) {
+      avatarScale.value = withSequence(
+        withTiming(0.92, { duration: 80 }),
+        withSpring(1, { damping: 12, stiffness: 200 }),
+      );
+    }
 
     onUnfollow(creatorId);
-  }, [isFollowing, isFollowLoading, creatorId, onUnfollow, avatarScale]);
+  }, [isFollowing, isFollowLoading, reducedMotion, creatorId, onUnfollow, avatarScale]);
 
-  // Profile tap
   const handleAvatarPress = useCallback(() => {
-    avatarScale.value = withSequence(
-      withTiming(0.92, { duration: 80 }),
-      withSpring(1, { damping: 12, stiffness: 200 }),
-    );
+    if (!reducedMotion) {
+      avatarScale.value = withSequence(
+        withTiming(0.92, { duration: 80 }),
+        withSpring(1, { damping: 12, stiffness: 200 }),
+      );
+    }
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onProfilePress?.(creatorId);
-  }, [creatorId, onProfilePress, avatarScale]);
+  }, [creatorId, onProfilePress, reducedMotion, avatarScale]);
 
   return (
     <View style={styles.container} testID={testID}>
@@ -228,7 +233,9 @@ function CreatorAvatarButtonComponent({
               source={{ uri: avatarUrl! }}
               style={styles.avatarImage}
               contentFit="cover"
-              transition={200}
+              cachePolicy="memory-disk"
+              recyclingKey={creatorId}
+              transition={reducedMotion ? 0 : 200}
               onError={() => setImageError(true)}
             />
           )}
@@ -238,12 +245,12 @@ function CreatorAvatarButtonComponent({
       {showBadge && (
         <Animated.View
           style={[styles.badgeContainer, badgeAnimatedStyle]}
-          entering={FadeIn.springify().damping(12)}
+          entering={reducedMotion ? undefined : FadeIn.springify().damping(12)}
         >
           <Pressable
             onPress={handleFollowPress}
             disabled={isFollowLoading}
-            hitSlop={8}
+            hitSlop={14}
             accessibilityRole="button"
             accessibilityLabel={`Follow ${creatorName || 'creator'}`}
           >

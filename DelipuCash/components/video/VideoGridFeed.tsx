@@ -1,7 +1,8 @@
-import React, { memo, useCallback } from 'react';
+import React, { memo, useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  type LayoutChangeEvent,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -81,88 +82,94 @@ const VideoGridCard = memo(
     };
 
     return (
-      <Pressable
-        onPress={handlePress}
+      <View
         style={[
           styles.card,
           { width: cardWidth, backgroundColor: colors.card, borderColor: colors.border },
         ]}
-        accessibilityRole={isSponsored ? 'link' : 'button'}
-        accessibilityLabel={
-          isSponsored
-            ? `Sponsored: ${video.title || 'Advertisement'}. ${ctaLabel}`
-            : `${video.title || 'Untitled video'}. ${formatViews(video.views || 0)}.`
-        }
       >
-        <View style={styles.thumbWrap}>
-          <ExpoImage
-            source={{ uri: video.thumbnail || getPlaceholderImage('video') }}
-            style={styles.thumb}
-            contentFit="cover"
-            cachePolicy="memory-disk"
-            recyclingKey={video.id}
-            transition={reducedMotion ? 0 : 150}
-          />
-          {isSponsored ? (
-            <View style={styles.sponsoredBadge}>
-              <Text style={styles.sponsoredBadgeText}>Sponsored</Text>
-            </View>
-          ) : showYouTubeBadge ? (
-            <View style={styles.ytBadge}>
-              <Play size={10} color="#FFFFFF" fill="#FFFFFF" />
-              <Text style={styles.ytBadgeText}>YT</Text>
-            </View>
-          ) : null}
-          {isSponsored && onAdFeedback && (
-            <Pressable
-              onPress={() => onAdFeedback(video)}
-              hitSlop={10}
-              style={styles.adInfoButton}
-              accessibilityRole="button"
-              accessibilityLabel="Why am I seeing this ad?"
-            >
-              <Info size={14} color="#FFFFFF" />
-            </Pressable>
-          )}
-          {!isSponsored && (video.duration ?? 0) > 0 && (
-            <View style={styles.durationPill}>
-              <Text style={styles.durationText}>{formatDuration(video.duration ?? 0)}</Text>
-            </View>
-          )}
-        </View>
+        <Pressable
+          onPress={handlePress}
+          style={styles.cardPressable}
+          accessibilityRole={isSponsored ? 'link' : 'button'}
+          accessibilityLabel={
+            isSponsored
+              ? `Sponsored: ${video.title || 'Advertisement'}. ${ctaLabel}`
+              : `${video.title || 'Untitled video'}. ${formatViews(video.views || 0)}.`
+          }
+        >
+          <View style={styles.thumbWrap}>
+            <ExpoImage
+              source={{ uri: video.thumbnail || getPlaceholderImage('video') }}
+              style={styles.thumb}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+              recyclingKey={video.id}
+              transition={reducedMotion ? 0 : 150}
+            />
+            {isSponsored ? (
+              <View style={styles.sponsoredBadge}>
+                <Text style={styles.sponsoredBadgeText}>Sponsored</Text>
+              </View>
+            ) : showYouTubeBadge ? (
+              <View style={styles.ytBadge}>
+                <Play size={10} color="#FFFFFF" fill="#FFFFFF" />
+                <Text style={styles.ytBadgeText}>YT</Text>
+              </View>
+            ) : null}
+            {!isSponsored && (video.duration ?? 0) > 0 && (
+              <View style={styles.durationPill}>
+                <Text style={styles.durationText}>{formatDuration(video.duration ?? 0)}</Text>
+              </View>
+            )}
+          </View>
 
-        <View style={styles.cardBody}>
-          <Text style={[styles.title, { color: colors.text }]} numberOfLines={2}>
-            {video.title || (isSponsored ? 'Sponsored Ad' : 'Untitled Video')}
-          </Text>
-          <Text style={[styles.creator, { color: colors.textMuted }]} numberOfLines={1}>
-            {creatorName}
-          </Text>
-          {isSponsored ? (
-            <View style={[styles.ctaPill, { backgroundColor: colors.primary }]}>
-              <Text style={[styles.ctaPillText, { color: colors.primaryText }]} numberOfLines={1}>
-                {ctaLabel}
-              </Text>
-              <ExternalLink size={11} color={colors.primaryText} strokeWidth={2.5} />
-            </View>
-          ) : (
-            <View style={styles.statsRow}>
-              <View style={styles.statItem}>
-                <Eye size={11} color={colors.textMuted} />
-                <Text style={[styles.statText, { color: colors.textMuted }]}>
-                  {formatCount(video.views || 0)}
+          <View style={styles.cardBody}>
+            <Text style={[styles.title, { color: colors.text }]} numberOfLines={2}>
+              {video.title || (isSponsored ? 'Sponsored Ad' : 'Untitled Video')}
+            </Text>
+            <Text style={[styles.creator, { color: colors.textMuted }]} numberOfLines={1}>
+              {creatorName}
+            </Text>
+            {isSponsored ? (
+              <View style={[styles.ctaPill, { backgroundColor: colors.primary }]}>
+                <Text style={[styles.ctaPillText, { color: colors.primaryText }]} numberOfLines={1}>
+                  {ctaLabel}
                 </Text>
+                <ExternalLink size={11} color={colors.primaryText} strokeWidth={2.5} />
               </View>
-              <View style={styles.statItem}>
-                <Heart size={11} color={colors.textMuted} />
-                <Text style={[styles.statText, { color: colors.textMuted }]}>
-                  {formatCount(video.likes || 0)}
-                </Text>
+            ) : (
+              <View style={styles.statsRow}>
+                <View style={styles.statItem}>
+                  <Eye size={11} color={colors.textMuted} />
+                  <Text style={[styles.statText, { color: colors.textMuted }]}>
+                    {formatCount(video.views || 0)}
+                  </Text>
+                </View>
+                <View style={styles.statItem}>
+                  <Heart size={11} color={colors.textMuted} />
+                  <Text style={[styles.statText, { color: colors.textMuted }]}>
+                    {formatCount(video.likes || 0)}
+                  </Text>
+                </View>
               </View>
+            )}
+          </View>
+        </Pressable>
+
+        {isSponsored && onAdFeedback && (
+          <Pressable
+            onPress={() => onAdFeedback(video)}
+            style={styles.adInfoButton}
+            accessibilityRole="button"
+            accessibilityLabel="Why am I seeing this ad?"
+          >
+            <View style={styles.adInfoBadge}>
+              <Info size={14} color="#FFFFFF" />
             </View>
-          )}
-        </View>
-      </Pressable>
+          </Pressable>
+        )}
+      </View>
     );
   },
 );
@@ -192,7 +199,20 @@ function VideoGridFeedComponent({
   const { colors } = useTheme();
   const reducedMotion = useReducedMotion();
   const { width: screenWidth } = useWindowDimensions();
-  const cardWidth = Math.max(120, Math.floor((screenWidth - SPACING.sm * 3) / 2));
+  const [layoutWidth, setLayoutWidth] = useState(0);
+  const resolvedWidth = layoutWidth > 0 ? layoutWidth : screenWidth;
+  const numColumns = resolvedWidth >= 768 ? 3 : 2;
+  const cardWidth = Math.max(
+    120,
+    Math.floor((resolvedWidth - SPACING.sm * (numColumns + 1)) / numColumns),
+  );
+
+  const handleLayout = useCallback((e: LayoutChangeEvent) => {
+    const nextWidth = e.nativeEvent.layout.width;
+    if (nextWidth > 0 && Math.abs(nextWidth - layoutWidth) > 1) {
+      setLayoutWidth(nextWidth);
+    }
+  }, [layoutWidth]);
 
   const renderItem = useCallback(
     ({ item }: { item: Video }) => (
@@ -265,44 +285,50 @@ function VideoGridFeedComponent({
   }, [isLoadingMore, colors.primary]);
 
   return (
-    <FlatList
-      testID={testID}
-      data={videos}
-      numColumns={2}
-      renderItem={renderItem}
-      keyExtractor={keyExtractor}
-      columnWrapperStyle={styles.row}
-      contentContainerStyle={[
-        styles.content,
-        {
-          paddingTop: headerHeight + SPACING.sm,
-          paddingBottom: bottomInset + SPACING.xl,
-          backgroundColor: colors.background,
-        },
-      ]}
-      onEndReached={onEndReached}
-      onEndReachedThreshold={0.4}
-      onScroll={onScroll ? (e) => onScroll(e.nativeEvent.contentOffset.y) : undefined}
-      scrollEventThrottle={16}
-      refreshControl={
-        onRefresh ? (
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={onRefresh}
-            tintColor={colors.primary}
-            colors={[colors.primary]}
-            progressViewOffset={headerHeight}
-          />
-        ) : undefined
-      }
-      ListEmptyComponent={renderEmpty}
-      ListFooterComponent={renderFooter}
-      showsVerticalScrollIndicator={false}
-    />
+    <View style={[styles.container, { backgroundColor: colors.background }]} onLayout={handleLayout}>
+      <FlatList
+        key={`video-grid-${numColumns}`}
+        testID={testID}
+        data={videos}
+        numColumns={numColumns}
+        renderItem={renderItem}
+        keyExtractor={keyExtractor}
+        columnWrapperStyle={styles.row}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingTop: headerHeight + SPACING.sm,
+            paddingBottom: bottomInset + SPACING.xl,
+            backgroundColor: colors.background,
+          },
+        ]}
+        onEndReached={onEndReached}
+        onEndReachedThreshold={0.4}
+        onScroll={onScroll ? (e) => onScroll(e.nativeEvent.contentOffset.y) : undefined}
+        scrollEventThrottle={16}
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={onRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+              progressViewOffset={headerHeight}
+            />
+          ) : undefined
+        }
+        ListEmptyComponent={renderEmpty}
+        ListFooterComponent={renderFooter}
+        showsVerticalScrollIndicator={false}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
   content: {
     flexGrow: 1,
     paddingHorizontal: SPACING.sm,
@@ -315,6 +341,10 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.lg,
     borderWidth: 1,
     overflow: 'hidden',
+    position: 'relative',
+  },
+  cardPressable: {
+    flex: 1,
   },
   thumbWrap: {
     aspectRatio: 16 / 10,
@@ -360,8 +390,16 @@ const styles = StyleSheet.create({
   },
   adInfoButton: {
     position: 'absolute',
-    top: SPACING.xs,
-    right: SPACING.xs,
+    top: 0,
+    right: 0,
+    width: 44,
+    height: 44,
+    alignItems: 'flex-end',
+    justifyContent: 'flex-start',
+    paddingTop: SPACING.xs,
+    paddingRight: SPACING.xs,
+  },
+  adInfoBadge: {
     width: 24,
     height: 24,
     borderRadius: 12,

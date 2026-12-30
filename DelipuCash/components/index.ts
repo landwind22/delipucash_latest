@@ -118,23 +118,11 @@ export type { AuthErrorMessageProps } from './ui/AuthErrorMessage';
 // Video Components
 export {
   VideoPlayer,
-  VideoPlayerOverlay,
-  MiniPlayer,
-  VideoActions,
   UploadModal,
-  SearchResults,
-  TrendingVideoSlider,
-  InlineVideoPlayer,
 } from './video';
 export type {
   VideoPlayerProps,
-  VideoPlayerOverlayProps,
-  MiniPlayerProps,
-  VideoActionsProps,
   UploadModalProps,
-  SearchResultsProps,
-  TrendingVideoSliderProps,
-  InlineVideoPlayerProps,
 } from './video';
 
 // LiveStream Components

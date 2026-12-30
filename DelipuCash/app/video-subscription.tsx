@@ -13,10 +13,17 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
-import { router } from 'expo-router';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { router, type Href } from 'expo-router';
 import { ArrowLeft, Upload, Wifi, Camera, Crown } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 import {
@@ -35,9 +42,19 @@ import { useVideoPremium } from '@/services/purchasesHooks';
 
 export default function VideoSubscriptionScreen() {
   const { colors } = useTheme();
+  const { contentMaxWidth } = useResponsiveLayout();
   useStatusBar();
   const premiumRef = useRef<InlinePremiumSectionRef>(null);
   const navBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasAutoExpandedRef = useRef(false);
+
+  const navigateBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/videos-new' as Href);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -47,35 +64,48 @@ export default function VideoSubscriptionScreen() {
       }
     };
   }, []);
-  const { isPremium, source, remainingDays } = useVideoPremium();
+  const { isPremium, isLoading: premiumLoading, source, remainingDays } = useVideoPremium();
+
+  useEffect(() => {
+    if (!premiumLoading && !isPremium && !hasAutoExpandedRef.current) {
+      hasAutoExpandedRef.current = true;
+      premiumRef.current?.expand();
+    }
+  }, [premiumLoading, isPremium]);
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
-
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      edges={['top', 'bottom', 'left', 'right']}
+    >
       {/* Header */}
       <View style={styles.header}>
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            router.back();
+            navigateBack();
           }}
           style={[styles.backButton, { backgroundColor: withAlpha(colors.text, 0.08) }]}
           accessibilityRole="button"
           accessibilityLabel="Go back"
-          hitSlop={8}
         >
           <ArrowLeft size={20} color={colors.text} strokeWidth={2} />
         </Pressable>
-        <Text style={[styles.headerTitle, { color: colors.text }]}>Video Premium</Text>
+        <Text style={[styles.headerTitle, { color: colors.text }]} accessibilityRole="header">
+          Video Premium
+        </Text>
         <View style={styles.headerSpacer} />
       </View>
 
-      {/* Content */}
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { maxWidth: contentMaxWidth, width: '100%', alignSelf: 'center' },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
       >
         {/* Hero Section */}
         <View style={[styles.heroCard, { backgroundColor: withAlpha(colors.warning, 0.08), borderColor: withAlpha(colors.warning, 0.2) }]}>
@@ -110,7 +140,7 @@ export default function VideoSubscriptionScreen() {
             if (navBackTimerRef.current) clearTimeout(navBackTimerRef.current);
             navBackTimerRef.current = setTimeout(() => {
               navBackTimerRef.current = null;
-              router.back();
+              navigateBack();
             }, 1200);
           }}
         />

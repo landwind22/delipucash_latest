@@ -31,6 +31,7 @@ import {
   Text,
   StyleSheet,
   Pressable,
+  ScrollView,
   Share,
   AppState,
   AppStateStatus,
@@ -45,7 +46,6 @@ import Animated, {
   FadeIn,
   FadeOut,
 } from 'react-native-reanimated';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { router, Href, useFocusEffect } from 'expo-router';
 import { Image } from 'expo-image';
 import {
@@ -76,6 +76,7 @@ import {
 } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
 import { useStatusBar } from '@/hooks/useStatusBar';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnreadNotificationCount } from '@/services/notificationHooks';
 import {
@@ -118,9 +119,6 @@ import {
   useVideoFeedStore,
   selectFeedMode,
   selectActiveTab,
-  selectLikedVideoIds,
-  selectBookmarkedVideoIds,
-  selectSeenVideoIds,
   useFeedUI,
   type FeedTab,
 } from '@/store/VideoFeedStore';
@@ -159,25 +157,15 @@ import { generateVideoShareUrl } from '@/utils/share';
 import { blendFeed, getColdStartTier } from '@/utils/feedBlender';
 import { insertAdsIntoFeed, DEFAULT_AD_CONFIG } from '@/utils/feedAdEngine';
 
-// ============================================================================
-// CONSTANTS & 2026 CONFIGURATION
-// ============================================================================
-
-// 2026 Standard: Engagement-driven ad insertion with session caps
 const AD_INSERTION_CONFIG = {
-  interval: 5,          // Show ad every 5 organic videos (IAB 2026 standard)
-  interstitialAfter: 5, // Full-screen ad after every 5 completed videos
-  maxAdsPerSession: 8,  // Cap ads per session for user retention
+  interval: 5,
+  interstitialAfter: 5,
+  maxAdsPerSession: 8,
 };
 
 const hasPlayableVideoUrl = (url: string | null | undefined): boolean =>
   typeof url === 'string' && url.trim().length > 0;
 
-// ============================================================================
-// SUB-COMPONENTS - 2026 Design Patterns
-// ============================================================================
-
-/** 2026 Standard: Glassmorphism pill tab with animated indicator */
 const AnimatedTabPill = React.memo(({
   tab,
   isActive,
@@ -192,12 +180,15 @@ const AnimatedTabPill = React.memo(({
   icon?: React.ReactNode;
 }) => {
   const { colors, isDark } = useTheme();
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
   const bgOpacity = useSharedValue(isActive ? 1 : 0);
 
   useEffect(() => {
-    bgOpacity.value = withSpring(isActive ? 1 : 0, { damping: 20, stiffness: 300 });
-  }, [isActive, bgOpacity]);
+    bgOpacity.value = reduceMotion
+      ? (isActive ? 1 : 0)
+      : withSpring(isActive ? 1 : 0, { damping: 20, stiffness: 300 });
+  }, [isActive, bgOpacity, reduceMotion]);
 
   const activeColor = withAlpha(colors.primary, isDark ? 0.22 : 0.12);
   const inactiveColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
@@ -213,11 +204,13 @@ const AnimatedTabPill = React.memo(({
 
   const handlePress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    scale.value = withSpring(0.95, { damping: 15 }, () => {
-      scale.value = withSpring(1);
-    });
+    if (!reduceMotion) {
+      scale.value = withSpring(0.95, { damping: 15 }, (finished) => {
+        if (finished) scale.value = withSpring(1);
+      });
+    }
     onTabChange(tab);
-  }, [onTabChange, tab, scale]);
+  }, [onTabChange, tab, scale, reduceMotion]);
 
   return (
     <Pressable
@@ -304,10 +297,12 @@ const LiveViewerCount = React.memo(({ count }: { count: number }) => {
   if (count <= 0) return null;
 
   return (
-    <Animated.View style={[styles.liveViewerBadge, { backgroundColor: withAlpha(colors.error, 0.2), borderColor: withAlpha(colors.error, 0.3) }, pulseStyle]}>
-      <View style={[styles.liveViewerDot, { backgroundColor: colors.error }]} />
-      <Eye size={10} color={colors.primaryText} strokeWidth={2.5} />
-      <Text style={[styles.liveViewerText, { color: colors.primaryText }]}>{count > 999 ? `${(count / 1000).toFixed(1)}K` : count}</Text>
+    <Animated.View style={[styles.liveViewerBadge, { backgroundColor: colors.error, borderColor: colors.error }, pulseStyle]}>
+      <View style={[styles.liveViewerDot, { backgroundColor: colors.onError }]} />
+      <Eye size={10} color={colors.onError} strokeWidth={2.5} />
+      <Text style={[styles.liveViewerText, { color: colors.onError }]}>
+        {count > 999 ? `${(count / 1000).toFixed(1)}K` : count}
+      </Text>
     </Animated.View>
   );
 });
@@ -317,11 +312,12 @@ LiveViewerCount.displayName = 'LiveViewerCount';
 /** 2026 Standard: AI-curated feed indicator chip */
 const AICuratedChip = React.memo(({ visible }: { visible: boolean }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   if (!visible) return null;
   return (
     <Animated.View
-      entering={FadeIn.duration(400)}
-      exiting={FadeOut.duration(200)}
+      entering={reduceMotion ? undefined : FadeIn.duration(400)}
+      exiting={reduceMotion ? undefined : FadeOut.duration(200)}
       style={[styles.aiChip, { backgroundColor: withAlpha(colors.info, 0.2), borderColor: withAlpha(colors.info, 0.3) }]}
     >
       <Sparkles size={10} color={colors.info} strokeWidth={2.5} />
@@ -331,6 +327,33 @@ const AICuratedChip = React.memo(({ visible }: { visible: boolean }) => {
 });
 
 AICuratedChip.displayName = 'AICuratedChip';
+
+const FullPlayerWrapper = React.memo(function FullPlayerWrapper({
+  video,
+  onClose,
+  onLike,
+  onShare,
+}: {
+  video: Video;
+  onClose: () => void;
+  onLike: (video: Video) => void;
+  onShare: (video: Video) => void;
+}) {
+  const isLiked = useVideoFeedStore((s) => s.likedVideoIds.has(video.id));
+  return (
+    <VideoPlayer
+      videoSource={video.videoUrl}
+      videoDetails={video}
+      onClose={onClose}
+      onLike={() => onLike(video)}
+      onShare={() => onShare(video)}
+      isLiked={isLiked}
+      autoPlay={true}
+      loop={false}
+      testID="full-video-player"
+    />
+  );
+});
 
 // ============================================================================
 // MINI PLAYER WRAPPER — isolates 250ms progress re-renders from parent
@@ -387,6 +410,8 @@ export default function VideosScreen(): React.ReactElement {
 
   useStatusBar();
   const insets = useSafeAreaInsets();
+  const { isTablet } = useResponsiveLayout();
+  const feedBottomInset = isTablet ? insets.bottom : 0;
 
   // ============================================================================
   // STORE STATE
@@ -395,9 +420,6 @@ export default function VideosScreen(): React.ReactElement {
   const feedMode = useVideoFeedStore(selectFeedMode);
   const activeTab = useVideoFeedStore(selectActiveTab);
   const ui = useFeedUI();
-  const likedVideoIds = useVideoFeedStore(selectLikedVideoIds);
-  const bookmarkedVideoIds = useVideoFeedStore(selectBookmarkedVideoIds);
-  const seenVideoIds = useVideoFeedStore(selectSeenVideoIds);
   const clearSeen = useVideoFeedStore(s => s.clearSeen);
 
   // Hidden content store (persisted)
@@ -409,8 +431,8 @@ export default function VideosScreen(): React.ReactElement {
   // Actions — individual selectors (stable references, no full-store subscription)
   const setActiveTab = useVideoFeedStore(s => s.setActiveTab);
   const setFeedMode = useVideoFeedStore(s => s.setFeedMode);
-  const toggleLike = useVideoFeedStore(s => s.toggleLike);
-  const toggleBookmark = useVideoFeedStore(s => s.toggleBookmark);
+  const setVideoLiked = useVideoFeedStore(s => s.setVideoLiked);
+  const setVideoBookmarked = useVideoFeedStore(s => s.setVideoBookmarked);
   const openComments = useVideoFeedStore(s => s.openComments);
   const closeComments = useVideoFeedStore(s => s.closeComments);
   const closeFullPlayer = useVideoFeedStore(s => s.closeFullPlayer);
@@ -582,6 +604,7 @@ export default function VideosScreen(): React.ReactElement {
   const [exposureSnapshot, setExposureSnapshot] = useState(() => ({
     sessionExposure: { ...selectCreativeExposureCounts(useAdUIStore.getState()) },
     crossSessionExposure: { ...selectCrossSessionExposure(useAdUIStore.getState()) },
+    sessionAdCount: 0,
   }));
   const { data: videoAds, refetch: refetchVideoAds } = useAdsForPlacement('video', 5, { enabled: shouldShowAds });
   const eligibleVideoAds = useMemo(
@@ -628,13 +651,6 @@ export default function VideosScreen(): React.ReactElement {
 
   const sessionAdCountRef = useRef(sessionAdCount);
   useEffect(() => { sessionAdCountRef.current = sessionAdCount; }, [sessionAdCount]);
-
-  const likedVideoIdsRef = useRef(likedVideoIds);
-  useEffect(() => { likedVideoIdsRef.current = likedVideoIds; }, [likedVideoIds]);
-  const bookmarkedVideoIdsRef = useRef(bookmarkedVideoIds);
-  useEffect(() => { bookmarkedVideoIdsRef.current = bookmarkedVideoIds; }, [bookmarkedVideoIds]);
-  const seenVideoIdsRef = useRef(seenVideoIds);
-  useEffect(() => { seenVideoIdsRef.current = seenVideoIds; }, [seenVideoIds]);
 
   // Round-robin index for interstitial ad selection — cycles through available ads
   const interstitialAdIndexRef = useRef(0);
@@ -850,15 +866,14 @@ export default function VideosScreen(): React.ReactElement {
       return true;
     });
 
-    // Smart ad insertion with spacing, caps, and content safety
-    if (playableVideoAds.length === 0 || sessionAdCountRef.current >= AD_INSERTION_CONFIG.maxAdsPerSession) {
+    if (playableVideoAds.length === 0 || exposureSnapshot.sessionAdCount >= AD_INSERTION_CONFIG.maxAdsPerSession) {
       return baseVideos;
     }
 
     const adContext = {
       sessionExposure: { ...exposureSnapshot.sessionExposure },
       crossSessionExposure: { ...exposureSnapshot.crossSessionExposure },
-      sessionAdCount: sessionAdCountRef.current,
+      sessionAdCount: exposureSnapshot.sessionAdCount,
     };
     const feedItems = insertAdsIntoFeed(baseVideos, playableVideoAds, DEFAULT_AD_CONFIG, adContext);
 
@@ -906,7 +921,7 @@ export default function VideosScreen(): React.ReactElement {
     if (isSearchMode) {
       return {
         title: `No results for "${searchQuery.trim()}"`,
-        subtitle: 'Try searching for Nimukama, kennel, farm, or K9',
+        subtitle: 'Try a different keyword or browse trending videos',
       };
     }
     switch (activeTab) {
@@ -956,6 +971,11 @@ export default function VideosScreen(): React.ReactElement {
     setRefreshing(true);
     clearSeen();
     setSeenSnapshot(new Set());
+    setExposureSnapshot({
+      sessionExposure: { ...selectCreativeExposureCounts(useAdUIStore.getState()) },
+      crossSessionExposure: { ...selectCrossSessionExposure(useAdUIStore.getState()) },
+      sessionAdCount: sessionAdCountRef.current,
+    });
     try {
       if (isSearchMode) {
         await refetchSearch();
@@ -1004,15 +1024,14 @@ export default function VideosScreen(): React.ReactElement {
       return;
     }
 
-    const isCurrentlyLiked = likedVideoIdsRef.current.has(video.id);
-    toggleLike(video.id);
+    const isCurrentlyLiked = useVideoFeedStore.getState().likedVideoIds.has(video.id);
+    setVideoLiked(video.id, !isCurrentlyLiked);
 
     likeVideoMutate(
       { videoId: video.id, isLiked: isCurrentlyLiked },
       {
         onError: () => {
-          // Rollback Zustand store optimistic state on server failure
-          toggleLike(video.id);
+          setVideoLiked(video.id, isCurrentlyLiked);
         },
       }
     );
@@ -1020,10 +1039,9 @@ export default function VideosScreen(): React.ReactElement {
     if (isCurrentlyLiked) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     } else {
-      // 2026: Distinct success haptic for positive actions
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
-  }, [authReady, isAuthenticated, toggleLike, likeVideoMutate]);
+  }, [authReady, isAuthenticated, setVideoLiked, likeVideoMutate]);
 
   const handleComment = useCallback((video: Video) => {
     // Guard: don't open comments for sponsored ad items
@@ -1090,20 +1108,18 @@ export default function VideosScreen(): React.ReactElement {
       router.push('/(auth)/login' as Href);
       return;
     }
-    const isCurrentlyBookmarked = bookmarkedVideoIdsRef.current?.has(video.id) ?? false;
-    toggleBookmark(video.id);
+    const isCurrentlyBookmarked = useVideoFeedStore.getState().bookmarkedVideoIds.has(video.id);
+    setVideoBookmarked(video.id, !isCurrentlyBookmarked);
     bookmarkVideoMutate(
       { videoId: video.id, isBookmarked: isCurrentlyBookmarked },
       {
         onError: () => {
-          // Rollback Zustand store optimistic state on server failure
-          toggleBookmark(video.id);
+          setVideoBookmarked(video.id, isCurrentlyBookmarked);
         },
       }
     );
-    // 2026: Rigid haptic for save/bookmark - distinct tactile confirmation
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
-  }, [authReady, isAuthenticated, toggleBookmark, bookmarkVideoMutate]);
+  }, [authReady, isAuthenticated, setVideoBookmarked, bookmarkVideoMutate]);
 
   // Ad handlers for analytics tracking - Following IAB Standards
   const handleAdClick = useCallback((ad: Ad) => {
@@ -1276,10 +1292,11 @@ export default function VideosScreen(): React.ReactElement {
   const handleTabChange = useCallback((tab: FeedTab) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
     setShowSearchResults(false);
-    setSeenSnapshot(new Set(seenVideoIdsRef.current));
+    setSeenSnapshot(new Set(useVideoFeedStore.getState().seenVideoIds));
     setExposureSnapshot({
       sessionExposure: { ...selectCreativeExposureCounts(useAdUIStore.getState()) },
       crossSessionExposure: { ...selectCrossSessionExposure(useAdUIStore.getState()) },
+      sessionAdCount: sessionAdCountRef.current,
     });
     fabTranslateY.value = withTiming(0, { duration: 150 });
     setActiveTab(tab);
@@ -1379,10 +1396,7 @@ export default function VideosScreen(): React.ReactElement {
   // ============================================================================
 
   return (
-    <GestureHandlerRootView style={styles.gestureRoot}>
-      <View style={[styles.container, { backgroundColor: colors.background }]}>
-        {/* Main Video Feed — rendered FIRST so the header naturally paints on top.
-            The feed uses flex: 1 and is offset by headerHeight via contentContainerStyle. */}
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
         <VideoErrorBoundary>
           {feedMode === 'grid' ? (
             <VideoGridFeed
@@ -1400,6 +1414,7 @@ export default function VideosScreen(): React.ReactElement {
               onAdFeedback={handleAdFeedback}
               onScroll={handleFeedScroll}
               headerHeight={headerHeight > 0 ? headerHeight : undefined}
+              bottomInset={feedBottomInset + 72}
               emptyTitle={emptyState.title}
               emptySubtitle={emptyState.subtitle}
               testID="video-grid-feed"
@@ -1427,6 +1442,7 @@ export default function VideosScreen(): React.ReactElement {
               isDataSaver={isDataSaverMode}
               cellularTrim={cellularTrim}
               headerHeight={headerHeight > 0 ? headerHeight : undefined}
+              bottomInset={feedBottomInset}
               feedKey={isSearchMode ? `search:${searchQuery.trim()}` : activeTab}
               emptyTitle={emptyState.title}
               emptySubtitle={emptyState.subtitle}
@@ -1518,9 +1534,13 @@ export default function VideosScreen(): React.ReactElement {
             </View>
           </View>
 
-          {/* Tab Row - 2026: Animated pill tabs with icons + AI curation chip */}
           <View style={styles.tabRow}>
-            <View style={styles.tabContainer}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.tabScroll}
+              contentContainerStyle={styles.tabContainer}
+            >
               <AnimatedTabPill
                 tab="following"
                 isActive={activeTab === 'following'}
@@ -1542,7 +1562,7 @@ export default function VideosScreen(): React.ReactElement {
                 label="Trending"
                 icon={trendingIcon}
               />
-            </View>
+            </ScrollView>
 
             {/* 2026: AI Curated indicator + Live viewer count + Subscribe chip */}
             <View style={styles.tabMeta}>
@@ -1560,8 +1580,8 @@ export default function VideosScreen(): React.ReactElement {
                   accessibilityHint="Opens Video Premium subscription screen"
                   hitSlop={6}
                 >
-                  <Crown size={10} color="#FFFFFF" strokeWidth={2.5} />
-                  <Text style={styles.subscribeChipText}>Subscribe</Text>
+                  <Crown size={10} color={colors.onWarning} strokeWidth={2.5} />
+                  <Text style={[styles.subscribeChipText, { color: colors.onWarning }]}>Subscribe</Text>
                 </Pressable>
               )}
             </View>
@@ -1601,25 +1621,19 @@ export default function VideosScreen(): React.ReactElement {
         />
 
       {(ui.showFullPlayer || selectedGridVideo) && currentVideoData && (
-        <VideoPlayer
-          videoSource={currentVideoData.videoUrl}
-          videoDetails={currentVideoData}
+        <FullPlayerWrapper
+          video={currentVideoData}
           onClose={handleCloseFullPlayer}
-          onLike={() => handleLike(currentVideoData)}
-          onShare={() => handleShare(currentVideoData)}
-          isLiked={likedVideoIds.has(currentVideoData.id)}
-          autoPlay={true}
-          loop={false}
-          testID="full-video-player"
+          onLike={handleLike}
+          onShare={handleShare}
         />
       )}
 
-      {/* Mini Player — isolated from 250ms progress re-renders */}
       {ui.showMiniPlayer && (
         <MiniPlayerWrapper
           onClose={closeMiniPlayer}
           onExpand={expandMiniPlayer}
-          bottomOffset={insets.bottom + SPACING.lg}
+          bottomOffset={feedBottomInset + SPACING.md}
         />
       )}
 
@@ -1655,11 +1669,10 @@ export default function VideosScreen(): React.ReactElement {
         testID="video-options-sheet"
       />
 
-      {/* Floating Action Button */}
       <FloatingActionButton
         actions={fabActions}
         position="bottom-right"
-        bottomOffset={SPACING.md + 4}
+        bottomOffset={feedBottomInset + SPACING.md + 4}
         onExpandedChange={setFabExpanded}
         defaultExpanded={fabExpanded}
         translateY={fabTranslateY}
@@ -1725,8 +1738,7 @@ export default function VideosScreen(): React.ReactElement {
             testID="ad-feedback-modal"
           />
         )}
-      </View>
-    </GestureHandlerRootView>
+    </View>
   );
 }
 
@@ -1735,9 +1747,6 @@ export default function VideosScreen(): React.ReactElement {
 // ============================================================================
 
 const styles = StyleSheet.create({
-  gestureRoot: {
-    flex: 1,
-  },
   container: {
     flex: 1,
   },
@@ -1793,13 +1802,15 @@ const styles = StyleSheet.create({
   tabRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: SPACING.xs,
     zIndex: 1,
+  },
+  tabScroll: {
+    flexShrink: 1,
   },
   tabContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexShrink: 1,
     gap: SPACING.xs,
   },
   tabPill: {
@@ -1834,6 +1845,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
+    minHeight: 36,
     paddingHorizontal: SPACING.sm,
     paddingVertical: 4,
     borderRadius: RADIUS.full,
@@ -1841,7 +1853,6 @@ const styles = StyleSheet.create({
   subscribeChipText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: 9,
-    color: '#FFFFFF',
     letterSpacing: 0.3,
     textTransform: 'uppercase',
   },

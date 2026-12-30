@@ -410,7 +410,10 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
             <Text
               allowFontScaling
               maxFontSizeMultiplier={FONT_SCALE.button}
-              style={[styles.subscribePillText, { color: colors.primaryText }]}
+              style={[
+                styles.subscribePillText,
+                { color: accent === colors.warning ? colors.onWarning : colors.primaryText },
+              ]}
             >
               Subscribe
             </Text>

@@ -1,33 +1,13 @@
 /**
- * VideoFeedItem Component - 2026 Industry Standard
- * Individual video item for the vertical feed with next-gen interactions
- * 
- * 2026 Standards Applied:
- * - Creator Economy: Tip/gift buttons, verified badges, collaboration labels
- * - Content Safety: Age rating badges, sensitivity shields
- * - Engagement Metrics: Watch time indicator, engagement score
- * - Advanced Haptics: Contextual haptic language per action type
- * - Ambient Design: Dynamic gradient based on video content
- * - WCAG 2.2 AAA: Enhanced semantic roles, reduced motion support
- * - Micro-interactions: Particle burst on like, confetti on milestones
- * - AI Enhancement: Caption toggle, auto-translate indicator
- * 
- * @example
- * ```tsx
- * <VideoFeedItem
- *   video={videoData}
- *   index={0}
- *   itemHeight={screenHeight}
- *   isActive={true}
- *   onLike={handleLike}
- * />
- * ```
+ * Individual vertical video feed item with gesture controls, adaptive preloading, and playback recovery.
  */
 
 import React, {
+  forwardRef,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useRef,
   useState,
   useMemo,
@@ -43,6 +23,7 @@ import {
 } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withSpring,
@@ -58,9 +39,14 @@ import {
   GestureDetector,
 } from 'react-native-gesture-handler';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { computeSideActionsLayout, BOTTOM_INFO_CLEARANCE } from './sideActionsLayout';
+import {
+  computeSideActionsLayout,
+  BOTTOM_INFO_CLEARANCE,
+  SEEK_HIT_AREA_HEIGHT,
+} from './sideActionsLayout';
 import { YouTubeFeedPlayer, type YouTubeFeedPlayerHandle } from './YouTubeFeedPlayer';
 import { extractYouTubeVideoId, getYouTubeWatchUrl } from '@/utils/youtube-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Heart,
@@ -73,7 +59,6 @@ import {
   Volume2,
   VolumeX,
   RotateCcw,
-  BadgeCheck,
   Shield,
   Clock,
   ExternalLink,
@@ -121,6 +106,8 @@ export interface VideoFeedItemProps {
   video: Video;
   /** Index in the feed */
   index: number;
+  /** Width of this item (measured from container to support tablet rails) */
+  itemWidth?: number;
   /** Height of this item */
   itemHeight: number;
   /** Whether this video is currently active (should play) */
@@ -181,13 +168,19 @@ export const formatDuration = (seconds: number = 0): string => {
 // ============================================================================
 
 /** Heart burst animation for double-tap like */
-const HeartBurst = memo(({ visible, x, y }: { visible: boolean; x: number; y: number }) => {
+const HeartBurst = memo(({ visible, x, y, reducedMotion }: { visible: boolean; x: number; y: number; reducedMotion: boolean }) => {
   const scale = useSharedValue(0);
   const opacity = useSharedValue(0);
   const translateY = useSharedValue(0);
 
   useEffect(() => {
     if (visible) {
+      if (reducedMotion) {
+        scale.value = 1;
+        opacity.value = 1;
+        translateY.value = 0;
+        return;
+      }
       scale.value = withSequence(
         withSpring(1.2, { damping: 8, stiffness: 300 }),
         withDelay(200, withSpring(0.9, { damping: 15 })),
@@ -202,15 +195,16 @@ const HeartBurst = memo(({ visible, x, y }: { visible: boolean; x: number; y: nu
         withDelay(400, withTiming(-30, { duration: 400 }))
       );
     }
-  }, [visible, scale, opacity, translateY]);
+    return () => {
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+      cancelAnimation(translateY);
+    };
+  }, [visible, reducedMotion, scale, opacity, translateY]);
 
-  // Separate transform/opacity from layout - avoids Reanimated conflict warning
-  const transformStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }, { translateY: translateY.value }],
-  }));
-
-  const opacityStyle = useAnimatedStyle(() => ({
+  const animatedStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
+    transform: [{ scale: scale.value }, { translateY: translateY.value }],
   }));
 
   if (!visible) return null;
@@ -220,13 +214,11 @@ const HeartBurst = memo(({ visible, x, y }: { visible: boolean; x: number; y: nu
       style={[
         styles.heartBurst,
         { left: x - 40, top: y - 40 },
-        opacityStyle,
+        animatedStyle,
       ]}
       pointerEvents="none"
     >
-      <Animated.View style={transformStyle}>
-        <Heart size={80} color="#FF2D55" fill="#FF2D55" />
-      </Animated.View>
+      <Heart size={80} color="#FF2D55" fill="#FF2D55" />
     </Animated.View>
   );
 });
@@ -234,29 +226,31 @@ const HeartBurst = memo(({ visible, x, y }: { visible: boolean; x: number; y: nu
 HeartBurst.displayName = 'HeartBurst';
 
 /** Seek indicator for double-tap seek */
-const SeekIndicator = memo(({ 
-  visible, 
-  side, 
-  amount 
-}: { 
-  visible: boolean; 
-  side: 'left' | 'right'; 
+const SeekIndicator = memo(({
+  visible,
+  side,
+  amount,
+  containerWidth,
+  reducedMotion,
+}: {
+  visible: boolean;
+  side: 'left' | 'right';
   amount: number;
+  containerWidth: number;
+  reducedMotion: boolean;
 }) => {
-  const { width: screenWidth } = useWindowDimensions();
   if (!visible) return null;
 
-  // Use wrapper View for layout animation to avoid transform conflict
   return (
     <Animated.View
       style={[
         styles.seekIndicator,
         side === 'left'
-          ? { left: screenWidth * 0.15 }
-          : { right: screenWidth * 0.15 },
+          ? { left: containerWidth * 0.15 }
+          : { right: containerWidth * 0.15 },
       ]}
-      entering={FadeIn.duration(150)}
-      exiting={FadeOut.duration(200)}
+      entering={reducedMotion ? undefined : FadeIn.duration(150)}
+      exiting={reducedMotion ? undefined : FadeOut.duration(200)}
     >
       <View style={[styles.seekBubble, { backgroundColor: withAlpha('#000000', 0.7) }]}>
         <View style={side === 'right' ? { transform: [{ scaleX: -1 }] } : undefined}>
@@ -289,6 +283,8 @@ const VideoProgressBar = memo(({
   duration,
   currentTime,
   isVisible,
+  containerWidth,
+  reducedMotion,
   bottomInset = 0,
   onSeek,
   onScrubStart,
@@ -299,18 +295,19 @@ const VideoProgressBar = memo(({
   duration: number;
   currentTime: number;
   isVisible: boolean;
+  containerWidth: number;
+  reducedMotion: boolean;
   bottomInset?: number;
   onSeek?: (time: number) => void;
   onScrubStart?: () => void;
   onScrubEnd?: () => void;
 }) => {
   const { colors } = useTheme();
-  const { width: screenWidth } = useWindowDimensions();
-  const screenWidthSV = useSharedValue(Math.max(1, screenWidth));
+  const screenWidthSV = useSharedValue(Math.max(1, containerWidth));
 
   useEffect(() => {
-    screenWidthSV.value = Math.max(1, screenWidth);
-  }, [screenWidth, screenWidthSV]);
+    screenWidthSV.value = Math.max(1, containerWidth);
+  }, [containerWidth, screenWidthSV]);
 
   // Shared values for smooth UI-thread animations
   const scrubProgress = useSharedValue(0);
@@ -333,16 +330,19 @@ const VideoProgressBar = memo(({
   const [scrubbing, setScrubbing] = useState(false);
   const [scrubSpeed, setScrubSpeed] = useState<string | null>(null);
 
-  // Sync progress from parent when NOT scrubbing
   useEffect(() => {
     if (!isScrubbing.value) {
-      scrubProgress.value = withTiming(progress * 100, { duration: 200 });
+      scrubProgress.value = reducedMotion
+        ? progress * 100
+        : withTiming(progress * 100, { duration: 200 });
     }
-  }, [progress, isScrubbing, scrubProgress]);
+  }, [progress, reducedMotion, isScrubbing, scrubProgress]);
 
   useEffect(() => {
-    bufferAnim.value = withTiming(bufferProgress * 100, { duration: 200 });
-  }, [bufferProgress, bufferAnim]);
+    bufferAnim.value = reducedMotion
+      ? bufferProgress * 100
+      : withTiming(bufferProgress * 100, { duration: 200 });
+  }, [bufferProgress, reducedMotion, bufferAnim]);
 
   // Callbacks bridged to JS thread from gesture worklets
   const updateDisplayTime = useCallback((pct: number) => {
@@ -530,7 +530,29 @@ const VideoProgressBar = memo(({
 
       {/* Interactive progress bar with gesture */}
       <GestureDetector gesture={panGesture}>
-        <Animated.View style={styles.progressHitArea}>
+        <Animated.View
+          style={styles.progressHitArea}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Video progress"
+          accessibilityValue={{
+            min: 0,
+            max: Math.max(0, Math.round(duration)),
+            now: Math.max(0, Math.round(scrubbing ? displayTime : currentTime)),
+            text: `${formatDuration(scrubbing ? displayTime : currentTime)} of ${formatDuration(duration)}`,
+          }}
+          accessibilityActions={[
+            { name: 'increment', label: `Seek forward ${SEEK_AMOUNT} seconds` },
+            { name: 'decrement', label: `Seek backward ${SEEK_AMOUNT} seconds` },
+          ]}
+          onAccessibilityAction={(event) => {
+            if (duration <= 0) return;
+            const delta = event.nativeEvent.actionName === 'increment' ? SEEK_AMOUNT : -SEEK_AMOUNT;
+            onScrubStart?.();
+            onSeek?.(Math.max(0, Math.min(duration, currentTime + delta)));
+            onScrubEnd?.();
+          }}
+        >
           <Animated.View style={[styles.progressBarTrack, barTrackStyle]}>
             <View style={[styles.progressTrackBg, { backgroundColor: withAlpha('#FFFFFF', 0.3) }]}>
               <Animated.View style={[styles.bufferFill, bufferFillStyle, { backgroundColor: withAlpha('#FFFFFF', 0.5) }]} />
@@ -556,6 +578,345 @@ const VideoProgressBar = memo(({
 
 VideoProgressBar.displayName = 'VideoProgressBar';
 
+interface NativeFeedVideoHandle {
+  play: () => void;
+  pause: () => void;
+  seekTo: (seconds: number) => void;
+  setMuted: (muted: boolean) => void;
+  retry: () => Promise<boolean>;
+}
+
+interface NativeFeedVideoProps {
+  videoId: string;
+  videoSource: string;
+  shouldLoad: boolean;
+  isActive: boolean;
+  isMuted: boolean;
+  isDataSaver: boolean;
+  onReady: (duration: number) => void;
+  onPlayingChange: (playing: boolean) => void;
+  onBufferingChange: (buffering: boolean) => void;
+  onProgress: (currentTime: number, duration: number) => void;
+  onBeforeRecovery?: () => void;
+  onError: () => void;
+  isPlaying: boolean;
+  isUserPaused: () => boolean;
+}
+
+const MAX_TIMEOUT_RETRIES = 2;
+const MAX_URL_RETRIES = 1;
+
+const NativeFeedVideo = forwardRef<NativeFeedVideoHandle, NativeFeedVideoProps>(
+  function NativeFeedVideo(
+    {
+      videoId,
+      videoSource,
+      shouldLoad,
+      isActive,
+      isMuted,
+      isDataSaver,
+      onReady,
+      onPlayingChange,
+      onBufferingChange,
+      onProgress,
+      onBeforeRecovery,
+      onError,
+      isPlaying,
+      isUserPaused,
+    },
+    ref,
+  ) {
+    const isMountedRef = useRef(true);
+    const loadGenerationRef = useRef(0);
+    const shouldLoadRef = useRef(shouldLoad);
+    const isActiveRef = useRef(isActive);
+    const isDataSaverRef = useRef(isDataSaver);
+    const isPlayerReadyRef = useRef(false);
+    const loadedSourceRef = useRef<string | null>(null);
+    const timeoutRetryCountRef = useRef(0);
+    const urlRetryCountRef = useRef(0);
+    const isRecoveryInFlightRef = useRef(false);
+    const callbacksRef = useRef({
+      onReady,
+      onPlayingChange,
+      onBufferingChange,
+      onProgress,
+      onBeforeRecovery,
+      onError,
+      isUserPaused,
+    });
+
+    useEffect(() => {
+      callbacksRef.current = {
+        onReady,
+        onPlayingChange,
+        onBufferingChange,
+        onProgress,
+        onBeforeRecovery,
+        onError,
+        isUserPaused,
+      };
+      shouldLoadRef.current = shouldLoad;
+      isActiveRef.current = isActive;
+      isDataSaverRef.current = isDataSaver;
+    }, [onReady, onPlayingChange, onBufferingChange, onProgress, onBeforeRecovery, onError, isUserPaused, shouldLoad, isActive, isDataSaver]);
+
+    const player = useVideoPlayer(null, (playerInstance) => {
+      try {
+        playerInstance.loop = false;
+        playerInstance.muted = isMuted;
+        playerInstance.volume = isMuted ? 0 : 1;
+      } catch (error) {
+        if (__DEV__) console.warn('[VideoFeedItem] Error configuring player:', error);
+      }
+    });
+
+    const safePlayerCall = useCallback(
+      <T,>(fn: () => T, fallback?: T): T | undefined => {
+        if (!player || !isMountedRef.current) return fallback;
+        try {
+          return fn();
+        } catch (error) {
+          if (__DEV__) console.warn('[VideoFeedItem] Player call failed:', error);
+          return fallback;
+        }
+      },
+      [player],
+    );
+
+    useEffect(() => {
+      isMountedRef.current = true;
+      return () => {
+        isMountedRef.current = false;
+      };
+    }, []);
+
+    useEffect(() => {
+      timeoutRetryCountRef.current = 0;
+      urlRetryCountRef.current = 0;
+      isRecoveryInFlightRef.current = false;
+    }, [videoId, videoSource]);
+
+    useEffect(() => {
+      if (!player) return;
+      const desired = shouldLoad ? videoSource : null;
+      if (loadedSourceRef.current === desired) return;
+      loadedSourceRef.current = desired;
+      loadGenerationRef.current += 1;
+      const gen = loadGenerationRef.current;
+      isPlayerReadyRef.current = false;
+      (async () => {
+        try {
+          await player.replaceAsync(desired);
+        } catch (error) {
+          if (gen === loadGenerationRef.current) {
+            loadedSourceRef.current = null;
+          }
+          if (__DEV__) console.warn('[VideoFeedItem] Source load failed:', error);
+        }
+      })();
+    }, [player, shouldLoad, videoSource, videoId]);
+
+    useEffect(() => {
+      safePlayerCall(() => {
+        if (player) {
+          player.muted = isMuted;
+          player.volume = isMuted ? 0 : 1;
+        }
+      });
+    }, [isMuted, player, safePlayerCall]);
+
+    useEffect(() => {
+      if (!player) return;
+
+      let statusSub: { remove: () => void } | null = null;
+      let playingSub: { remove: () => void } | null = null;
+
+      try {
+        statusSub = player.addListener('statusChange', (event) => {
+          if (!isMountedRef.current) return;
+          const cbs = callbacksRef.current;
+
+          if (event.status === 'readyToPlay') {
+            isPlayerReadyRef.current = true;
+            timeoutRetryCountRef.current = 0;
+            urlRetryCountRef.current = 0;
+            isRecoveryInFlightRef.current = false;
+            const dur = (() => {
+              try { return player.duration || 0; } catch { return 0; }
+            })();
+            cbs.onReady(dur);
+            if (isActiveRef.current && !isDataSaverRef.current && !cbs.isUserPaused()) {
+              safePlayerCall(() => player.play());
+              cbs.onPlayingChange(true);
+            }
+          } else if (event.status === 'loading') {
+            cbs.onBufferingChange(true);
+          } else if (event.status === 'idle') {
+            isPlayerReadyRef.current = false;
+          } else if (event.status === 'error') {
+            isPlayerReadyRef.current = false;
+            cbs.onBufferingChange(false);
+            const rawError = (event as { error?: { message?: string } | string }).error;
+            const errorMessage = typeof rawError === 'object' && rawError?.message
+              ? rawError.message
+              : typeof rawError === 'string'
+                ? rawError
+                : 'Unknown error';
+            if (__DEV__) console.warn(`[VideoFeedItem] Player error for ${videoId}:`, errorMessage);
+            if (!shouldLoadRef.current || isRecoveryInFlightRef.current) return;
+            isRecoveryInFlightRef.current = true;
+            const gen = loadGenerationRef.current;
+            cbs.onBeforeRecovery?.();
+
+            (async () => {
+              try {
+                const net = await NetInfo.fetch();
+                if (!isMountedRef.current || gen !== loadGenerationRef.current) return;
+                if (net.isConnected === false) {
+                  cbs.onError();
+                  return;
+                }
+
+                const normalized = errorMessage.toLowerCase();
+                const isTimeoutError =
+                  normalized.includes('sockettimeoutexception') ||
+                  normalized.includes('timed out') ||
+                  normalized.includes('timeout') ||
+                  normalized.includes('etimedout') ||
+                  normalized.includes('econnreset');
+
+                if (isTimeoutError && timeoutRetryCountRef.current < MAX_TIMEOUT_RETRIES) {
+                  timeoutRetryCountRef.current += 1;
+                  const backoffMs = timeoutRetryCountRef.current === 1 ? 300 : 900;
+                  await new Promise((resolve) => setTimeout(resolve, backoffMs));
+                  if (!isMountedRef.current || gen !== loadGenerationRef.current) return;
+                  if (player && shouldLoadRef.current) {
+                    cbs.onBufferingChange(true);
+                    await player.replaceAsync(videoSource);
+                    return;
+                  }
+                }
+
+                if (urlRetryCountRef.current < MAX_URL_RETRIES) {
+                  urlRetryCountRef.current += 1;
+                  const fresh = await videoApi.refreshVideoUrl(videoId);
+                  if (!isMountedRef.current || gen !== loadGenerationRef.current) return;
+                  if (fresh?.videoUrl && player && shouldLoadRef.current) {
+                    cbs.onBufferingChange(true);
+                    await player.replaceAsync(fresh.videoUrl);
+                    return;
+                  }
+                }
+
+                if (isMountedRef.current && gen === loadGenerationRef.current) cbs.onError();
+              } catch (recoveryError) {
+                if (__DEV__) console.warn(`[VideoFeedItem] Recovery failed for ${videoId}:`, recoveryError);
+                if (isMountedRef.current && gen === loadGenerationRef.current) cbs.onError();
+              } finally {
+                if (gen === loadGenerationRef.current) {
+                  isRecoveryInFlightRef.current = false;
+                }
+              }
+            })();
+          }
+        });
+
+        playingSub = player.addListener('playingChange', (event) => {
+          if (isMountedRef.current) {
+            callbacksRef.current.onPlayingChange(event.isPlaying);
+          }
+        });
+      } catch (error) {
+        if (__DEV__) console.warn('[VideoFeedItem] Failed to add listeners:', error);
+      }
+
+      return () => {
+        try {
+          statusSub?.remove();
+          playingSub?.remove();
+        } catch (cleanupError) {
+          if (__DEV__) console.warn('[VideoFeedItem] Listener cleanup failed:', cleanupError);
+        }
+      };
+    }, [player, videoId, videoSource, safePlayerCall]);
+
+    useEffect(() => {
+      if (!player || !isActive || !isPlaying) return;
+      const interval = setInterval(() => {
+        if (!isMountedRef.current) {
+          clearInterval(interval);
+          return;
+        }
+        try {
+          const nextTime = player.currentTime;
+          const nextDuration = player.duration;
+          if (nextTime !== undefined && nextDuration) {
+            callbacksRef.current.onProgress(nextTime, nextDuration);
+          }
+        } catch {
+          clearInterval(interval);
+        }
+      }, 250);
+      return () => clearInterval(interval);
+    }, [player, isActive, isPlaying]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        play: () => {
+          if (isPlayerReadyRef.current) {
+            safePlayerCall(() => player?.play());
+          }
+        },
+        pause: () => safePlayerCall(() => player?.pause()),
+        seekTo: (seconds: number) => {
+          safePlayerCall(() => {
+            if (player) player.currentTime = seconds;
+          });
+        },
+        setMuted: (muted: boolean) => {
+          safePlayerCall(() => {
+            if (player) {
+              player.muted = muted;
+              player.volume = muted ? 0 : 1;
+            }
+          });
+        },
+        retry: async () => {
+          isPlayerReadyRef.current = false;
+          timeoutRetryCountRef.current = 0;
+          urlRetryCountRef.current = 0;
+          isRecoveryInFlightRef.current = false;
+          if (!player) return false;
+          const gen = loadGenerationRef.current;
+          try {
+            const fresh = await videoApi.refreshVideoUrl(videoId);
+            if (!isMountedRef.current || gen !== loadGenerationRef.current) return false;
+            const freshUrl = fresh?.videoUrl || videoSource;
+            if (!freshUrl) return false;
+            await player.replaceAsync(freshUrl);
+            return isMountedRef.current && gen === loadGenerationRef.current;
+          } catch (retryError) {
+            if (__DEV__) console.warn(`[VideoFeedItem] Manual retry failed for ${videoId}:`, retryError);
+            return false;
+          }
+        },
+      }),
+      [player, videoId, videoSource, safePlayerCall],
+    );
+
+    return (
+      <VideoView
+        player={player}
+        style={styles.video}
+        contentFit="cover"
+        nativeControls={false}
+      />
+    );
+  },
+);
+
 // ============================================================================
 // MAIN COMPONENT
 // ============================================================================
@@ -563,6 +924,7 @@ VideoProgressBar.displayName = 'VideoProgressBar';
 function VideoFeedItemComponent({
   video,
   index,
+  itemWidth,
   itemHeight,
   isActive,
   shouldLoad = true,
@@ -582,23 +944,20 @@ function VideoFeedItemComponent({
   testID,
 }: VideoFeedItemProps): React.ReactElement {
   const { colors } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { width: screenWidth } = useWindowDimensions();
+  const resolvedWidth = itemWidth && itemWidth > 0 ? itemWidth : screenWidth;
 
-  // Use stable action refs from store - avoids subscribing to state changes
-  // Actions are stable functions that never change, so getState() is safe
   const toggleMute = useVideoFeedStore((s) => s.toggleMute);
   const setPlayerStatus = useVideoFeedStore((s) => s.setPlayerStatus);
   const setProgress = useVideoFeedStore((s) => s.setProgress);
   const markPreloaded = useVideoFeedStore((s) => s.markPreloaded);
   const markPreloadFailed = useVideoFeedStore((s) => s.markPreloadFailed);
 
-  // Per-item store subscriptions — returns primitive boolean, only re-renders
-  // this specific item when its liked/bookmarked state actually changes
   const isLiked = useVideoFeedStore(state => state.likedVideoIds.has(video.id));
   const isBookmarked = useVideoFeedStore(state => state.bookmarkedVideoIds.has(video.id));
 
-  // Follow state — single instance per rendered item (not per child component)
-  const { data: followStatus } = useFollowStatus(video.userId);
+  const { data: followStatus } = useFollowStatus(video.isSponsored ? undefined : video.userId);
   const creatorIsFollowing = followStatus?.isFollowing ?? false;
   const followMutation = useFollowCreator();
   const unfollowMutation = useUnfollowCreator();
@@ -618,40 +977,30 @@ function VideoFeedItemComponent({
   const [thumbnailUrl, setThumbnailUrl] = useState(video.thumbnail);
   const [youtubeUserRequestedPlay, setYoutubeUserRequestedPlay] = useState(false);
   const youtubePlayerRef = useRef<YouTubeFeedPlayerHandle | null>(null);
+  const nativePlayerRef = useRef<NativeFeedVideoHandle | null>(null);
   const durationRef = useRef(duration);
+  const currentTimeRef = useRef(currentTime);
+  const resumeTimeRef = useRef(0);
   useEffect(() => { durationRef.current = duration; }, [duration]);
-  
-  // Heart burst state
+  useEffect(() => { currentTimeRef.current = currentTime; }, [currentTime]);
+
   const [showHeartBurst, setShowHeartBurst] = useState(false);
   const [heartPosition, setHeartPosition] = useState({ x: 0, y: 0 });
-  
-  // Seek indicator state
+
   const [showSeekIndicator, setShowSeekIndicator] = useState(false);
   const [seekSide, setSeekSide] = useState<'left' | 'right'>('left');
   const [seekAmount, setSeekAmount] = useState(0);
 
-  // Refs
   const lastTapRef = useRef<number>(0);
   const wasDoubleTapRef = useRef(false);
-  // Guards play/pause when a UI button (mute, like, etc.) was tapped inside the gesture area
   const buttonTappedRef = useRef(false);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const thumbnailFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seekHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accumulatedSeekRef = useRef(0);
   const isMountedRef = useRef(true);
-  // Playback recovery refs
-  // 1) Retry transient transport timeouts with same source
-  // 2) Retry once with fresh signed URL fallback
-  const timeoutRetryCountRef = useRef(0);
-  const isRecoveryInFlightRef = useRef(false);
-  const MAX_TIMEOUT_RETRIES = 2;
-  const urlRetryCountRef = useRef(0);
-  const MAX_URL_RETRIES = 1;
-
-  // Scrub state — gates progress interval so it doesn't overwrite scrub position
   const isScrubbingRef = useRef(false);
 
-  // Telemetry refs — all tracking state in refs to avoid re-renders at 250ms
   const telemetryRef = useRef({
     impressionSent: false,
     milestones: { '3s': false, '25pct': false, '50pct': false, '75pct': false, '100pct': false },
@@ -661,22 +1010,13 @@ function VideoFeedItemComponent({
     lastProgressPct: 0,
   });
 
-  // Animation values
   const scale = useSharedValue(1);
   const thumbnailOpacity = useSharedValue(1);
   const likeScale = useSharedValue(1);
   const bookmarkScale = useSharedValue(1);
   const playButtonScale = useSharedValue(1);
 
-  // ============================================================================
-  // VIDEO PLAYER
-  // ============================================================================
-
-  // Track whether onVideoEnd has fired for this play session (prevents repeat triggers)
   const hasEndedRef = useRef(false);
-
-  // Tracks explicit user pause intent so a late `readyToPlay` event (e.g. after a
-  // buffering stall or replaceAsync recovery) does not override a manual pause.
   const userPausedRef = useRef(false);
 
   const videoSource = useMemo(() => {
@@ -689,35 +1029,8 @@ function VideoFeedItemComponent({
     [videoSource],
   );
   const isYouTube = Boolean(youtubeVideoId);
-  const nativeVideoSource = isYouTube ? null : videoSource;
   const shouldMountYouTube = isYouTube && isActive && (!isDataSaver || youtubeUserRequestedPlay);
 
-  // Created SOURCELESS — the load-window effect below attaches/detaches the
-  // source. windowSize keeps ~5 items mounted, but only items inside the
-  // computeShouldLoad window may hold a buffering native player.
-  const player = useVideoPlayer(null, (playerInstance) => {
-    try {
-      playerInstance.loop = false; // No auto-loop — feed controls advancement
-      playerInstance.muted = isMuted;
-      playerInstance.volume = isMuted ? 0 : 1;
-    } catch (error) {
-      if (__DEV__) console.warn('[VideoFeedItem] Error configuring player:', error);
-    }
-  });
-
-  // Tracks shouldLoad inside event listeners/recovery without stale closures
-  const shouldLoadRef = useRef(shouldLoad);
-  useEffect(() => { shouldLoadRef.current = shouldLoad; }, [shouldLoad]);
-
-  // The source we last commanded onto the player via the load window (recovery
-  // may swap in a refreshed signed URL behind this — that's fine, unloading
-  // compares against null and reloading compares against the prop-derived URL).
-  const loadedSourceRef = useRef<string | null>(null);
-
-  // Track player readiness — prevents play() calls before player is ready
-  const isPlayerReadyRef = useRef(false);
-
-  // Ref to track isActive inside event listeners without stale closures
   const isActiveRef = useRef(isActive);
   const indexRef = useRef(index);
   const activeVideoIdRef = useRef<string | null>(null);
@@ -725,9 +1038,6 @@ function VideoFeedItemComponent({
   useEffect(() => { isActiveRef.current = isActive; }, [isActive]);
   useEffect(() => { indexRef.current = index; }, [index]);
 
-  // Tracks one-shot UI timeouts (heart burst, seek indicator, deferred tap) so
-  // they can be cleared on unmount — prevents setState-after-unmount when the
-  // feed recycles this item shortly after an interaction.
   const pendingTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const scheduleTimeout = useCallback((fn: () => void, ms: number) => {
     const id = setTimeout(() => {
@@ -738,7 +1048,6 @@ function VideoFeedItemComponent({
     return id;
   }, []);
 
-  // Track mounted state
   useEffect(() => {
     isMountedRef.current = true;
     const timeouts = pendingTimeoutsRef.current;
@@ -748,66 +1057,67 @@ function VideoFeedItemComponent({
         clearTimeout(thumbnailFadeTimerRef.current);
         thumbnailFadeTimerRef.current = null;
       }
+      if (seekHideTimerRef.current) {
+        clearTimeout(seekHideTimerRef.current);
+        seekHideTimerRef.current = null;
+      }
       timeouts.forEach((id) => clearTimeout(id));
       timeouts.clear();
+      cancelAnimation(scale);
+      cancelAnimation(thumbnailOpacity);
+      cancelAnimation(likeScale);
+      cancelAnimation(bookmarkScale);
+      cancelAnimation(playButtonScale);
     };
-  }, []);
+  }, [scale, thumbnailOpacity, likeScale, bookmarkScale, playButtonScale]);
 
+  const prevVideoKeyRef = useRef(`${video.id}|${videoSource ?? ''}`);
   useEffect(() => {
-    timeoutRetryCountRef.current = 0;
-    urlRetryCountRef.current = 0;
-    isRecoveryInFlightRef.current = false;
+    const nextKey = `${video.id}|${videoSource ?? ''}`;
+    if (prevVideoKeyRef.current === nextKey) return;
+    prevVideoKeyRef.current = nextKey;
+    hasEndedRef.current = false;
+    userPausedRef.current = false;
+    resumeTimeRef.current = 0;
+    accumulatedSeekRef.current = 0;
+    if (seekHideTimerRef.current) {
+      clearTimeout(seekHideTimerRef.current);
+      seekHideTimerRef.current = null;
+    }
+    setDuration(video.duration || 0);
+    setCurrentTime(0);
+    setThumbnailUrl(video.thumbnail);
+    setIsPlaying(false);
+    setShowControls(false);
+    setShowHeartBurst(false);
+    setShowSeekIndicator(false);
     setYoutubeUserRequestedPlay(false);
     setHasError(false);
     setIsBuffering(false);
-  }, [video.id, videoSource]);
+    thumbnailOpacity.value = 1;
+  }, [video.id, videoSource, video.duration, video.thumbnail, thumbnailOpacity]);
 
   useEffect(() => {
-    if (!player) return;
-    const desired = shouldLoad ? nativeVideoSource : null;
-    if (loadedSourceRef.current === desired) return;
-    loadedSourceRef.current = desired;
-    if (desired === null) {
-      isPlayerReadyRef.current = false;
-    }
-    (async () => {
-      try {
-        await player.replaceAsync(desired);
-      } catch (error) {
-        loadedSourceRef.current = null;
-        if (__DEV__) console.warn('[VideoFeedItem] Source load failed:', error);
-      }
-    })();
-  }, [player, shouldLoad, nativeVideoSource]);
-
-  // Safe player method wrapper to prevent calls on released objects
-  const safePlayerCall = useCallback(<T,>(fn: () => T, fallback?: T): T | undefined => {
-    if (!player || !isMountedRef.current) return fallback;
-    try {
-      return fn();
-    } catch (error) {
-      if (__DEV__) console.warn('VideoFeedItem: Player call failed (likely released):', error);
-      return fallback;
-    }
-  }, [player]);
-
-  // ============================================================================
-  // EFFECTS
-  // ============================================================================
-
-  useEffect(() => {
+    let cancelled = false;
     const loadThumbnail = async () => {
-      if (!video.thumbnail && video.videoUrl) {
+      if (video.thumbnail) {
+        if (!cancelled) setThumbnailUrl(video.thumbnail);
+        return;
+      }
+      if (video.videoUrl) {
         const generated = await getBestThumbnailUrl({
           thumbnailUrl: video.thumbnail,
           videoUrl: video.videoUrl,
         });
-        if (isMountedRef.current) {
+        if (!cancelled && isMountedRef.current) {
           setThumbnailUrl(generated || getPlaceholderImage('video'));
         }
       }
     };
     loadThumbnail();
+    return () => {
+      cancelled = true;
+    };
   }, [video.thumbnail, video.videoUrl]);
 
   useEffect(() => {
@@ -849,14 +1159,8 @@ function VideoFeedItemComponent({
         return;
       }
 
-      if (!player) return;
-
       if (!isDataSaver && !userPausedRef.current) {
-        if (isPlayerReadyRef.current) {
-          safePlayerCall(() => player.play());
-          setIsPlaying(true);
-          setPlayerStatus('playing');
-        }
+        nativePlayerRef.current?.play();
 
         if (thumbnailFadeTimerRef.current) {
           clearTimeout(thumbnailFadeTimerRef.current);
@@ -864,7 +1168,7 @@ function VideoFeedItemComponent({
         thumbnailFadeTimerRef.current = setTimeout(() => {
           thumbnailFadeTimerRef.current = null;
           if (isMountedRef.current && isActiveRef.current) {
-            thumbnailOpacity.value = withTiming(0, { duration: 300 });
+            thumbnailOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 300 });
           }
         }, 200);
       }
@@ -878,7 +1182,6 @@ function VideoFeedItemComponent({
       if (t.viewportEnterTime > 0) {
         const dwellMs = Date.now() - t.viewportEnterTime;
         telemetry.track({ videoId: video.id, eventType: 'dwell', videoIndex: indexRef.current, payload: { dwellMs } });
-
         if (!t.milestones['3s']) {
           telemetry.track({ videoId: video.id, eventType: 'skip', videoIndex: indexRef.current, payload: { dwellMs } });
         }
@@ -890,176 +1193,21 @@ function VideoFeedItemComponent({
         youtubePlayerRef.current?.pause();
         setIsBuffering(false);
         setYoutubeUserRequestedPlay(false);
-      } else if (player) {
-        safePlayerCall(() => player.pause());
+      } else {
+        nativePlayerRef.current?.pause();
       }
       setIsPlaying(false);
-
-      thumbnailOpacity.value = withTiming(1, { duration: 200 });
+      thumbnailOpacity.value = reducedMotion ? 1 : withTiming(1, { duration: 200 });
     }
-  }, [isActive, player, videoSource, isYouTube, video.id, thumbnailOpacity, setPlayerStatus, safePlayerCall, isDataSaver]);
+  }, [isActive, videoSource, isYouTube, video.id, reducedMotion, thumbnailOpacity, setPlayerStatus, isDataSaver]);
 
   useEffect(() => {
     if (isYouTube) {
       youtubePlayerRef.current?.setMuted(isMuted);
-      return;
+    } else {
+      nativePlayerRef.current?.setMuted(isMuted);
     }
-    safePlayerCall(() => {
-      if (player) {
-        player.muted = isMuted;
-        player.volume = isMuted ? 0 : 1;
-      }
-    });
-  }, [isMuted, isYouTube, player, safePlayerCall]);
-
-  useEffect(() => {
-    if (isYouTube || !player || !isMountedRef.current) return;
-
-    let statusSub: { remove: () => void } | null = null;
-    let playingSub: { remove: () => void } | null = null;
-
-    try {
-      statusSub = player.addListener('statusChange', (event) => {
-        if (!isMountedRef.current) return;
-
-        if (event.status === 'readyToPlay') {
-          isPlayerReadyRef.current = true;
-          setIsBuffering(false);
-          setHasError(false);
-          timeoutRetryCountRef.current = 0;
-          urlRetryCountRef.current = 0;
-          isRecoveryInFlightRef.current = false;
-          // Truthful preload bookkeeping — recorded from a real player event,
-          // not speculatively marked by the feed.
-          markPreloaded(video.id);
-          try {
-            if (player.duration) {
-              setDuration(player.duration);
-            }
-          } catch {
-            // Player may be released
-          }
-          // 2026: Auto-play when player becomes ready and this item is active.
-          // Data saver: skip auto-play — user must tap play manually.
-          // userPausedRef guard: don't override an explicit user pause when a
-          // late readyToPlay arrives after a buffering stall / URL recovery.
-          if (isActiveRef.current && !isDataSaver && !userPausedRef.current) {
-            safePlayerCall(() => player.play());
-            setIsPlaying(true);
-            setPlayerStatus('playing');
-          }
-        } else if (event.status === 'loading') {
-          setIsBuffering(true);
-        } else if (event.status === 'idle') {
-          isPlayerReadyRef.current = false;
-        } else if (event.status === 'error') {
-          isPlayerReadyRef.current = false;
-          setIsBuffering(false);
-          const rawError = (event as any).error;
-          const errorMessage = typeof rawError?.message === 'string'
-            ? rawError.message
-            : typeof rawError === 'string'
-              ? rawError
-              : 'Unknown error';
-          if (__DEV__) console.warn(`[VideoFeedItem] Player error for video ${video.id}:`, rawError || 'Unknown error');
-          markPreloadFailed(video.id);
-
-          // No recovery for an item outside the load window — its source is
-          // being released anyway; retrying would just re-buffer a hidden item.
-          if (!shouldLoadRef.current) {
-            return;
-          }
-
-          // Ignore duplicate error callbacks while one recovery path is active
-          if (isRecoveryInFlightRef.current) {
-            return;
-          }
-
-          isRecoveryInFlightRef.current = true;
-
-          (async () => {
-            try {
-              // Offline: don't run the backoff/URL-refresh loop against a dead
-              // network — surface the error UI immediately; the retry button
-              // (and a later load-window change) can recover once online.
-              const net = await NetInfo.fetch();
-              if (net.isConnected === false) {
-                if (isMountedRef.current) {
-                  setHasError(true);
-                }
-                return;
-              }
-
-              const normalized = errorMessage.toLowerCase();
-              const isTimeoutError =
-                normalized.includes('sockettimeoutexception') ||
-                normalized.includes('timed out') ||
-                normalized.includes('timeout') ||
-                normalized.includes('etimedout') ||
-                normalized.includes('econnreset');
-
-              // First: retry same source for transient transport timeouts
-              if (isTimeoutError && timeoutRetryCountRef.current < MAX_TIMEOUT_RETRIES && videoSource) {
-                timeoutRetryCountRef.current += 1;
-                const attempt = timeoutRetryCountRef.current;
-                const backoffMs = attempt === 1 ? 300 : 900;
-                await new Promise((resolve) => setTimeout(resolve, backoffMs));
-
-                if (isMountedRef.current && player && shouldLoadRef.current) {
-                  if (__DEV__) {
-                    console.log(`[VideoFeedItem] Timeout retry ${attempt}/${MAX_TIMEOUT_RETRIES} for video ${video.id}`);
-                  }
-                  setIsBuffering(true);
-                  setHasError(false);
-                  await player.replaceAsync(videoSource);
-                  return;
-                }
-              }
-
-              // Fallback: refresh signed URL once
-              if (urlRetryCountRef.current < MAX_URL_RETRIES) {
-                urlRetryCountRef.current += 1;
-                const fresh = await videoApi.refreshVideoUrl(video.id);
-                if (fresh && fresh.videoUrl && isMountedRef.current && player && shouldLoadRef.current) {
-                  if (__DEV__) console.log(`[VideoFeedItem] Retrying video ${video.id} with fresh URL`);
-                  setIsBuffering(true);
-                  setHasError(false);
-                  await player.replaceAsync(fresh.videoUrl);
-                  return;
-                }
-              }
-
-              if (isMountedRef.current) {
-                setHasError(true);
-              }
-            } catch {
-              if (isMountedRef.current) {
-                setHasError(true);
-              }
-            } finally {
-              isRecoveryInFlightRef.current = false;
-            }
-          })();
-        }
-      });
-
-      playingSub = player.addListener('playingChange', (event) => {
-        if (!isMountedRef.current) return;
-        setIsPlaying(event.isPlaying);
-      });
-    } catch (error) {
-      if (__DEV__) console.warn('VideoFeedItem: Failed to add player listeners:', error);
-    }
-
-    return () => {
-      try {
-        statusSub?.remove();
-        playingSub?.remove();
-      } catch {
-        // Listeners may already be removed
-      }
-    };
-  }, [isYouTube, player, video.id, videoSource, isDataSaver, safePlayerCall, setPlayerStatus, markPreloaded, markPreloadFailed]);
+  }, [isMuted, isYouTube]);
 
   const recordPlaybackProgress = useCallback((nextTime: number, nextDuration: number) => {
     if (isScrubbingRef.current || !nextDuration || nextDuration <= 0) return;
@@ -1100,28 +1248,48 @@ function VideoFeedItemComponent({
     }
   }, [onVideoEnd, setProgress, video]);
 
-  useEffect(() => {
-    if (isYouTube || !player || !isActive || !isPlaying || !isMountedRef.current) return;
+  const isUserPaused = useCallback(() => userPausedRef.current, []);
 
-    const interval = setInterval(() => {
-      if (!isMountedRef.current) {
-        clearInterval(interval);
-        return;
-      }
+  const handleNativeReady = useCallback((dur: number) => {
+    if (!isMountedRef.current) return;
+    setIsBuffering(false);
+    setHasError(false);
+    if (dur > 0) setDuration(dur);
+    markPreloaded(video.id);
+    if (resumeTimeRef.current > 0.5 && dur > 1 && resumeTimeRef.current < dur - 1) {
+      nativePlayerRef.current?.seekTo(resumeTimeRef.current);
+      setCurrentTime(resumeTimeRef.current);
+      resumeTimeRef.current = 0;
+    }
+    if (isActiveRef.current && !isDataSaver && !userPausedRef.current) {
+      setPlayerStatus('playing');
+      thumbnailOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 250 });
+    }
+  }, [isDataSaver, markPreloaded, reducedMotion, setPlayerStatus, thumbnailOpacity, video.id]);
 
-      try {
-        const nextTime = player.currentTime;
-        const nextDuration = player.duration;
-        if (nextTime !== undefined && nextDuration) {
-          recordPlaybackProgress(nextTime, nextDuration);
-        }
-      } catch {
-        clearInterval(interval);
-      }
-    }, 250);
+  const handleNativePlayingChange = useCallback((playing: boolean) => {
+    if (!isMountedRef.current) return;
+    setIsPlaying(playing);
+    if (playing) {
+      setIsBuffering(false);
+      setHasError(false);
+      thumbnailOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 250 });
+    }
+  }, [reducedMotion, thumbnailOpacity]);
 
-    return () => clearInterval(interval);
-  }, [isYouTube, player, isActive, isPlaying, recordPlaybackProgress]);
+  const handleNativeBufferingChange = useCallback((buffering: boolean) => {
+    if (!isMountedRef.current) return;
+    setIsBuffering(buffering);
+  }, []);
+
+  const handleNativeError = useCallback(() => {
+    if (!isMountedRef.current) return;
+    resumeTimeRef.current = currentTimeRef.current;
+    setIsBuffering(false);
+    setIsPlaying(false);
+    setHasError(true);
+    markPreloadFailed(video.id);
+  }, [markPreloadFailed, video.id]);
 
   // Auto-hide controls
   useEffect(() => {
@@ -1141,21 +1309,21 @@ function VideoFeedItemComponent({
   // HANDLERS
   // ============================================================================
 
-  // Progress bar scrub handlers — seek player and gate interval updates
   const handleSeek = useCallback((time: number) => {
+    buttonTappedRef.current = true;
     if (!isMountedRef.current || duration <= 0) return;
     const clampedTime = Math.max(0, Math.min(time, duration));
+    if (clampedTime < duration - 0.5) hasEndedRef.current = false;
     if (isYouTube) {
       youtubePlayerRef.current?.seekTo(clampedTime);
-      setCurrentTime(clampedTime);
-      return;
+    } else {
+      nativePlayerRef.current?.seekTo(clampedTime);
     }
-    if (!player) return;
-    safePlayerCall(() => { player.currentTime = clampedTime; });
     setCurrentTime(clampedTime);
-  }, [isYouTube, player, duration, safePlayerCall]);
+  }, [isYouTube, duration]);
 
   const handleScrubStart = useCallback(() => {
+    buttonTappedRef.current = true;
     isScrubbingRef.current = true;
   }, []);
 
@@ -1192,9 +1360,11 @@ function VideoFeedItemComponent({
         userPausedRef.current = true;
         youtubePlayerRef.current?.pause();
         setIsPlaying(false);
-        playButtonScale.value = withSpring(1.1, { damping: 10 }, () => {
-          playButtonScale.value = withSpring(1);
-        });
+        if (!reducedMotion) {
+          playButtonScale.value = withSpring(1.1, { damping: 10 }, (finished) => {
+            if (finished) playButtonScale.value = withSpring(1);
+          });
+        }
       } else {
         userPausedRef.current = false;
         setYoutubeUserRequestedPlay(true);
@@ -1206,41 +1376,40 @@ function VideoFeedItemComponent({
       return;
     }
 
-    if (!player) return;
-
     if (isPlaying) {
       userPausedRef.current = true;
-      safePlayerCall(() => player.pause());
+      nativePlayerRef.current?.pause();
       setIsPlaying(false);
-      playButtonScale.value = withSpring(1.1, { damping: 10 }, () => {
-        playButtonScale.value = withSpring(1);
-      });
+      if (!reducedMotion) {
+        playButtonScale.value = withSpring(1.1, { damping: 10 }, (finished) => {
+          if (finished) playButtonScale.value = withSpring(1);
+        });
+      }
     } else {
       userPausedRef.current = false;
-      safePlayerCall(() => player.play());
+      nativePlayerRef.current?.play();
       setIsPlaying(true);
     }
 
     setShowControls(true);
-  }, [isYouTube, shouldMountYouTube, player, isPlaying, playButtonScale, safePlayerCall]);
+  }, [isYouTube, shouldMountYouTube, isPlaying, reducedMotion, playButtonScale]);
 
   const handleDoubleTapLike = useCallback((x: number, y: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    
-    // Show heart burst animation
+
     setHeartPosition({ x, y });
     setShowHeartBurst(true);
     scheduleTimeout(() => setShowHeartBurst(false), 1000);
 
-    // Trigger like with video object
     onLike(video);
-    
-    // Animate like button
-    likeScale.value = withSequence(
-      withSpring(1.4, { damping: 8 }),
-      withSpring(1, { damping: 12 })
-    );
-  }, [onLike, likeScale, video, scheduleTimeout]);
+
+    if (!reducedMotion) {
+      likeScale.value = withSequence(
+        withSpring(1.4, { damping: 8 }),
+        withSpring(1, { damping: 12 })
+      );
+    }
+  }, [onLike, reducedMotion, likeScale, video, scheduleTimeout]);
 
   const handleDoubleTapSeek = useCallback((side: 'left' | 'right') => {
     if (!duration || !isMountedRef.current) return;
@@ -1249,14 +1418,12 @@ function VideoFeedItemComponent({
 
     const seekDirection = side === 'right' ? 1 : -1;
     const newTime = Math.max(0, Math.min(currentTime + SEEK_AMOUNT * seekDirection, duration));
+    if (newTime < duration - 0.5) hasEndedRef.current = false;
 
     if (isYouTube) {
       youtubePlayerRef.current?.seekTo(newTime);
     } else {
-      if (!player) return;
-      safePlayerCall(() => {
-        player.currentTime = newTime;
-      });
+      nativePlayerRef.current?.seekTo(newTime);
     }
     setCurrentTime(newTime);
 
@@ -1265,11 +1432,16 @@ function VideoFeedItemComponent({
     setSeekSide(side);
     setShowSeekIndicator(true);
 
-    scheduleTimeout(() => {
+    if (seekHideTimerRef.current) {
+      clearTimeout(seekHideTimerRef.current);
+    }
+    seekHideTimerRef.current = setTimeout(() => {
+      seekHideTimerRef.current = null;
+      if (!isMountedRef.current) return;
       accumulatedSeekRef.current = 0;
       setShowSeekIndicator(false);
     }, 600);
-  }, [isYouTube, player, duration, currentTime, safePlayerCall, scheduleTimeout]);
+  }, [isYouTube, duration, currentTime]);
 
   const handleYouTubeReady = useCallback((ytDuration: number) => {
     if (!isMountedRef.current) return;
@@ -1278,13 +1450,18 @@ function VideoFeedItemComponent({
     if (ytDuration > 0) setDuration(ytDuration);
     markPreloaded(video.id);
     youtubePlayerRef.current?.setMuted(isMuted);
+    if (resumeTimeRef.current > 0.5 && ytDuration > 1 && resumeTimeRef.current < ytDuration - 1) {
+      youtubePlayerRef.current?.seekTo(resumeTimeRef.current);
+      setCurrentTime(resumeTimeRef.current);
+      resumeTimeRef.current = 0;
+    }
     if (isActiveRef.current && (!isDataSaver || youtubeUserRequestedPlay) && !userPausedRef.current) {
       youtubePlayerRef.current?.play();
-      thumbnailOpacity.value = withTiming(0, { duration: 250 });
+      thumbnailOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 250 });
     } else {
       youtubePlayerRef.current?.pause();
     }
-  }, [isDataSaver, isMuted, markPreloaded, thumbnailOpacity, video.id, youtubeUserRequestedPlay]);
+  }, [isDataSaver, isMuted, markPreloaded, reducedMotion, thumbnailOpacity, video.id, youtubeUserRequestedPlay]);
 
   const handleYouTubePlayingChange = useCallback((playing: boolean) => {
     if (!isMountedRef.current) return;
@@ -1293,9 +1470,9 @@ function VideoFeedItemComponent({
       setIsBuffering(false);
       setHasError(false);
       setPlayerStatus('playing');
-      thumbnailOpacity.value = withTiming(0, { duration: 250 });
+      thumbnailOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 250 });
     }
-  }, [setPlayerStatus, thumbnailOpacity]);
+  }, [reducedMotion, setPlayerStatus, thumbnailOpacity]);
 
   const handleYouTubeBufferingChange = useCallback((buffering: boolean) => {
     if (!isMountedRef.current) return;
@@ -1314,6 +1491,7 @@ function VideoFeedItemComponent({
 
   const handleYouTubeError = useCallback(() => {
     if (!isMountedRef.current) return;
+    resumeTimeRef.current = currentTimeRef.current;
     setIsBuffering(false);
     setIsPlaying(false);
     setHasError(true);
@@ -1367,7 +1545,7 @@ function VideoFeedItemComponent({
     if (timeSinceLastTap < DOUBLE_TAP_DELAY) {
       wasDoubleTapRef.current = true;
       lastTapRef.current = 0;
-      const screenThird = screenWidth / 3;
+      const screenThird = resolvedWidth / 3;
 
       if (x < screenThird) {
         handleDoubleTapSeek('left');
@@ -1381,7 +1559,7 @@ function VideoFeedItemComponent({
 
     wasDoubleTapRef.current = false;
     lastTapRef.current = now;
-  }, [handleDoubleTapSeek, handleDoubleTapLike, screenWidth]);
+  }, [handleDoubleTapSeek, handleDoubleTapLike, resolvedWidth]);
 
   const handleTapEnd = useCallback(() => {
     if (wasDoubleTapRef.current) {
@@ -1424,13 +1602,13 @@ function VideoFeedItemComponent({
         .minDuration(LONG_PRESS_DURATION)
         .maxDistance(16)
         .onStart(() => {
-          scale.value = withSpring(0.95, { damping: 15 });
+          if (!reducedMotion) scale.value = withSpring(0.95, { damping: 15 });
           runOnJS(handleLongPress)();
         })
         .onEnd(() => {
-          scale.value = withSpring(1, { damping: 15 });
+          if (!reducedMotion) scale.value = withSpring(1, { damping: 15 });
         }),
-    [handleLongPress, scale]
+    [handleLongPress, reducedMotion, scale]
   );
 
   const nativeGesture = useMemo(() => Gesture.Native(), []);
@@ -1470,22 +1648,20 @@ function VideoFeedItemComponent({
 
   const progress = duration > 0 ? currentTime / duration : 0;
   const isLive = video.isLive ?? false;
+  const showCreatorAvatar = !video.isSponsored && Boolean(video.userId);
   const sideActionsLayout = computeSideActionsLayout(
     itemHeight,
     bottomInset,
-    Boolean(video.userId),
+    showCreatorAvatar,
+    video.isSponsored ? 1 : 5,
   );
 
   return (
-    <View style={{ height: itemHeight }}>
+    <View style={{ width: resolvedWidth, height: itemHeight }}>
       <GestureDetector gesture={composedGesture}>
         <Animated.View
           testID={testID}
-          style={[styles.container, { width: screenWidth, height: itemHeight }, containerStyle]}
-          accessible
-          accessibilityRole="button"
-          accessibilityLabel={`Video ${index + 1}: ${video.title || 'Untitled'}. ${formatViews(video.views || 0)} views. ${isLiked ? 'Liked' : 'Not liked'}. Double tap center to like, tap to play or pause.`}
-          accessibilityHint="Double tap sides to seek, long press for more options"
+          style={[styles.container, { width: resolvedWidth, height: itemHeight }, containerStyle]}
         >
           <View style={styles.videoLayer}>
             {isYouTube && youtubeVideoId ? (
@@ -1505,11 +1681,24 @@ function VideoFeedItemComponent({
               />
             ) : (
               videoSource && (
-                <VideoView
-                  player={player}
-                  style={styles.video}
-                  contentFit="cover"
-                  nativeControls={false}
+                <NativeFeedVideo
+                  ref={nativePlayerRef}
+                  videoId={video.id}
+                  videoSource={videoSource}
+                  shouldLoad={shouldLoad}
+                  isActive={isActive}
+                  isMuted={isMuted}
+                  isDataSaver={isDataSaver}
+                  isPlaying={isPlaying}
+                  isUserPaused={isUserPaused}
+                  onReady={handleNativeReady}
+                  onPlayingChange={handleNativePlayingChange}
+                  onBufferingChange={handleNativeBufferingChange}
+                  onProgress={recordPlaybackProgress}
+                  onBeforeRecovery={() => {
+                    resumeTimeRef.current = currentTimeRef.current;
+                  }}
+                  onError={handleNativeError}
                 />
               )
             )}
@@ -1546,11 +1735,17 @@ function VideoFeedItemComponent({
           )}
 
           {hasError && (
-            <Animated.View style={styles.errorContainer} entering={FadeIn}>
+            <Animated.View
+              style={styles.errorContainer}
+              entering={reducedMotion ? undefined : FadeIn}
+              accessibilityRole="alert"
+            >
               <Text style={styles.errorText}>Failed to load video</Text>
               <View style={styles.errorActions}>
                 <Pressable
                   style={styles.retryButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry loading video"
                   onPress={async () => {
                     buttonTappedRef.current = true;
                     setHasError(false);
@@ -1560,25 +1755,10 @@ function VideoFeedItemComponent({
                       youtubePlayerRef.current?.reload();
                       return;
                     }
-                    isPlayerReadyRef.current = false;
-                    timeoutRetryCountRef.current = 0;
-                    urlRetryCountRef.current = 0;
-                    isRecoveryInFlightRef.current = false;
-
-                    if (player) {
-                      try {
-                        const fresh = await videoApi.refreshVideoUrl(video.id);
-                        const freshUrl = fresh?.videoUrl || videoSource;
-                        if (freshUrl) {
-                          await player.replaceAsync(freshUrl);
-                        } else {
-                          setHasError(true);
-                          setIsBuffering(false);
-                        }
-                      } catch {
-                        setHasError(true);
-                        setIsBuffering(false);
-                      }
+                    const ok = await nativePlayerRef.current?.retry();
+                    if (!ok && isMountedRef.current) {
+                      setHasError(true);
+                      setIsBuffering(false);
                     }
                   }}
                 >
@@ -1603,23 +1783,47 @@ function VideoFeedItemComponent({
             </Animated.View>
           )}
 
-          {/* Center Play/Pause Button (shown when paused or controls visible) */}
           {(!isPlaying || showControls) && !isBuffering && !hasError && (
             <Animated.View
               style={styles.centerPlayButton}
-              entering={FadeIn.duration(150)}
-              exiting={FadeOut.duration(150)}
+              entering={reducedMotion ? undefined : FadeIn.duration(150)}
+              exiting={reducedMotion ? undefined : FadeOut.duration(150)}
             >
-              <Animated.View style={playButtonStyle}>
-                <View style={styles.playButtonBg}>
-                  {isPlaying ? (
-                    <Pause size={40} color="#FFFFFF" fill="#FFFFFF" />
-                  ) : (
-                    <Play size={40} color="#FFFFFF" fill="#FFFFFF" />
-                  )}
-                </View>
-              </Animated.View>
+              <Pressable
+                onPress={() => {
+                  buttonTappedRef.current = true;
+                  handlePlayPause();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={isPlaying ? 'Pause video' : 'Play video'}
+                accessibilityHint="Double tap to toggle playback"
+              >
+                <Animated.View style={playButtonStyle}>
+                  <View style={styles.playButtonBg}>
+                    {isPlaying ? (
+                      <Pause size={40} color="#FFFFFF" fill="#FFFFFF" />
+                    ) : (
+                      <Play size={40} color="#FFFFFF" fill="#FFFFFF" />
+                    )}
+                  </View>
+                </Animated.View>
+              </Pressable>
             </Animated.View>
+          )}
+
+          {screenReaderEnabled && isPlaying && !showControls && !isBuffering && !hasError && (
+            <Pressable
+              style={styles.centerPlayButton}
+              onPress={() => {
+                buttonTappedRef.current = true;
+                handlePlayPause();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Pause video"
+              accessibilityHint="Double tap to pause playback"
+            >
+              <View style={styles.srPlayButtonTarget} />
+            </Pressable>
           )}
 
           {/* Live Badge */}
@@ -1679,10 +1883,12 @@ function VideoFeedItemComponent({
                       isLiked ? Haptics.NotificationFeedbackType.Warning : Haptics.NotificationFeedbackType.Success
                     );
                     onLike(video);
-                    likeScale.value = withSequence(
-                      withSpring(1.4, { damping: 6, stiffness: 400 }),
-                      withSpring(1, { damping: 12 })
-                    );
+                    if (!reducedMotion) {
+                      likeScale.value = withSequence(
+                        withSpring(1.4, { damping: 6, stiffness: 400 }),
+                        withSpring(1, { damping: 12 })
+                      );
+                    }
                   }}
                   style={styles.actionButton}
                   accessibilityRole="button"
@@ -1723,10 +1929,12 @@ function VideoFeedItemComponent({
                     buttonTappedRef.current = true;
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
                     onBookmark(video);
-                    bookmarkScale.value = withSequence(
-                      withSpring(1.35, { damping: 6, stiffness: 400 }),
-                      withSpring(1, { damping: 12 })
-                    );
+                    if (!reducedMotion) {
+                      bookmarkScale.value = withSequence(
+                        withSpring(1.35, { damping: 6, stiffness: 400 }),
+                        withSpring(1, { damping: 12 })
+                      );
+                    }
                   }}
                   style={styles.actionButton}
                   accessibilityRole="button"
@@ -1768,10 +1976,9 @@ function VideoFeedItemComponent({
                     <Text style={styles.creatorName} numberOfLines={1}>
                       @{video.user?.firstName?.toLowerCase() || video.user?.lastName?.toLowerCase() || 'creator'}
                     </Text>
-                    <BadgeCheck size={14} color="#1DA1F2" fill="#1DA1F2" />
                   </View>
                   <View style={styles.engagementRow}>
-                    <Clock size={10} color={withAlpha('#FFFFFF', 0.5)} strokeWidth={2} />
+                    <Clock size={10} color={withAlpha('#FFFFFF', 0.78)} strokeWidth={2} />
                     <Text style={styles.engagementText}>
                       {formatViews(video.views || 0)} views
                     </Text>
@@ -1841,6 +2048,8 @@ function VideoFeedItemComponent({
             duration={duration}
             currentTime={currentTime}
             isVisible={isActive}
+            containerWidth={resolvedWidth}
+            reducedMotion={reducedMotion}
             bottomInset={bottomInset}
             onSeek={handleSeek}
             onScrubStart={handleScrubStart}
@@ -1848,10 +2057,21 @@ function VideoFeedItemComponent({
           />
 
           {/* Heart Burst Animation */}
-          <HeartBurst visible={showHeartBurst} x={heartPosition.x} y={heartPosition.y} />
+          <HeartBurst
+            visible={showHeartBurst}
+            x={heartPosition.x}
+            y={heartPosition.y}
+            reducedMotion={reducedMotion}
+          />
 
           {/* Seek Indicator */}
-          <SeekIndicator visible={showSeekIndicator} side={seekSide} amount={seekAmount} />
+          <SeekIndicator
+            visible={showSeekIndicator}
+            side={seekSide}
+            amount={seekAmount}
+            containerWidth={resolvedWidth}
+            reducedMotion={reducedMotion}
+          />
         </Animated.View>
       </GestureDetector>
     </View>
@@ -1939,6 +2159,10 @@ const styles = StyleSheet.create({
     backgroundColor: withAlpha('#000000', 0.5),
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  srPlayButtonTarget: {
+    width: 80,
+    height: 80,
   },
   liveBadge: {
     position: 'absolute',
@@ -2031,7 +2255,7 @@ const styles = StyleSheet.create({
   engagementText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: 10,
-    color: withAlpha('#FFFFFF', 0.5),
+    color: withAlpha('#FFFFFF', 0.78),
   },
   sponsoredBadge: {
     flexDirection: 'row',
@@ -2181,7 +2405,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   progressHitArea: {
-    height: 36,
+    height: SEEK_HIT_AREA_HEIGHT,
     justifyContent: 'flex-end',
   },
   progressBarTrack: {
@@ -2301,10 +2525,17 @@ function arePropsEqual(
     prevProps.video.isSponsored === nextProps.video.isSponsored &&
     prevProps.video.likes === nextProps.video.likes &&
     prevProps.video.commentsCount === nextProps.video.commentsCount &&
+    prevProps.video.userId === nextProps.video.userId &&
     prevProps.video.user?.avatar === nextProps.video.user?.avatar &&
+    prevProps.video.user?.firstName === nextProps.video.user?.firstName &&
+    prevProps.video.user?.lastName === nextProps.video.user?.lastName &&
+    prevProps.video.ctaText === nextProps.video.ctaText &&
+    prevProps.video.ctaUrl === nextProps.video.ctaUrl &&
+    prevProps.video.sponsorName === nextProps.video.sponsorName &&
     prevProps.isActive === nextProps.isActive &&
     prevProps.shouldLoad === nextProps.shouldLoad &&
     prevProps.isMuted === nextProps.isMuted &&
+    prevProps.itemWidth === nextProps.itemWidth &&
     prevProps.itemHeight === nextProps.itemHeight &&
     prevProps.screenReaderEnabled === nextProps.screenReaderEnabled &&
     prevProps.isDataSaver === nextProps.isDataSaver &&

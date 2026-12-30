@@ -26,12 +26,6 @@ jest.mock('expo-router', () => ({
   useFocusEffect: jest.fn(),
 }));
 
-// GestureHandlerRootView → passthrough (no native gesture system in jsdom).
-jest.mock('react-native-gesture-handler', () => ({
-  __esModule: true,
-  GestureHandlerRootView: ({ children }: { children?: React.ReactNode }) => children ?? null,
-}));
-
 jest.mock('@/services/videoHooks', () => {
   const infinite = () => ({
     data: { pages: [{ videos: [], nextPage: null }], pageParams: [1] },

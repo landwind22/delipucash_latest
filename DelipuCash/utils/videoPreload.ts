@@ -1,25 +1,19 @@
 /**
- * Video source-load window.
- *
- * The feed mounts ~5 screens of items (FlatList windowSize), but a mounted item
- * should NOT necessarily hold a loaded native player source — that's what made
- * "preloading" dishonest before: every mounted item buffered immediately while
- * the store's preload bookkeeping tracked nothing real.
- *
- * `computeShouldLoad` is the single policy for which items may attach their
- * video source:
- *  - the active item always loads;
- *  - manual data saver: ONLY the active item loads (neighbors stay sourceless —
- *    this is what makes data saver actually save data);
- *  - auto cellular trim: a narrower window (1 ahead / 0 behind) — softer than
- *    manual saver, autoplay is unaffected;
- *  - default: 2 ahead / 1 behind (the store's long-standing preload targets).
+ * Video source-load window policy for deciding which mounted feed items attach
+ * a native player source:
+ *  - active item always loads;
+ *  - manual data saver: active item only;
+ *  - auto cellular trim: 1 ahead / 0 behind;
+ *  - Android Wi-Fi cap: ANDROID_PRELOAD_AHEAD (1) / ANDROID_PRELOAD_BEHIND (0);
+ *  - default (iOS Wi-Fi): PRELOAD_AHEAD (2) / PRELOAD_BEHIND (1).
  */
 
 export const PRELOAD_AHEAD = 2;
 export const PRELOAD_BEHIND = 1;
 export const CELLULAR_PRELOAD_AHEAD = 1;
 export const CELLULAR_PRELOAD_BEHIND = 0;
+export const ANDROID_PRELOAD_AHEAD = 1;
+export const ANDROID_PRELOAD_BEHIND = 0;
 
 export interface ShouldLoadOptions {
   /** This item is the active (playing) one — always loads. */
