@@ -22,10 +22,10 @@ import {
   ScrollView,
   Modal,
   StyleSheet,
-  Keyboard,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from '@/utils/haptics';
 import {
@@ -92,26 +92,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   const [logicType, setLogicType] = useState<'all' | 'any'>(config?.logicType || 'all');
   const [showSourcePicker, setShowSourcePicker] = useState<number | null>(null);
   const [showOperatorPicker, setShowOperatorPicker] = useState<number | null>(null);
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
-
-  useEffect(() => {
-    if (!visible) {
-      setIsKeyboardVisible(false);
-      return;
-    }
-    const showSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => setIsKeyboardVisible(true),
-    );
-    const hideSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => setIsKeyboardVisible(false),
-    );
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, [visible]);
+  const isKeyboardVisible = useKeyboardVisible(visible);
 
   useEffect(() => {
     if (!visible) {

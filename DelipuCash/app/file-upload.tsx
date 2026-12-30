@@ -24,7 +24,7 @@ import {
 } from "@/utils/theme";
 import useUser from "@/utils/useUser";
 import { router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
@@ -429,7 +429,8 @@ export default function FileUploadScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { data: user, loading: userLoading } = useUser();
   const {
     data: rewardConfig,
@@ -908,7 +909,6 @@ export default function FileUploadScreen(): React.ReactElement {
           { backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' },
         ]}
       >
-        <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
@@ -927,7 +927,6 @@ export default function FileUploadScreen(): React.ReactElement {
           },
         ]}
       >
-        <StatusBar style={statusBarStyle} />
         <Text
           style={{
             fontSize: TYPOGRAPHY.fontSize.xl,
@@ -956,7 +955,6 @@ export default function FileUploadScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={[

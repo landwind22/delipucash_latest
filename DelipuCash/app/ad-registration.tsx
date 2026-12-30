@@ -20,7 +20,7 @@ import DateTimePicker, { type DateTimePickerEvent } from "@react-native-communit
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import { router, useFocusEffect } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
@@ -458,7 +458,8 @@ const GENDER_LABELS: Record<Gender, string> = {
 function AdRegistrationContent(): React.ReactElement {
   const reduceMotion = useReducedMotion();
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { data: user, loading: userLoading } = useUser();
   const isSubmittingRef = useRef(false);
   const uploadAbortRef = useRef<AbortController | null>(null);
@@ -1035,7 +1036,6 @@ function AdRegistrationContent(): React.ReactElement {
   if (userLoading) {
     return (
       <SafeAreaView style={[themedStyles.safeArea, { alignItems: "center", justifyContent: "center" }]} edges={['top', 'bottom']}>
-        <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
       </SafeAreaView>
     );
@@ -1050,7 +1050,6 @@ function AdRegistrationContent(): React.ReactElement {
         ]}
         edges={['top', 'bottom']}
       >
-        <StatusBar style={statusBarStyle} />
         <Text
           style={{
             fontFamily: TYPOGRAPHY.fontFamily.bold,
@@ -1079,7 +1078,6 @@ function AdRegistrationContent(): React.ReactElement {
 
   return (
     <SafeAreaView style={themedStyles.safeArea} edges={['top', 'bottom']}> 
-      <StatusBar style={statusBarStyle} />
       <KeyboardAvoidingView
         style={themedStyles.flex}
         behavior="padding"

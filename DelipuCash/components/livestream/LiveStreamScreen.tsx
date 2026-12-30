@@ -18,8 +18,8 @@ import {
   Platform,
   Modal,
 } from 'react-native';
-import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { Crown } from 'lucide-react-native';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { router, Href } from 'expo-router';
@@ -195,6 +195,11 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
       console.error('[LiveStream] Camera error:', error);
       Alert.alert('Camera Error', error);
     },
+  });
+
+  useStatusBar({
+    style: 'light',
+    enabled: Boolean(visible && hasPermission && hasAllPermissions && !draftState),
   });
 
   // Sync camera state with local state for UI compatibility
@@ -680,7 +685,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     // Camera view — the main recording/live screen
     content = (
       <SafeAreaView style={styles.safeArea}>
-        <StatusBar style="light" animated />
 
         <TouchableOpacity
           activeOpacity={1}

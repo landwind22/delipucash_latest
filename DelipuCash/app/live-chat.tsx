@@ -35,7 +35,7 @@ import {
 import Animated, {
   FadeIn,
 } from 'react-native-reanimated';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -330,7 +330,8 @@ ChatErrorState.displayName = 'ChatErrorState';
 // ---------------------------------------------------------------------------
 
 export default function LiveChatScreen() {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { showToast } = useToast();
   const { data: user } = useUser();
 
@@ -569,7 +570,6 @@ export default function LiveChatScreen() {
         style={[styles.container, { backgroundColor: colors.background }]}
         edges={['top', 'bottom']}
       >
-        <StatusBar style={statusBarStyle} />
         {headerBar(CHAT_STATUS_LABELS.CONFIG_ERROR)}
         <ChatErrorState
           errorKind="CONFIG_ERROR"
@@ -604,7 +604,6 @@ export default function LiveChatScreen() {
       style={[styles.container, { backgroundColor: colors.background }]}
       edges={['top', 'bottom']}
     >
-      <StatusBar style={statusBarStyle} />
 
       {/* Header */}
       <View

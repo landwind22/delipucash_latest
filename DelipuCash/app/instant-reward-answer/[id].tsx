@@ -39,7 +39,8 @@ import { SessionSummaryAd } from "@/components/ads/SessionSummaryAd";
 import { useQuizAdPlacement } from "@/hooks/useQuizAdPlacement";
 import { LinearGradient } from "expo-linear-gradient";
 import { Href, router, useLocalSearchParams } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import {
   AlertCircle,
     ArrowLeft,
@@ -153,7 +154,9 @@ const OptionItem = memo(function OptionItem({
 
 export default function InstantRewardAnswerScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
+  const isKeyboardVisible = useKeyboardVisible();
   const insets = useSafeAreaInsets();
 
   // Lock to portrait — quiz layouts are designed exclusively for portrait orientation
@@ -1057,7 +1060,6 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
   if (isLoading) {
     return (
       <View style={[styles.loadingContainer, { backgroundColor: colors.background }]}> 
-        <StatusBar style={statusBarStyle} />
         <RewardQuestionSkeleton />
       </View>
     );
@@ -1066,7 +1068,6 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
   if (error || !question) {
     return (
       <View style={[styles.loadingContainer, { backgroundColor: colors.background }]}> 
-        <StatusBar style={statusBarStyle} />
         <AlertCircle size={ICON_SIZE['5xl']} color={colors.error} strokeWidth={1.5} style={{ marginBottom: SPACING.md }} />
         <Text style={[styles.errorText, { color: colors.error }]}>Instant reward not found</Text>
         <View style={styles.errorActions}>
@@ -1079,7 +1080,6 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}> 
-      <StatusBar style={statusBarStyle} />
 
       <View
         style={[
@@ -1152,7 +1152,8 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
       {/* ── Content (animated for transitions) ── */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : isKeyboardVisible ? "padding" : undefined}
+        enabled={Platform.OS === "ios" || isKeyboardVisible}
         keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 60 : 0}
       >
       <Animated.View style={[{ flex: 1 }, transitionStyle]}>

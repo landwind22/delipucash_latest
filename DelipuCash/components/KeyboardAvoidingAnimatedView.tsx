@@ -42,7 +42,7 @@ const KeyboardAvoidingAnimatedViewComponent = forwardRef<
 >((props, ref) => {
   const {
     children,
-    behavior = Platform.OS === 'ios' ? 'padding' : 'height',
+    behavior = 'padding',
     keyboardVerticalOffset = 0,
     style,
     contentContainerStyle,

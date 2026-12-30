@@ -192,7 +192,7 @@ function GlobalSystemBars({ isDark }: { isDark: boolean }) {
     if (Platform.OS === 'android') {
       // SDK 54 edge-to-edge: translucency + background are system-managed.
       // Only style and visibility need JS control.
-      NavigationBar.setStyle(isDark ? 'light' : 'dark');
+      NavigationBar.setStyle(isDark ? 'dark' : 'light');
 
       if (isImmersiveRoute) {
         NavigationBar.setVisibilityAsync('hidden').catch(() => {});

@@ -47,7 +47,6 @@ import {
   Eye,
   LucideIcon,
 } from "lucide-react-native";
-import { StatusBar } from "expo-status-bar";
 import * as Haptics from "@/utils/haptics";
 import Animated, {
   FadeIn,
@@ -900,7 +899,7 @@ NotificationDetailContent.displayName = "NotificationDetailContent";
 
 export default function NotificationsScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, style: statusBarStyle } = useStatusBar();
+  const { colors } = useStatusBar();
   const { markNotificationsSeen } = usePushNotifications();
 
   // Zustand persisted filter (stable exported selectors)
@@ -1265,7 +1264,6 @@ export default function NotificationsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} animated />
 
       <FlatList
         data={flatData}

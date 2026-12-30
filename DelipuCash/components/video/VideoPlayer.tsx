@@ -38,7 +38,6 @@ import {
   useWindowDimensions,
   Animated,
   ActivityIndicator,
-  StatusBar,
   PanResponder,
   GestureResponderEvent,
   Pressable,
@@ -73,6 +72,7 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useReducedMotion } from '@/utils/accessibility';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import {
   useTheme,
   SPACING,
@@ -238,6 +238,7 @@ function VideoPlayerComponent({
   testID,
 }: VideoPlayerProps): React.ReactElement | null {
   const { colors } = useTheme();
+  useStatusBar({ hidden: true, enabled: Boolean(videoSource) });
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const screenWidthRef = useRef(screenWidth);
   const insets = useSafeAreaInsets();
@@ -940,7 +941,6 @@ function VideoPlayerComponent({
       navigationBarTranslucent
       testID={testID}
     >
-      <StatusBar hidden />
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         {/* Video View with Gesture Handler */}
         <View style={styles.videoContainer} {...panResponder.panHandlers}>

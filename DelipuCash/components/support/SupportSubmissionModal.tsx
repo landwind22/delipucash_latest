@@ -17,6 +17,7 @@ import { Star, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from '@/utils/haptics';
 import { useReducedMotion } from '@/utils/accessibility';
+import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import { useAuthStore } from '@/utils/auth/store';
 import {
   COMPONENT_SIZE,
@@ -76,6 +77,7 @@ export function SupportSubmissionModal({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
+  const isKeyboardVisible = useKeyboardVisible(visible);
   const { isTablet, modalMaxWidth } = useResponsiveLayout();
   const { showToast } = useToast();
   const userId = useAuthStore((s) => s.auth?.user?.id ?? 'anonymous');
@@ -256,6 +258,7 @@ export function SupportSubmissionModal({
       visible={visible}
       transparent
       statusBarTranslucent
+      navigationBarTranslucent
       animationType={reduceMotion ? 'none' : 'slide'}
       onRequestClose={handleClose}
       accessibilityViewIsModal
@@ -270,7 +273,8 @@ export function SupportSubmissionModal({
           importantForAccessibility="no"
         />
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior={Platform.OS === 'ios' ? 'padding' : isKeyboardVisible ? 'padding' : undefined}
+          enabled={Platform.OS === 'ios' || isKeyboardVisible}
           pointerEvents="box-none"
           style={styles.keyboardView}
         >

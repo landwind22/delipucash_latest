@@ -41,7 +41,7 @@ import { triggerHaptic } from "@/utils/quiz-utils";
 import { PostQuestionAdSlot } from "@/components/ads/PostQuestionAdSlot";
 import { useQuizAdPlacement } from "@/hooks/useQuizAdPlacement";
 import { Href, router, useLocalSearchParams } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   ArrowLeft,
   CheckCircle,
@@ -207,7 +207,8 @@ const CharCountIndicator = memo(function CharCountIndicator({
 export default function QuestionAnswerScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
   const questionId = id || "";
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const scrollRef = useRef<FlatList>(null);
   const submitDebounceRef = useRef(false);
@@ -584,7 +585,6 @@ export default function QuestionAnswerScreen(): React.ReactElement {
           { backgroundColor: colors.background },
         ]}
       >
-        <StatusBar style={statusBarStyle} />
         <AnswerQuestionSkeleton />
       </View>
     );
@@ -599,7 +599,6 @@ export default function QuestionAnswerScreen(): React.ReactElement {
           { backgroundColor: colors.background },
         ]}
       >
-        <StatusBar style={statusBarStyle} />
         <AnswerQuestionSkeleton />
       </View>
     );
@@ -614,7 +613,6 @@ export default function QuestionAnswerScreen(): React.ReactElement {
           { backgroundColor: colors.background },
         ]}
       >
-        <StatusBar style={statusBarStyle} />
         <AlertCircle
           size={ICON_SIZE['5xl']}
           color={colors.error}
@@ -664,7 +662,6 @@ export default function QuestionAnswerScreen(): React.ReactElement {
       behavior={Platform.OS === "ios" ? "padding" : undefined}
       keyboardVerticalOffset={0}
     >
-      <StatusBar style={statusBarStyle} />
 
       {/* ── Header ────────────────────────────────────────────────────── */}
       <View

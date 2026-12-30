@@ -46,7 +46,7 @@ import {
 } from "@/utils/theme";
 import useUser from "@/utils/useUser";
 import { router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   Award,
   CheckCircle2,
@@ -99,7 +99,8 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { data: user, loading: userLoading } = useUser();
   const createQuestion = useCreateRewardQuestion();
   const { showToast } = useToast();
@@ -470,7 +471,6 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   if (userLoading) {
     return (
       <View style={[styles.container, styles.accessDeniedContainer, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
@@ -479,7 +479,6 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   if (!isAdmin) {
     return (
       <View style={[styles.container, styles.accessDeniedContainer, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <Text style={[styles.accessDeniedTitle, { color: colors.text }]}>Access Denied</Text>
         <Text style={[styles.accessDeniedSubtitle, { color: colors.textMuted }]}>
           Only administrators and moderators can upload instant reward questions.
@@ -893,7 +892,6 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <KeyboardAvoidingView
         style={styles.flex}
         behavior="padding"

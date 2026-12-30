@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { router, useLocalSearchParams } from "expo-router";
 import { useStatusBar } from "@/hooks/useStatusBar";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import {
   Calendar,
   CheckCircle2,
@@ -324,7 +325,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showTimePicker, setShowTimePicker] = useState(false);
   const isReducedMotion = useReducedMotion();
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const isKeyboardVisible = useKeyboardVisible();
+  const wasKeyboardVisibleRef = useRef(false);
   const [isFileUploading, setIsFileUploading] = useState(false);
   const [draftRestored, setDraftRestored] = useState(false);
   
@@ -373,25 +375,11 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   }, [checkingAttempt, isPlaceholderData, isAttemptError, showSuccess, surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
 
   useEffect(() => {
-    const keyboardDidShowListener = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => {
-        setIsKeyboardVisible(true);
-        scheduleScrollToEnd(!isReducedMotion);
-      }
-    );
-    const keyboardDidHideListener = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => {
-        setIsKeyboardVisible(false);
-      }
-    );
-
-    return () => {
-      keyboardDidShowListener.remove();
-      keyboardDidHideListener.remove();
-    };
-  }, [isReducedMotion, scheduleScrollToEnd]);
+    if (isKeyboardVisible && !wasKeyboardVisibleRef.current) {
+      scheduleScrollToEnd(!isReducedMotion);
+    }
+    wasKeyboardVisibleRef.current = isKeyboardVisible;
+  }, [isKeyboardVisible, isReducedMotion, scheduleScrollToEnd]);
 
   const survey: SurveyDisplay | null = useMemo(() => {
     if (!surveyData) return null;

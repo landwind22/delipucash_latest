@@ -31,7 +31,7 @@ import {
   TextInput,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { router } from 'expo-router';
 import {
   ArrowLeft,
@@ -399,10 +399,10 @@ export function QuestionHeroCard({
  * Loading state for question detail screens — shimmer skeleton
  */
 export function QuestionDetailLoading() {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   return (
     <View style={[layoutStyles.centeredContainer, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <QuestionDetailSkeleton />
     </View>
   );
@@ -418,10 +418,10 @@ export function QuestionDetailError({
   message?: string;
   onRetry?: () => void;
 }) {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   return (
     <View style={[layoutStyles.centeredContainer, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <Text style={[layoutStyles.errorText, { color: colors.error }]}>{message}</Text>
       <View style={layoutStyles.errorActions}>
         {onRetry && (

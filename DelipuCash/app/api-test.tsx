@@ -17,7 +17,7 @@ import {
   SafeAreaView,
   Alert,
 } from "react-native";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import { useTheme } from "@/utils/theme";
 import { Redirect, router } from "expo-router";
 import { ArrowLeft, CheckCircle, XCircle, RefreshCw } from "lucide-react-native";
@@ -39,7 +39,8 @@ export default function ApiTestScreen() {
 }
 
 function ApiTestScreenContent() {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const [isLoading, setIsLoading] = useState(false);
   const [results, setResults] = useState<TestResult[]>([]);
   const [customEmail, setCustomEmail] = useState("");
@@ -110,7 +111,6 @@ function ApiTestScreenContent() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       
       {/* Header */}
       <View style={styles.header}>

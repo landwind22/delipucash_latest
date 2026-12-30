@@ -36,7 +36,7 @@ import {
 import useUser from "@/utils/useUser";
 import { LinearGradient } from "expo-linear-gradient";
 import { Href, router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import { ArrowLeft, CheckCircle2, Circle, Clock3, Lock, Plus, RefreshCcw, Trophy, Zap } from "lucide-react-native";
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -291,7 +291,8 @@ const UnansweredQuestionItem = memo(function UnansweredQuestionItem({
 });
 
 export default function InstantRewardQuestionsScreen(): React.ReactElement {
-  const { colors, isDark, statusBarStyle } = useTheme();
+  const { colors, isDark } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const { data: user } = useUser();
   const { isReady: authReady, isAuthenticated, auth } = useAuth();
@@ -927,7 +928,6 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}> 
-      <StatusBar style={statusBarStyle} />
       <View style={[styles.header, { paddingTop: insets.top + SPACING.sm }]}> 
         <Pressable
           style={[styles.iconButton, { backgroundColor: colors.secondary }]}

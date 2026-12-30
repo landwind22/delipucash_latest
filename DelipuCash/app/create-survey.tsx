@@ -30,6 +30,7 @@ import {
 } from 'react-native';
 import { useReducedMotion } from '@/utils/accessibility';
 import { useStatusBar } from '@/hooks/useStatusBar';
+import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import * as Haptics from '@/utils/haptics';
 import { useRouter, useLocalSearchParams, Href } from 'expo-router';
 import { useBuilderActions, useSurveyBuilderStore } from '@/store/SurveyBuilderStore';
@@ -131,22 +132,7 @@ const CreateSurveyScreen: React.FC = () => {
   const { colors } = useTheme();
   useStatusBar();
   const responsive = useResponsive();
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
-
-  useEffect(() => {
-    const showListener = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => setIsKeyboardVisible(true)
-    );
-    const hideListener = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => setIsKeyboardVisible(false)
-    );
-    return () => {
-      showListener.remove();
-      hideListener.remove();
-    };
-  }, []);
+  const isKeyboardVisible = useKeyboardVisible();
 
   // Auth & Subscription state
   const { isAuthenticated, isReady: authReady, auth } = useAuth();

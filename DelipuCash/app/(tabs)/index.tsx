@@ -51,7 +51,7 @@ import {
 } from "@/utils/theme";
 import useUser from "@/utils/useUser";
 import { Href, router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   Award,
   BarChart3,
@@ -109,7 +109,8 @@ interface SearchableItem {
  */
 export default function HomePage(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { data: user, refetch } = useUser();
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [searchOverlayVisible, setSearchOverlayVisible] = useState<boolean>(false);
@@ -345,7 +346,6 @@ export default function HomePage(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <ScrollView
         contentContainerStyle={[styles.scrollContent, { paddingTop: insets.top }]}
         refreshControl={
