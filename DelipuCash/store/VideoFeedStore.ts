@@ -224,13 +224,26 @@ export interface VideoFeedActions {
 let _doubleTapResetTimer: ReturnType<typeof setTimeout> | null = null;
 let _resetBeforeHydration = false;
 let _resetGeneration = 0;
+const CONFIRMED_ENGAGEMENT_TTL_MS = 60_000;
+let _engagementSeq = 0;
 const _pendingLikes = new Map<string, number>();
 const _pendingBookmarks = new Map<string, number>();
+const _latestLikeSeq = new Map<string, number>();
+const _latestBookmarkSeq = new Map<string, number>();
+const _confirmedLikes = new Map<string, { value: boolean; confirmedAt: number }>();
+const _confirmedBookmarks = new Map<string, { value: boolean; confirmedAt: number }>();
 
 export function beginEngagementMutation(kind: 'like' | 'bookmark', videoId: string): number {
   const map = kind === 'like' ? _pendingLikes : _pendingBookmarks;
+  const seqMap = kind === 'like' ? _latestLikeSeq : _latestBookmarkSeq;
   map.set(videoId, (map.get(videoId) ?? 0) + 1);
+  _engagementSeq += 1;
+  seqMap.set(videoId, _engagementSeq);
   return _resetGeneration;
+}
+
+export function getLatestEngagementSeq(kind: 'like' | 'bookmark', videoId: string): number {
+  return (kind === 'like' ? _latestLikeSeq : _latestBookmarkSeq).get(videoId) ?? 0;
 }
 
 export function endEngagementMutation(
@@ -250,6 +263,24 @@ export function endEngagementMutation(
 
 export function getEngagementMutationCount(kind: 'like' | 'bookmark', videoId: string): number {
   return (kind === 'like' ? _pendingLikes : _pendingBookmarks).get(videoId) ?? 0;
+}
+
+export function getTotalPendingEngagementCount(): number {
+  let total = 0;
+  for (const count of _pendingLikes.values()) total += count;
+  for (const count of _pendingBookmarks.values()) total += count;
+  return total;
+}
+
+export function confirmEngagementMutation(
+  kind: 'like' | 'bookmark',
+  videoId: string,
+  value: boolean,
+  generation: number = _resetGeneration,
+): void {
+  if (generation !== _resetGeneration) return;
+  const map = kind === 'like' ? _confirmedLikes : _confirmedBookmarks;
+  map.set(videoId, { value, confirmedAt: Date.now() });
 }
 
 export function getEngagementResetGeneration(): number {
@@ -322,6 +353,21 @@ const createInitialState = (): VideoFeedState => ({
   seenVideoIds: new Set<string>(),
 });
 
+function resolveAuthoritativeEngagement(
+  videoId: string,
+  cachedValue: boolean,
+  confirmedMap: Map<string, { value: boolean; confirmedAt: number }>,
+  now: number,
+): boolean {
+  const confirmed = confirmedMap.get(videoId);
+  if (!confirmed) return cachedValue;
+  if (cachedValue === confirmed.value || now - confirmed.confirmedAt > CONFIRMED_ENGAGEMENT_TTL_MS) {
+    confirmedMap.delete(videoId);
+    return cachedValue;
+  }
+  return confirmed.value;
+}
+
 function seedEngagementSets(
   videos: Video[],
   liked: Set<string>,
@@ -329,22 +375,30 @@ function seedEngagementSets(
 ): { likedVideoIds: Set<string>; bookmarkedVideoIds: Set<string>; changed: boolean } {
   const nextLiked = new Set(liked);
   const nextBookmarked = new Set(bookmarked);
+  const now = Date.now();
   let changed = false;
   for (const v of videos) {
     if (typeof v.isLiked === 'boolean' && !_pendingLikes.has(v.id)) {
-      if (v.isLiked && !nextLiked.has(v.id)) {
+      const targetLiked = resolveAuthoritativeEngagement(v.id, v.isLiked, _confirmedLikes, now);
+      if (targetLiked && !nextLiked.has(v.id)) {
         nextLiked.add(v.id);
         changed = true;
-      } else if (!v.isLiked && nextLiked.has(v.id)) {
+      } else if (!targetLiked && nextLiked.has(v.id)) {
         nextLiked.delete(v.id);
         changed = true;
       }
     }
     if (typeof v.isBookmarked === 'boolean' && !_pendingBookmarks.has(v.id)) {
-      if (v.isBookmarked && !nextBookmarked.has(v.id)) {
+      const targetBookmarked = resolveAuthoritativeEngagement(
+        v.id,
+        v.isBookmarked,
+        _confirmedBookmarks,
+        now,
+      );
+      if (targetBookmarked && !nextBookmarked.has(v.id)) {
         nextBookmarked.add(v.id);
         changed = true;
-      } else if (!v.isBookmarked && nextBookmarked.has(v.id)) {
+      } else if (!targetBookmarked && nextBookmarked.has(v.id)) {
         nextBookmarked.delete(v.id);
         changed = true;
       }
@@ -1111,6 +1165,10 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
       _resetGeneration += 1;
       _pendingLikes.clear();
       _pendingBookmarks.clear();
+      _latestLikeSeq.clear();
+      _latestBookmarkSeq.clear();
+      _confirmedLikes.clear();
+      _confirmedBookmarks.clear();
       set(createInitialState());
     },
   })),

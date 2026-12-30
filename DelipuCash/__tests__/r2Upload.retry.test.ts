@@ -292,4 +292,45 @@ describe('uploadVideoViaPresignedUrl — retry resilience', () => {
       jest.useRealTimers();
     }
   });
+
+  it('preserves HTTP 413 status on HTML presign response and fails fast in one attempt', async () => {
+    (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+      presignCount += 1;
+      return {
+        ok: false,
+        status: 413,
+        headers: { get: () => 'text/html' },
+        text: async () => '<html>Payload Too Large</html>',
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      };
+    });
+
+    const err = await uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'HTML413' })
+      .then(() => null)
+      .catch((e) => e as Error & { status?: number });
+
+    expect(err).not.toBeNull();
+    expect(err!.status).toBe(413);
+    expect(presignCount).toBe(1);
+    expect(MockXHR.instances).toHaveLength(0);
+  });
+
+  it('preserves HTTP 413 status on HTML validateUpload response', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 413,
+      headers: { get: () => 'text/html' },
+      text: async () => '<html>Payload Too Large</html>',
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+
+    const res = await validateUpload('u1', 999_999_999, 'huge.mp4', 'video/mp4');
+    expect(res.success).toBe(false);
+    expect(res.data.error).toBe('NETWORK_ERROR');
+    expect(res.status).toBe(413);
+  });
 });

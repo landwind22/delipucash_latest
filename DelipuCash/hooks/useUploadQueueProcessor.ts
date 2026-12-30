@@ -5,7 +5,8 @@
  * comes back online. Mount once in _layout.tsx.
  *
  * - Processes uploads sequentially (one at a time to avoid bandwidth contention)
- * - Max 3 retries per item; permanently failed items are discarded with toast
+ * - Automatic retry budget pauses at MAX_RETRIES while keeping recoverable records;
+ *   reconnect, app foreground, or user switch restarts the retry budget.
  * - Cross-user guard: skips uploads from a different userId
  * - Race condition guard: skips items already being processed
  *
@@ -23,6 +24,7 @@ import {
   uploadVideoViaPresignedUrl,
   uploadThumbnailViaPresignedUrl,
   finalizeVideoUploadOnly,
+  getFinalizePayload,
   isPermanentUploadError,
 } from '@/services/r2UploadService';
 
@@ -126,14 +128,7 @@ export function useUploadQueueProcessor() {
 
           if (upload.userId !== currentUserId) continue;
 
-          if (upload.retryCount >= MAX_RETRIES) {
-            useVideoStore.getState().removePendingUpload(upload.id);
-            showToastRef.current({
-              message: `Upload of "${upload.title}" failed after multiple attempts.`,
-              type: 'error',
-            });
-            continue;
-          }
+          if (upload.retryCount >= MAX_RETRIES) continue;
 
           processingRef.current.add(upload.id);
 
@@ -210,18 +205,17 @@ export function useUploadQueueProcessor() {
               continue;
             }
 
-            if (upload.retryCount + 1 >= MAX_RETRIES) {
-              useVideoStore.getState().removePendingUpload(upload.id);
-              showToastRef.current({
-                message: `Upload of "${upload.title}" failed after multiple attempts.`,
-                type: 'error',
-              });
-              continue;
-            }
-
-            const finalizePayload = (error as Error & { finalizePayload?: Record<string, unknown> })
-              ?.finalizePayload;
+            const finalizePayload = getFinalizePayload(error);
             useVideoStore.getState().incrementUploadRetry(upload.id, errorMsg, finalizePayload);
+            const updatedRetryCount =
+              useVideoStore.getState().pendingUploads.find((u) => u.id === upload.id)?.retryCount ??
+              upload.retryCount + 1;
+            if (updatedRetryCount >= MAX_RETRIES) {
+              showToastRef.current({
+                message: `Upload of "${upload.title}" paused after multiple attempts — will retry when connection improves.`,
+                type: 'warning',
+              });
+            }
           } finally {
             processingRef.current.delete(upload.id);
           }
@@ -238,8 +232,20 @@ export function useUploadQueueProcessor() {
       }
     };
 
+    let wasOnline = onlineManager.isOnline();
+    const restartRetryBudgetAndProcess = () => {
+      const uid = useAuthStore.getState().auth?.user?.id;
+      if (!uid || !onlineManager.isOnline()) return;
+      useVideoStore.getState().resetPendingUploadRetries(uid, processingRef.current);
+      void processQueue();
+    };
+
     const unsubscribeOnline = onlineManager.subscribe((isOnline) => {
-      if (isOnline) {
+      const reconnected = !wasOnline && isOnline;
+      wasOnline = isOnline;
+      if (reconnected) {
+        restartRetryBudgetAndProcess();
+      } else if (isOnline) {
         void processQueue();
       } else {
         clearRetryTimer();
@@ -261,22 +267,25 @@ export function useUploadQueueProcessor() {
     let previousUserId = useAuthStore.getState().auth?.user?.id ?? null;
     const unsubscribeAuth = useAuthStore.subscribe((state) => {
       const nextUserId = state.auth?.user?.id ?? null;
-      if (!previousUserId && nextUserId && onlineManager.isOnline()) {
-        void processQueue();
+      if (nextUserId && nextUserId !== previousUserId && onlineManager.isOnline()) {
+        restartRetryBudgetAndProcess();
       } else if (!nextUserId) {
         clearRetryTimer();
       }
       previousUserId = nextUserId;
     });
 
+    let previousAppState = AppState.currentState;
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && onlineManager.isOnline()) {
-        void processQueue();
+      const cameFromBackground = previousAppState === 'background' && nextState === 'active';
+      previousAppState = nextState;
+      if (cameFromBackground && onlineManager.isOnline()) {
+        restartRetryBudgetAndProcess();
       }
     });
 
     if (onlineManager.isOnline()) {
-      void processQueue();
+      restartRetryBudgetAndProcess();
     }
 
     return () => {

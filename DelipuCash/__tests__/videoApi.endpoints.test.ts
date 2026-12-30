@@ -482,4 +482,123 @@ describe('Phase 1 videoApi hardening', () => {
     expect(r.success).toBe(false);
     expect(mockSetAuth).toHaveBeenCalledWith(null);
   });
+
+  it('retries directly with an already-rotated token for the same user without calling silentRefresh', async () => {
+    let resolveFirst!: (value: MockResp) => void;
+    fetchMock()
+      .mockImplementationOnce(() => new Promise<MockResp>((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(resp({ data: video({ id: 'v-rot' }) }));
+
+    const promise = videoApi.getById('v-rot');
+    mockAuthState.token = 'already-rotated-token';
+    resolveFirst(resp({ message: 'Token expired' }, { ok: false, status: 401 }));
+
+    const r = await promise;
+    expect(r.success).toBe(true);
+    expect(r.data.id).toBe('v-rot');
+    expect(mockSilentRefresh).not.toHaveBeenCalled();
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+    expect(lastAuthHeader()).toBe('Bearer already-rotated-token');
+  });
+
+  it('safeFollowFetch retries directly with an already-rotated token for the same user', async () => {
+    let resolveFirst!: (value: MockResp) => void;
+    fetchMock()
+      .mockImplementationOnce(() => new Promise<MockResp>((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce(resp({ success: true, data: { isFollowing: true, notificationsEnabled: false } }));
+
+    const promise = videoApi.getFollowStatus('c1');
+    mockAuthState.token = 'follow-rotated-token';
+    resolveFirst(resp({ message: 'Token expired' }, { ok: false, status: 401 }));
+
+    const r = await promise;
+    expect(r.success).toBe(true);
+    expect(r.data.isFollowing).toBe(true);
+    expect(mockSilentRefresh).not.toHaveBeenCalled();
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+    expect(lastAuthHeader()).toBe('Bearer follow-rotated-token');
+  });
+
+  it('safeFollowFetch does not refresh or retry after user B signs in', async () => {
+    let resolveFirst!: (value: MockResp) => void;
+    fetchMock().mockImplementationOnce(
+      () => new Promise<MockResp>((resolve) => { resolveFirst = resolve; }),
+    );
+
+    const promise = videoApi.getFollowStatus('c1');
+    mockAuthState.userId = 'u2';
+    mockAuthState.token = 'user-b-token';
+    resolveFirst(resp({ message: 'Token expired' }, { ok: false, status: 401 }));
+
+    const r = await promise;
+    expect(r.success).toBe(false);
+    expect(mockSilentRefresh).not.toHaveBeenCalled();
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('unwraps getUserLimits { success, data: limits } envelope', async () => {
+    fetchMock().mockResolvedValueOnce(
+      resp({
+        success: true,
+        data: {
+          hasVideoPremium: true,
+          maxUploadSize: 524_288_000,
+          maxRecordingDuration: 1800,
+          maxLivestreamDuration: 7200,
+          maxUploadSizeFormatted: '500 MB',
+          maxRecordingDurationFormatted: '30 minutes',
+          maxLivestreamDurationFormatted: '2 hours',
+        },
+      }),
+    );
+
+    const r = await videoApi.getUserLimits('u1');
+    expect(r.success).toBe(true);
+    expect(r.data.hasVideoPremium).toBe(true);
+    expect(r.data.maxUploadSize).toBe(524_288_000);
+    expect(r.data.maxRecordingDuration).toBe(1800);
+  });
+
+  it('validateSession combines top-level valid with nested duration fields', async () => {
+    fetchMock().mockResolvedValueOnce(
+      resp({
+        success: true,
+        valid: false,
+        data: {
+          hasVideoPremium: false,
+          sessionType: 'recording',
+          currentDuration: 300,
+          maxDuration: 300,
+          remainingSeconds: 0,
+          isNearLimit: true,
+          limitReached: true,
+          upgradeRequired: true,
+          premiumMaxDuration: 1800,
+        },
+      }),
+    );
+
+    const r = await videoApi.validateSession({
+      userId: 'u1',
+      sessionType: 'recording',
+      currentDuration: 300,
+    });
+    expect(r.success).toBe(true);
+    expect(r.data.valid).toBe(false);
+    expect(r.data.limitReached).toBe(true);
+    expect(r.data.maxDuration).toBe(300);
+    expect(r.data.remainingSeconds).toBe(0);
+  });
+
+  it('fails closed when getUserLimits or validateSession returns a malformed envelope', async () => {
+    fetchMock()
+      .mockResolvedValueOnce(resp({ success: true }))
+      .mockResolvedValueOnce(resp({ success: true, data: { limitReached: false } }));
+
+    const limits = await videoApi.getUserLimits('u1');
+    const session = await videoApi.validateSession({ userId: 'u1', sessionType: 'recording' });
+
+    expect(limits.success).toBe(false);
+    expect(session.success).toBe(false);
+  });
 });

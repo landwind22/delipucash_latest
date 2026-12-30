@@ -259,6 +259,7 @@ export interface VideoActions {
   enqueuePendingUpload: (upload: Omit<PendingUpload, 'id' | 'retryCount' | 'createdAt'>) => void;
   removePendingUpload: (id: string) => void;
   incrementUploadRetry: (id: string, error?: string, finalizePayload?: Record<string, unknown>) => void;
+  resetPendingUploadRetries: (userId?: string, excludeIds?: ReadonlySet<string>) => void;
 
   // Error handling
   setError: (error: string | null) => void;
@@ -825,6 +826,20 @@ export const useVideoStore = create<VideoState & VideoActions>()(
                   ...(finalizePayload ? { finalizePayload } : {}),
                 }
               : u
+          ),
+        });
+      },
+
+      resetPendingUploadRetries: (userId, excludeIds) => {
+        const current = get().pendingUploads;
+        const shouldReset = (u: PendingUpload) =>
+          (userId !== undefined ? u.userId === userId : true) &&
+          !excludeIds?.has(u.id) &&
+          u.retryCount > 0;
+        if (!current.some(shouldReset)) return;
+        set({
+          pendingUploads: current.map((u) =>
+            shouldReset(u) ? { ...u, retryCount: 0 } : u,
           ),
         });
       },

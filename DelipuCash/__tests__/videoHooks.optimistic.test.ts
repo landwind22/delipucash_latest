@@ -16,12 +16,14 @@ import {
   makeVideoCacheUpdater,
   makeCommentCacheUpdater,
   useAddVideoComment,
+  useBookmarkVideo,
   useFollowCreator,
   useLikeVideo,
   useVideoFeedback,
   videoQueryKeys,
 } from '@/services/videoHooks';
 import { videoApi } from '@/services/videoApi';
+import { useVideoFeedStore } from '@/store/VideoFeedStore';
 
 const v = (id: string, extra: Record<string, unknown> = {}) =>
   ({ id, likes: 10, isLiked: false, isBookmarked: false, ...extra } as any);
@@ -332,5 +334,258 @@ describe('videoHooks concurrent optimistic rollback & scoped invalidations', () 
     const next = client.getQueryData<any>(listKey);
     expect(next.videos.map((item: any) => item.id)).toEqual(['v2']);
     expect(next.pagination).toEqual({ page: 1, limit: 10, total: 2, totalPages: 1 });
+  });
+
+  it('defers inactive shared-list invalidation until overlapping like mutations settle', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const invalidateSpy = jest.spyOn(client, 'invalidateQueries');
+    const sharedListKey = videoQueryKeys.trending();
+    client.setQueryData(sharedListKey, [v('a', { likes: 10 }), v('b', { likes: 20 })]);
+
+    let resolveA!: (res: any) => void;
+    let rejectB!: (err: Error) => void;
+    jest.spyOn(videoApi, 'like').mockImplementation((videoId) => {
+      if (videoId === 'a') return new Promise((res) => { resolveA = res; });
+      return new Promise((_res, rej) => { rejectB = rej; });
+    });
+
+    const { result } = renderHook(() => useLikeVideo(), { wrapper: createWrapper(client) });
+
+    act(() => {
+      result.current.mutate({ videoId: 'a', isLiked: false });
+      result.current.mutate({ videoId: 'b', isLiked: false });
+    });
+
+    await waitFor(() => {
+      expect(client.getQueryData<any>(sharedListKey)[1].likes).toBe(21);
+    });
+
+    await act(async () => {
+      resolveA({ success: true, data: v('a', { likes: 11, isLiked: true }) });
+    });
+
+    const sharedInvalidationsAfterA = invalidateSpy.mock.calls.filter(
+      ([opts]) => opts?.refetchType === 'inactive' && typeof opts?.predicate === 'function',
+    );
+    expect(sharedInvalidationsAfterA).toHaveLength(0);
+
+    await act(async () => {
+      rejectB(new Error('network error'));
+    });
+
+    await waitFor(() => {
+      const list = client.getQueryData<any>(sharedListKey);
+      expect(list[0]).toMatchObject({ id: 'a', likes: 11, isLiked: true });
+      expect(list[1]).toMatchObject({ id: 'b', likes: 20, isLiked: false });
+    });
+
+    const sharedInvalidationsAfterB = invalidateSpy.mock.calls.filter(
+      ([opts]) => opts?.refetchType === 'inactive' && typeof opts?.predicate === 'function',
+    );
+    expect(sharedInvalidationsAfterB).toHaveLength(1);
+  });
+
+  it('defers bookmark shared-list invalidation until an overlapping like settles', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const invalidateSpy = jest.spyOn(client, 'invalidateQueries');
+    const sharedListKey = videoQueryKeys.trending();
+    client.setQueryData(sharedListKey, [v('a', { likes: 10 }), v('b', { likes: 20 })]);
+
+    let resolveLike!: (res: any) => void;
+    let resolveBookmark!: (res: any) => void;
+    jest.spyOn(videoApi, 'like').mockImplementationOnce(
+      () => new Promise((res) => { resolveLike = res; }),
+    );
+    jest.spyOn(videoApi, 'toggleBookmark').mockImplementationOnce(
+      () => new Promise((res) => { resolveBookmark = res; }),
+    );
+
+    const { result } = renderHook(
+      () => ({ like: useLikeVideo(), bookmark: useBookmarkVideo() }),
+      { wrapper: createWrapper(client) },
+    );
+
+    act(() => {
+      result.current.like.mutate({ videoId: 'a', isLiked: false });
+      result.current.bookmark.mutate({ videoId: 'b', isBookmarked: false });
+    });
+
+    await waitFor(() => {
+      expect(resolveLike).toBeDefined();
+      expect(resolveBookmark).toBeDefined();
+    });
+
+    await act(async () => {
+      resolveBookmark({ success: true, data: v('b', { isBookmarked: true }) });
+    });
+
+    expect(
+      invalidateSpy.mock.calls.filter(
+        ([opts]) => opts?.refetchType === 'inactive' && typeof opts?.predicate === 'function',
+      ),
+    ).toHaveLength(0);
+    expect(
+      invalidateSpy.mock.calls.some(
+        ([opts]) => JSON.stringify(opts?.queryKey) === JSON.stringify(videoQueryKeys.bookmarked()),
+      ),
+    ).toBe(false);
+
+    await act(async () => {
+      resolveLike({ success: true, data: v('a', { likes: 11, isLiked: true }) });
+    });
+
+    await waitFor(() => {
+      expect(
+        invalidateSpy.mock.calls.filter(
+          ([opts]) => opts?.refetchType === 'inactive' && typeof opts?.predicate === 'function',
+        ),
+      ).toHaveLength(1);
+      expect(
+        invalidateSpy.mock.calls.some(
+          ([opts]) => JSON.stringify(opts?.queryKey) === JSON.stringify(videoQueryKeys.bookmarked()),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('useAddVideoComment does not cancel an in-flight initial feed query with no cached data', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('v1', { commentsCount: 1 })] }],
+      pageParams: [1],
+    });
+
+    let resolveTrending!: (value: any[]) => void;
+    const trendingPromise = client.fetchQuery({
+      queryKey: videoQueryKeys.trending(),
+      queryFn: ({ signal }) =>
+        new Promise<any[]>((resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('Aborted')));
+          resolveTrending = resolve;
+        }),
+    });
+
+    jest.spyOn(videoApi, 'addComment').mockResolvedValueOnce({
+      success: true,
+      data: { id: 'c1', text: 'hi', videoId: 'v1', userId: 'u1', mediaUrls: [], createdAt: '' } as any,
+    });
+
+    const { result } = renderHook(() => useAddVideoComment(), { wrapper: createWrapper(client) });
+
+    await act(async () => {
+      await result.current.mutateAsync({ videoId: 'v1', text: 'hi' });
+    });
+
+    resolveTrending([v('t1')]);
+    await expect(trendingPromise).resolves.toEqual([v('t1')]);
+  });
+
+  it('preserves confirmed like and bookmark when a stale cached feed is re-ingested', async () => {
+    useVideoFeedStore.getState().reset();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('v1', { likes: 5, isLiked: false, isBookmarked: false })] }],
+      pageParams: [1],
+    });
+
+    let resolveLike!: (res: any) => void;
+    let resolveBookmark!: (res: any) => void;
+    jest.spyOn(videoApi, 'like').mockImplementationOnce(
+      () => new Promise((res) => { resolveLike = res; }),
+    );
+    jest.spyOn(videoApi, 'toggleBookmark').mockImplementationOnce(
+      () => new Promise((res) => { resolveBookmark = res; }),
+    );
+
+    const { result } = renderHook(
+      () => ({ like: useLikeVideo(), bookmark: useBookmarkVideo() }),
+      { wrapper: createWrapper(client) },
+    );
+
+    act(() => {
+      result.current.like.mutate({ videoId: 'v1', isLiked: false });
+      result.current.bookmark.mutate({ videoId: 'v1', isBookmarked: false });
+    });
+
+    await waitFor(() => {
+      expect(resolveLike).toBeDefined();
+      expect(resolveBookmark).toBeDefined();
+    });
+
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('v1', { likes: 5, isLiked: false, isBookmarked: false })] }],
+      pageParams: [1],
+    });
+
+    await act(async () => {
+      resolveLike({ success: true, data: v('v1', { likes: 6, isLiked: true }) });
+      resolveBookmark({ success: true, data: v('v1', { isBookmarked: true }) });
+    });
+
+    await waitFor(() => {
+      const updated = client.getQueryData<any>(feedKey).pages[0].videos[0];
+      expect(updated).toMatchObject({ isLiked: true, likes: 6, isBookmarked: true });
+    });
+
+    act(() => {
+      useVideoFeedStore.getState().setVideos([
+        v('v1', { likes: 5, isLiked: false, isBookmarked: false }),
+      ]);
+    });
+
+    expect(useVideoFeedStore.getState().likedVideoIds.has('v1')).toBe(true);
+    expect(useVideoFeedStore.getState().bookmarkedVideoIds.has('v1')).toBe(true);
+  });
+
+  it('ignores a stale out-of-order like response after a newer unlike completes', async () => {
+    useVideoFeedStore.getState().reset();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('ooo', { likes: 10, isLiked: false })] }],
+      pageParams: [1],
+    });
+
+    let resolveLike!: (res: any) => void;
+    let resolveUnlike!: (res: any) => void;
+    jest.spyOn(videoApi, 'like').mockImplementationOnce(
+      () => new Promise((res) => { resolveLike = res; }),
+    );
+    jest.spyOn(videoApi, 'unlike').mockImplementationOnce(
+      () => new Promise((res) => { resolveUnlike = res; }),
+    );
+
+    const { result } = renderHook(() => useLikeVideo(), { wrapper: createWrapper(client) });
+
+    act(() => {
+      result.current.mutate({ videoId: 'ooo', isLiked: false });
+      result.current.mutate({ videoId: 'ooo', isLiked: true });
+    });
+
+    await waitFor(() => {
+      expect(resolveLike).toBeDefined();
+      expect(resolveUnlike).toBeDefined();
+    });
+
+    await act(async () => {
+      resolveUnlike({ success: true, data: v('ooo', { likes: 10, isLiked: false }) });
+    });
+    await act(async () => {
+      resolveLike({ success: true, data: v('ooo', { likes: 11, isLiked: true }) });
+    });
+
+    await waitFor(() => {
+      expect(client.getQueryData<any>(feedKey).pages[0].videos[0]).toMatchObject({
+        likes: 10,
+        isLiked: false,
+      });
+    });
+
+    act(() => {
+      useVideoFeedStore.getState().setVideos([v('ooo', { likes: 10, isLiked: false })]);
+    });
+    expect(useVideoFeedStore.getState().likedVideoIds.has('ooo')).toBe(false);
   });
 });

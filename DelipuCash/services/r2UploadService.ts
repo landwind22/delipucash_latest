@@ -121,12 +121,12 @@ async function safeParseJSON(response: Response): Promise<any> {
     if (!response.ok) {
       // Common error patterns
       if (text.startsWith('Error:') || text.startsWith('ERROR')) {
-        throw new Error(text);
+        throw makeStatusError(text, response.status);
       }
       if (text.includes('Request') || text.includes('timeout')) {
-        throw new Error(`Server error: ${text.substring(0, 200)}`);
+        throw makeStatusError(`Server error: ${text.substring(0, 200)}`, response.status);
       }
-      throw new Error(`Upload failed: ${text.substring(0, 100)}`);
+      throw makeStatusError(`Upload failed: ${text.substring(0, 100)}`, response.status);
     }
 
     // Non-JSON success response (unusual but possible)
@@ -138,7 +138,10 @@ async function safeParseJSON(response: Response): Promise<any> {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`Failed to parse server response. Got: ${text.substring(0, 100)}`);
+    throw makeStatusError(
+      `Failed to parse server response. Got: ${text.substring(0, 100)}`,
+      response.status,
+    );
   }
 }
 
@@ -163,6 +166,11 @@ export function isPermanentUploadError(error: unknown): boolean {
   if (err?.isPresignedPut && err.status === 403) return false;
   const status = err?.status;
   return typeof status === 'number' && PERMANENT_HTTP_STATUSES.has(status);
+}
+
+export function getFinalizePayload(error: unknown): Record<string, unknown> | undefined {
+  const payload = (error as StatusError | null)?.finalizePayload;
+  return payload && typeof payload === 'object' ? payload : undefined;
 }
 
 function inferMimeFromUri(uri: string, fallback: string): string {
@@ -321,10 +329,12 @@ export async function validateUpload(
       status: response.status,
     };
   } catch (error) {
+    const status = (error as StatusError | null)?.status;
     return {
       success: false,
       data: { valid: false, error: 'NETWORK_ERROR' },
       error: error instanceof Error ? error.message : 'Validation failed',
+      ...(typeof status === 'number' ? { status } : {}),
     };
   }
 }
@@ -670,6 +680,7 @@ export async function getPresignedUploadUrl(
     const isTimeout =
       error instanceof Error &&
       (error.name === 'TimeoutError' || (error.name === 'AbortError' && !signal?.aborted));
+    const status = (error as StatusError | null)?.status;
     return {
       success: false,
       data: {} as PresignedUploadResult,
@@ -678,6 +689,7 @@ export async function getPresignedUploadUrl(
         : error instanceof Error
           ? error.message
           : 'Failed to get upload URL',
+      ...(typeof status === 'number' ? { status } : {}),
     };
   }
 }

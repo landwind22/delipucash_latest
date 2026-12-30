@@ -154,9 +154,33 @@ function isSameActiveSession(
 ): boolean {
   const auth = useAuthStore.getState().auth;
   if (!auth) return false;
-  if (snapshot.userId !== null && auth.user?.id !== snapshot.userId) return false;
+  if ((auth.user?.id ?? null) !== snapshot.userId) return false;
   if (options.checkToken && auth.token !== snapshot.token) return false;
   return true;
+}
+
+async function resolveRetryTokenAfter401(
+  initiator: { userId: string | null; token: string | null },
+  sentToken: string,
+): Promise<string | null> {
+  if (!isSameActiveSession({ userId: initiator.userId, token: sentToken }, { checkToken: false })) {
+    return null;
+  }
+  const currentToken = useAuthStore.getState().auth?.token ?? null;
+  if (currentToken && currentToken !== sentToken) {
+    return currentToken;
+  }
+  if (currentToken !== sentToken) {
+    return null;
+  }
+  const refreshed = await silentRefresh();
+  if (
+    refreshed?.token &&
+    isSameActiveSession({ userId: initiator.userId, token: refreshed.token }, { checkToken: true })
+  ) {
+    return refreshed.token;
+  }
+  return null;
 }
 
 async function fetchJson<T>(
@@ -185,19 +209,10 @@ async function fetchJson<T>(
     let { response, json, parseFailed } = await doRequest(sentToken);
 
     if (sentToken && isTokenExpiredResponse(response.status)) {
-      const matchesBeforeRefresh = isSameActiveSession(
-        { userId: initiator.userId, token: sentToken },
-        { checkToken: true },
-      );
-      if (matchesBeforeRefresh) {
-        const refreshed = await silentRefresh();
-        if (
-          refreshed?.token &&
-          isSameActiveSession({ userId: initiator.userId, token: refreshed.token }, { checkToken: true })
-        ) {
-          activeToken = refreshed.token;
-          ({ response, json, parseFailed } = await doRequest(activeToken));
-        }
+      const retryToken = await resolveRetryTokenAfter401(initiator, sentToken);
+      if (retryToken) {
+        activeToken = retryToken;
+        ({ response, json, parseFailed } = await doRequest(activeToken));
       }
     }
 
@@ -257,22 +272,13 @@ async function safeFollowFetch(
     let { response: res, json, parseFailed } = await doRequest(baseHeaders);
 
     if (sentToken && isTokenExpiredResponse(res.status)) {
-      const matchesBeforeRefresh = isSameActiveSession(
-        { userId: initiator.userId, token: sentToken },
-        { checkToken: true },
-      );
-      if (matchesBeforeRefresh) {
-        const refreshed = await silentRefresh();
-        if (
-          refreshed?.token &&
-          isSameActiveSession({ userId: initiator.userId, token: refreshed.token }, { checkToken: true })
-        ) {
-          activeToken = refreshed.token;
-          ({ response: res, json, parseFailed } = await doRequest({
-            ...baseHeaders,
-            Authorization: `Bearer ${activeToken}`,
-          }));
-        }
+      const retryToken = await resolveRetryTokenAfter401(initiator, sentToken);
+      if (retryToken) {
+        activeToken = retryToken;
+        ({ response: res, json, parseFailed } = await doRequest({
+          ...baseHeaders,
+          Authorization: `Bearer ${activeToken}`,
+        }));
       }
     }
 
@@ -866,7 +872,33 @@ export const videoApi = {
    * Get user's video premium limits
    */
   async getUserLimits(userId: string): Promise<ApiResponse<VideoPremiumLimits>> {
-    return fetchJson<VideoPremiumLimits>(VIDEO_ROUTES.limits(userId), undefined, getAuthToken());
+    const response = await fetchJson<{ success?: boolean; data?: VideoPremiumLimits }>(
+      VIDEO_ROUTES.limits(userId),
+      undefined,
+      getAuthToken()
+    );
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as VideoPremiumLimits,
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const limits = response.data?.data;
+    if (!limits || typeof limits !== 'object') {
+      return {
+        success: false,
+        data: {} as VideoPremiumLimits,
+        error: 'Invalid video limits response',
+        status: response.status,
+      };
+    }
+    return {
+      success: true,
+      data: limits,
+      status: response.status,
+    };
   },
 
   /**
@@ -967,10 +999,36 @@ export const videoApi = {
    * Validate session duration (recording or livestream)
    */
   async validateSession(request: ValidateSessionRequest): Promise<ApiResponse<ValidateSessionResponse>> {
-    return fetchJson<ValidateSessionResponse>(VIDEO_ROUTES.validateSession, {
+    const response = await fetchJson<{
+      success?: boolean;
+      valid?: boolean;
+      data?: Omit<ValidateSessionResponse, 'valid'>;
+    }>(VIDEO_ROUTES.validateSession, {
       method: "POST",
       body: JSON.stringify(request),
     }, getAuthToken());
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as ValidateSessionResponse,
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const payload = response.data;
+    if (typeof payload?.valid !== 'boolean' || !payload.data || typeof payload.data !== 'object') {
+      return {
+        success: false,
+        data: {} as ValidateSessionResponse,
+        error: 'Invalid session validation response',
+        status: response.status,
+      };
+    }
+    return {
+      success: true,
+      data: { ...payload.data, valid: payload.valid },
+      status: response.status,
+    };
   },
 
   // ============================================================================
