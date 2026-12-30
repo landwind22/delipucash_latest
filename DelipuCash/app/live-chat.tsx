@@ -1,150 +1,171 @@
-/**
- * Live Chat Screen
- * Tawk.to widget embedded in a lazy-loaded WebView with automatic user context
- * pre-fill and WhatsApp fallback for Ugandan users.
- *
- * Architecture:
- * - True lazy loading: WebView only mounts when user opens this screen
- * - source={{ html }} injects Tawk_API.visitor BEFORE widget loads
- * - State machine: loading → ready / configError / networkError / blockedNav / timeout
- * - Skeleton loading + 20 s timeout + WhatsApp fallback bar
- * - Clean unmount: WebView destroyed when screen is popped from stack
- *
- * Root-cause fixes (v2):
- * 1. Navigation allowlist now includes the baseUrl origin so the initial
- *    bootstrap navigation is never blocked.
- * 2. Both TAWK_PROPERTY_ID *and* TAWK_WIDGET_ID are validated via
- *    getTawkConfig(); "default" sentinel is rejected.
- * 3. Every build profile in eas.json now carries the env vars; this file
- *    shows a clear CONFIG_ERROR state when they're absent at runtime.
- * 4. Granular error kinds (CONFIG_ERROR, NETWORK_ERROR, BLOCKED_NAVIGATION,
- *    TIMEOUT) with distinct user-facing copy and header subtitles.
- * 5. Chrome Mobile user-agent replaces the default Android WebView UA
- *    (which contains "wv" and is blocked by Tawk.to).
- */
-
-import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  StyleSheet,
-  View,
-  Pressable,
+  AccessibilityInfo,
+  KeyboardAvoidingView,
   Linking,
   Platform,
-  AccessibilityInfo,
+  Pressable,
+  StyleSheet,
+  View,
 } from 'react-native';
-import Animated, {
-  FadeIn,
-} from 'react-native-reanimated';
-import { useStatusBar } from '@/hooks/useStatusBar';
-import { router } from 'expo-router';
+import Animated, { FadeIn } from 'react-native-reanimated';
+import { router, type Href } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import type {
-  WebViewMessageEvent,
-  WebViewNavigation,
-} from 'react-native-webview';
+import type { WebViewMessageEvent } from 'react-native-webview';
 import {
+  AlertCircle as AlertCircleIcon,
   ArrowLeft,
   MessageCircle,
-  AlertCircle as AlertCircleIcon,
   RefreshCw,
   Settings as SettingsIcon,
   WifiOff,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 
+import { useStatusBar } from '@/hooks/useStatusBar';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { useReducedMotion } from '@/utils/accessibility';
 import { ThemedText } from '@/components/themed-text';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import useUser from '@/utils/useUser';
 import {
-  SPACING,
-  RADIUS,
+  COMPONENT_SIZE,
   ICON_SIZE,
+  RADIUS,
+  SPACING,
+  type ThemeColors,
   useTheme,
   withAlpha,
-  type ThemeColors,
 } from '@/utils/theme';
 import {
-  getTawkConfig,
   CHAT_ERROR_MESSAGES,
   CHAT_STATUS_LABELS,
+  getTawkConfig,
   type ChatErrorKind,
 } from '@/utils/tawkConfig';
-
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-const TAWK_CONFIG = getTawkConfig(); // null when missing/invalid
 
 const WHATSAPP_NUMBER = '256773336896';
 const WHATSAPP_MESSAGE = encodeURIComponent(
   'Hello, I need help with my DelipuCash account',
 );
 const WHATSAPP_URL = `https://wa.me/${WHATSAPP_NUMBER}?text=${WHATSAPP_MESSAGE}`;
+const WHATSAPP_SAFE_BG = '#0F7A6E';
 
-/**
- * Chrome Mobile user-agent — Android WebView's default UA contains "wv"
- * which Tawk.to detects and refuses to initialise inside.
- */
 const CHROME_MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
-/** Timeout before we declare the widget failed to load (ms). */
 const WIDGET_TIMEOUT_MS = 25_000;
 
-// ---------------------------------------------------------------------------
-// Chat state machine
-// ---------------------------------------------------------------------------
+type ShouldStartLoadRequest = Parameters<
+  NonNullable<React.ComponentProps<typeof WebView>['onShouldStartLoadWithRequest']>
+>[0];
 
 type ChatState = 'loading' | 'ready' | 'error';
 
-// ---------------------------------------------------------------------------
-// Tawk.to Direct Chat URL
-// ---------------------------------------------------------------------------
-// Instead of inline HTML (loadDataWithBaseURL), load Tawk's hosted chat page
-// directly. This gives a real page navigation with proper lifecycle events
-// (DOMContentLoaded / load) — the root cause of the previous TIMEOUT was
-// loadDataWithBaseURL firing those events before the async Tawk script loaded.
-//
-// The URL https://tawk.to/chat/{propertyId}/{widgetId} is Tawk's own hosted
-// standalone chat page with isPopup:true already set.
-// ---------------------------------------------------------------------------
-
-function buildTawkChatUrl(propertyId: string, widgetId: string): string {
-  return `https://tawk.to/chat/${propertyId}/${widgetId}`;
+function safeScriptJson(value: string): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
-/**
- * JS injected BEFORE the hosted page's scripts — best-effort visitor pre-fill.
- * The hosted page may overwrite Tawk_API, so this is not relied upon for
- * callbacks — those are set up in the post-load injection instead.
- */
-function buildPreInjectedJS(params: {
+const ALLOWED_BLOB_PREFIX = /^blob:https:\/\/(?:[a-z0-9-]+\.)*tawk\.to\//i;
+const UNSAFE_URL_CHARS = /[\s\\\u0000-\u001f\u007f]/;
+const HTTP_AUTHORITY = /^https?:\/\/([^/?#]+)/i;
+
+function parseCleanAuthority(
+  url: string,
+): { scheme: string; host: string; port: string; hasUserInfo: boolean } | null {
+  if (!url || UNSAFE_URL_CHARS.test(url)) return null;
+  const schemeMatch = url.match(/^([a-z][a-z0-9+.-]*):/i);
+  if (!schemeMatch) return null;
+  const scheme = schemeMatch[1].toLowerCase();
+  if (scheme === 'http' || scheme === 'https') {
+    const authMatch = url.match(HTTP_AUTHORITY);
+    if (!authMatch) return null;
+    const authority = authMatch[1];
+    const hasUserInfo = authority.includes('@');
+    const hostPort = hasUserInfo ? authority.slice(authority.lastIndexOf('@') + 1) : authority;
+    if (!hostPort || hostPort.startsWith('[')) return null;
+    const colonIdx = hostPort.indexOf(':');
+    const host = (colonIdx === -1 ? hostPort : hostPort.slice(0, colonIdx)).toLowerCase();
+    const port = colonIdx === -1 ? '' : hostPort.slice(colonIdx + 1);
+    if (!host || (port && !/^\d+$/.test(port))) return null;
+    return { scheme, host, port, hasUserInfo };
+  }
+  return { scheme, host: '', port: '', hasUserInfo: false };
+}
+
+function isValidErrorKind(value: unknown): value is Exclude<ChatErrorKind, 'NONE'> {
+  return (
+    typeof value === 'string' &&
+    value !== 'NONE' &&
+    Object.prototype.hasOwnProperty.call(CHAT_ERROR_MESSAGES, value)
+  );
+}
+
+export function isAllowedLiveChatNavigation(url: string): boolean {
+  if (!url || UNSAFE_URL_CHARS.test(url)) return false;
+  const lower = url.toLowerCase();
+  if (lower === 'about:blank' || lower === 'about:srcdoc') return true;
+  if (ALLOWED_BLOB_PREFIX.test(url)) return true;
+  const parsed = parseCleanAuthority(url);
+  if (!parsed || parsed.scheme !== 'https' || parsed.hasUserInfo) return false;
+  if (parsed.port && parsed.port !== '443') return false;
+  return parsed.host === 'tawk.to' || parsed.host.endsWith('.tawk.to');
+}
+
+export function isSafeExternalChatUrl(url: string): boolean {
+  const parsed = parseCleanAuthority(url);
+  if (!parsed) return false;
+  if (parsed.scheme === 'mailto') {
+    return url.slice('mailto:'.length).length > 0;
+  }
+  if (parsed.scheme === 'https' || parsed.scheme === 'http') {
+    return !parsed.hasUserInfo && parsed.host.length > 0;
+  }
+  return false;
+}
+
+function buildTawkChatUrl(propertyId: string, widgetId: string): string {
+  return `https://tawk.to/chat/${encodeURIComponent(propertyId)}/${encodeURIComponent(widgetId)}`;
+}
+
+function buildSetAttributesStatement(params: {
   userName: string;
   userEmail: string;
+  userPhone: string;
+  userId: string;
 }): string {
+  return `try{var _api=window.Tawk_API;if(_api && typeof _api.setAttributes==='function'){_api.setAttributes({
+    name:${safeScriptJson(params.userName)},
+    email:${safeScriptJson(params.userEmail)},
+    userId:${safeScriptJson(params.userId)},
+    phone:${safeScriptJson(params.userPhone)},
+    platform:${safeScriptJson(Platform.OS)},
+    app:'DelipuCash'
+  },function(){});}}catch(e){}`;
+}
+
+function buildPreInjectedJS(params: { userName: string; userEmail: string }): string {
   return `(function(){
   window.Tawk_API=window.Tawk_API||{};
-  window.Tawk_API.visitor={name:${JSON.stringify(params.userName)},email:${JSON.stringify(params.userEmail)},hash:''};
+  window.Tawk_API.visitor={name:${safeScriptJson(params.userName)},email:${safeScriptJson(params.userEmail)},hash:''};
 })();true;`;
 }
 
-/**
- * JS injected AFTER the hosted page finishes loading.
- * By this point the Tawk widget is fully initialized (iframe created, API
- * populated). We hook into the existing widget, set user attributes, maximize
- * the chat, and signal TAWK_LOADED back to React Native.
- */
 function buildPostInjectedJS(params: {
   userName: string;
   userEmail: string;
   userPhone: string;
   userId: string;
-  timeoutMs: number;
 }): string {
+  const setAttrs = buildSetAttributesStatement(params);
   return `(function(){
   var __signalled=false;
   function msg(o){
@@ -154,17 +175,9 @@ function buildPostInjectedJS(params: {
     if(__signalled) return;
     __signalled=true;
     var api=window.Tawk_API;
-    try{api.setAttributes({
-      name:${JSON.stringify(params.userName)},
-      email:${JSON.stringify(params.userEmail)},
-      userId:${JSON.stringify(params.userId)},
-      phone:${JSON.stringify(params.userPhone)},
-      platform:'${Platform.OS}',
-      app:'DelipuCash'
-    },function(){});}catch(e){}
+    ${setAttrs}
     try{api.maximize();}catch(e){}
     try{api.showWidget();}catch(e){}
-    // Ensure the chat fills the WebView viewport
     try{
       document.documentElement.style.cssText='width:100%;height:100%;margin:0;padding:0;overflow:hidden;';
       document.body.style.cssText='width:100%;height:100%;margin:0;padding:0;overflow:hidden;';
@@ -174,7 +187,6 @@ function buildPostInjectedJS(params: {
 
   var api=window.Tawk_API;
 
-  // Case 1: Widget already loaded (most likely — page readyState is complete)
   if(api && typeof api.getStatus==='function'){
     try{
       var status=api.getStatus();
@@ -182,96 +194,42 @@ function buildPostInjectedJS(params: {
     }catch(e){}
   }
 
-  // Case 2: Widget still loading — attach callback
   if(api){
     var origOnLoad=api.onLoad;
     api.onLoad=function(){
       if(typeof origOnLoad==='function') try{origOnLoad();}catch(e){}
       signalReady();
     };
+    var origOnChatStarted=api.onChatStarted;
+    api.onChatStarted=function(){
+      if(typeof origOnChatStarted==='function') try{origOnChatStarted();}catch(e){}
+      msg({type:'CHAT_STARTED'});
+    };
   }
-
-  // Hook into chat-started event
-  if(api){
-    api.onChatStarted=function(){msg({type:'CHAT_STARTED'});};
-  }
-
-  // Timeout fallback
-  setTimeout(function(){
-    if(!__signalled){
-      // One last try — widget may have loaded between checks
-      if(api && typeof api.getStatus==='function'){
-        try{if(api.getStatus()){signalReady();return;}}catch(e){}
-      }
-      msg({type:'TAWK_ERROR',errorKind:'TIMEOUT',diag:{
-        origin:window.location.origin,
-        readyState:document.readyState,
-        iframeCount:document.querySelectorAll('iframe').length,
-        tawkStatus:api&&typeof api.getStatus==='function'?String(api.getStatus()):'n/a',
-        tawkKeys:Object.keys(api||{}).join(',')
-      }});
-    }
-  },${params.timeoutMs});
 })();true;`;
 }
 
-// ---------------------------------------------------------------------------
-// Skeleton Components
-// ---------------------------------------------------------------------------
-
-const SkeletonPulse = memo<{ colors?: ThemeColors; style?: object }>(
-  ({ style }) => <Skeleton style={style} />,
-);
-SkeletonPulse.displayName = 'SkeletonPulse';
-
-const ChatSkeleton = memo<{ colors: ThemeColors }>(({ colors }) => (
+const ChatSkeleton = memo(() => (
   <View
     style={styles.skeletonContent}
     accessibilityLabel="Loading live chat"
     accessibilityRole="progressbar"
   >
     <View style={styles.skeletonHeader}>
-      <SkeletonPulse
-        colors={colors}
-        style={{ width: 48, height: 48, borderRadius: RADIUS.full }}
-      />
+      <Skeleton style={{ width: 48, height: 48, borderRadius: RADIUS.full }} />
       <View style={{ flex: 1, marginLeft: SPACING.md }}>
-        <SkeletonPulse
-          colors={colors}
-          style={{ width: '50%', height: 14, borderRadius: 6 }}
-        />
-        <SkeletonPulse
-          colors={colors}
-          style={{ width: '30%', height: 10, borderRadius: 4, marginTop: 6 }}
-        />
+        <Skeleton style={{ width: '50%', height: 14, borderRadius: 6 }} />
+        <Skeleton style={{ width: '30%', height: 10, borderRadius: 4, marginTop: 6 }} />
       </View>
     </View>
-
-    <SkeletonPulse
-      colors={colors}
-      style={[styles.skeletonBubble, { width: '70%', alignSelf: 'flex-start' }]}
-    />
-    <SkeletonPulse
-      colors={colors}
-      style={[styles.skeletonBubble, { width: '50%', alignSelf: 'flex-end' }]}
-    />
-    <SkeletonPulse
-      colors={colors}
-      style={[styles.skeletonBubble, { width: '80%', alignSelf: 'flex-start' }]}
-    />
-    <SkeletonPulse
-      colors={colors}
-      style={[styles.skeletonBubble, { width: '40%', alignSelf: 'flex-end' }]}
-    />
+    <Skeleton style={[styles.skeletonBubble, { width: '70%', alignSelf: 'flex-start' }]} />
+    <Skeleton style={[styles.skeletonBubble, { width: '50%', alignSelf: 'flex-end' }]} />
+    <Skeleton style={[styles.skeletonBubble, { width: '80%', alignSelf: 'flex-start' }]} />
+    <Skeleton style={[styles.skeletonBubble, { width: '40%', alignSelf: 'flex-end' }]} />
   </View>
 ));
 ChatSkeleton.displayName = 'ChatSkeleton';
 
-// ---------------------------------------------------------------------------
-// Error State
-// ---------------------------------------------------------------------------
-
-/** Pick an icon that hints at the failure type */
 const errorIcon = (kind: ChatErrorKind) => {
   switch (kind) {
     case 'CONFIG_ERROR':
@@ -287,10 +245,16 @@ const ChatErrorState = memo<{
   errorKind: Exclude<ChatErrorKind, 'NONE'>;
   onRetry: () => void;
   colors: ThemeColors;
-}>(({ errorKind, onRetry, colors }) => {
+  maxWidth: number;
+  reduceMotion: boolean;
+}>(({ errorKind, onRetry, colors, maxWidth, reduceMotion }) => {
   const Icon = errorIcon(errorKind);
   return (
-    <Animated.View entering={FadeIn.duration(300)} style={styles.errorContainer}>
+    <Animated.View
+      entering={reduceMotion ? undefined : FadeIn.duration(300)}
+      style={[styles.errorContainer, { maxWidth, width: '100%', alignSelf: 'center' }]}
+      accessibilityRole="alert"
+    >
       <View
         style={[
           styles.errorIconContainer,
@@ -302,20 +266,17 @@ const ChatErrorState = memo<{
       <ThemedText style={[styles.errorTitle, { color: colors.text }]}>
         {errorKind === 'CONFIG_ERROR' ? 'Chat unavailable' : 'Unable to connect'}
       </ThemedText>
-      <ThemedText
-        style={[styles.errorMessage, { color: colors.textSecondary }]}
-      >
+      <ThemedText style={[styles.errorMessage, { color: colors.textSecondary }]}>
         {CHAT_ERROR_MESSAGES[errorKind]}
       </ThemedText>
-      {/* Config errors can't be retried — button opens WhatsApp instead */}
       <PrimaryButton
         title={errorKind === 'CONFIG_ERROR' ? 'Chat on WhatsApp' : 'Try Again'}
         onPress={onRetry}
         leftIcon={
           errorKind === 'CONFIG_ERROR' ? (
-            <MessageCircle size={ICON_SIZE.sm} color="#FFFFFF" />
+            <MessageCircle size={ICON_SIZE.sm} color={colors.primaryText} />
           ) : (
-            <RefreshCw size={ICON_SIZE.sm} color="#FFFFFF" />
+            <RefreshCw size={ICON_SIZE.sm} color={colors.primaryText} />
           )
         }
         size="small"
@@ -325,27 +286,66 @@ const ChatErrorState = memo<{
 });
 ChatErrorState.displayName = 'ChatErrorState';
 
-// ---------------------------------------------------------------------------
-// Main Screen
-// ---------------------------------------------------------------------------
+const ChatHeader = memo<{
+  subtitle: string;
+  dotColor: string;
+  onBack: () => void;
+  colors: ThemeColors;
+}>(({ subtitle, dotColor, onBack, colors }) => (
+  <View
+    style={[
+      styles.header,
+      { backgroundColor: colors.card, borderBottomColor: colors.border },
+    ]}
+  >
+    <Pressable
+      style={[styles.backButton, { backgroundColor: colors.background }]}
+      onPress={onBack}
+      accessibilityRole="button"
+      accessibilityLabel="Go back"
+    >
+      <ArrowLeft size={ICON_SIZE.sm} color={colors.text} />
+    </Pressable>
+
+    <View style={styles.headerContent}>
+      <ThemedText
+        style={[styles.headerTitle, { color: colors.text }]}
+        accessibilityRole="header"
+      >
+        Live Chat
+      </ThemedText>
+      <ThemedText
+        style={[styles.headerSubtitle, { color: colors.textSecondary }]}
+        accessibilityLiveRegion="polite"
+      >
+        {subtitle}
+      </ThemedText>
+    </View>
+
+    <View
+      style={[styles.statusDot, { backgroundColor: dotColor }]}
+      accessibilityLabel={`Chat status: ${subtitle}`}
+    />
+  </View>
+));
+ChatHeader.displayName = 'ChatHeader';
 
 export default function LiveChatScreen() {
   const { colors } = useTheme();
+  const { contentMaxWidth } = useResponsiveLayout();
+  const reduceMotion = useReducedMotion();
   useStatusBar();
   const { showToast } = useToast();
   const { data: user } = useUser();
 
+  const tawkConfig = useMemo(() => getTawkConfig(), []);
   const [chatState, setChatState] = useState<ChatState>('loading');
-  const [errorKind, setErrorKind] = useState<Exclude<ChatErrorKind, 'NONE'>>(
-    'NETWORK_ERROR',
-  );
+  const [errorKind, setErrorKind] = useState<Exclude<ChatErrorKind, 'NONE'>>('NETWORK_ERROR');
   const [webViewKey, setWebViewKey] = useState(0);
   const webViewRef = useRef<WebView>(null);
 
-  // Build user context for Tawk.to pre-fill
   const userName = useMemo(() => {
-    if (user?.firstName && user?.lastName)
-      return `${user.firstName} ${user.lastName}`;
+    if (user?.firstName && user?.lastName) return `${user.firstName} ${user.lastName}`;
     if (user?.firstName) return user.firstName;
     return 'DelipuCash User';
   }, [user?.firstName, user?.lastName]);
@@ -353,20 +353,21 @@ export default function LiveChatScreen() {
   const userEmail = user?.email ?? '';
   const userPhone = user?.phone ?? '';
   const userId = user?.id ?? '';
+  const hasUserProfile = Boolean(userId || userEmail || user?.firstName);
+  const userKey = `${userId}|${userName}|${userEmail}|${userPhone}`;
+  const lastWebViewKeyRef = useRef(-1);
+  const appliedUserKeyRef = useRef('');
 
-  // Direct chat URL — Tawk's hosted standalone chat page
   const chatUri = useMemo(() => {
-    if (!TAWK_CONFIG) return null;
-    return buildTawkChatUrl(TAWK_CONFIG.propertyId, TAWK_CONFIG.widgetId);
-  }, []);
+    if (!tawkConfig) return null;
+    return buildTawkChatUrl(tawkConfig.propertyId, tawkConfig.widgetId);
+  }, [tawkConfig]);
 
-  // Pre-load: best-effort visitor pre-fill (may be overwritten by page)
   const preInjectedJS = useMemo(
     () => buildPreInjectedJS({ userName, userEmail }),
     [userName, userEmail],
   );
 
-  // Post-load: hooks into the already-initialized widget, signals ready
   const postInjectedJS = useMemo(
     () =>
       buildPostInjectedJS({
@@ -374,34 +375,50 @@ export default function LiveChatScreen() {
         userEmail,
         userPhone,
         userId,
-        timeoutMs: WIDGET_TIMEOUT_MS,
       }),
     [userName, userEmail, userPhone, userId],
   );
 
-  // -----------------------------------------------------------------------
-  // WebView message handler
-  // -----------------------------------------------------------------------
+  useEffect(() => {
+    if (!tawkConfig || chatState !== 'loading') return;
+    const timer = setTimeout(() => {
+      setErrorKind('TIMEOUT');
+      setChatState('error');
+    }, WIDGET_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [tawkConfig, chatState, webViewKey]);
+
+  useEffect(() => {
+    if (chatState === 'ready') {
+      AccessibilityInfo.announceForAccessibility(
+        'Live chat connected. You can now type your message.',
+      );
+    }
+  }, [chatState]);
+
+  useEffect(() => {
+    if (lastWebViewKeyRef.current !== webViewKey) {
+      lastWebViewKeyRef.current = webViewKey;
+      appliedUserKeyRef.current = userKey;
+    }
+    if (chatState !== 'ready' || !hasUserProfile) return;
+    if (appliedUserKeyRef.current === userKey) return;
+    appliedUserKeyRef.current = userKey;
+    const setAttrs = buildSetAttributesStatement({ userName, userEmail, userPhone, userId });
+    webViewRef.current?.injectJavaScript(`(function(){${setAttrs}})();true;`);
+  }, [chatState, webViewKey, hasUserProfile, userKey, userName, userEmail, userPhone, userId]);
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
       switch (data.type) {
         case 'TAWK_LOADED':
-          if (__DEV__) console.log('[LiveChat] Widget ready');
-          setChatState('ready');
-          AccessibilityInfo.announceForAccessibility(
-            'Live chat connected. You can now type your message.',
-          );
+          setChatState((prev) => (prev === 'loading' ? 'ready' : prev));
           break;
         case 'TAWK_ERROR': {
-          const kind = (data.errorKind as Exclude<ChatErrorKind, 'NONE'>) ?? 'NETWORK_ERROR';
-          if (__DEV__) {
-            console.warn('[LiveChat] Error:', kind);
-            if (data.diag) console.warn('[LiveChat] Diagnostic:', JSON.stringify(data.diag, null, 2));
-          }
-          setChatState('error');
+          const kind = isValidErrorKind(data.errorKind) ? data.errorKind : 'NETWORK_ERROR';
           setErrorKind(kind);
+          setChatState('error');
           break;
         }
         case 'CHAT_STARTED':
@@ -409,13 +426,13 @@ export default function LiveChatScreen() {
           break;
       }
     } catch {
-      // Ignore non-JSON messages from WebView
+      if (__DEV__) console.warn('[LiveChat] Ignored non-JSON WebView message');
     }
   }, []);
 
   const handleWebViewError = useCallback(() => {
-    setChatState('error');
     setErrorKind('NETWORK_ERROR');
+    setChatState('error');
   }, []);
 
   const handleRetry = useCallback(() => {
@@ -442,113 +459,40 @@ export default function LiveChatScreen() {
   }, [showToast]);
 
   const handleBack = useCallback(() => {
-    router.back();
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/home-redesigned' as Href);
+    }
   }, []);
 
-  // -----------------------------------------------------------------------
-  // Navigation allowlist
-  //
-  // FIX: The previous version only allowed about:, data:, and *tawk.to* URLs.
-  //      When baseUrl is set to e.g. "https://embed.tawk.to", the WebView's
-  //      initial load fires with that URL, which WAS allowed. But some Android
-  //      versions fire an additional navigation to a blob: or content: URI
-  //      that was NOT in the allowlist → blocked → widget never loaded.
-  //
-  //      The fix: allow the initial load unconditionally (about:, data:, blob:,
-  //      content:) and all tawk.to sub-domains. Everything else opens in the
-  //      system browser. If a navigation IS blocked, post BLOCKED_NAVIGATION
-  //      back to React Native so we can show a specific error instead of a
-  //      generic timeout.
-  // -----------------------------------------------------------------------
-
-  const blockedUrlRef = useRef(false);
-
   const handleNavigationRequest = useCallback(
-    (request: WebViewNavigation) => {
+    (request: ShouldStartLoadRequest) => {
       const url = request.url;
-
-      // Always allow bootstrap origins + all tawk.to sub-domains
-      if (
-        url.startsWith('about:') ||
-        url.startsWith('data:') ||
-        url.startsWith('blob:') ||
-        url.startsWith('content:') ||
-        url.includes('tawk.to')
-      ) {
+      if (isAllowedLiveChatNavigation(url)) {
         return true;
       }
-
-      // Flag that a navigation was blocked (useful for diagnosing failures)
-      if (!blockedUrlRef.current) {
-        blockedUrlRef.current = true;
-        if (__DEV__) console.warn('[LiveChat] Blocked navigation to:', url);
+      if (request.isTopFrame !== false && isSafeExternalChatUrl(url)) {
+        Linking.openURL(url).catch((err) => {
+          if (__DEV__) console.warn('[LiveChat] Failed to open external URL:', url, err);
+          showToast({ message: 'Unable to open link', type: 'error' });
+        });
+      } else if (__DEV__) {
+        console.warn('[LiveChat] Blocked navigation URL:', url);
       }
-
-      Linking.openURL(url).catch(() => {});
       return false;
     },
-    [],
-  );
-
-  // -----------------------------------------------------------------------
-  // CONFIG_ERROR early return — both IDs must be present
-  // -----------------------------------------------------------------------
-
-  const headerBar = (subtitle?: string) => (
-    <View
-      style={[
-        styles.header,
-        {
-          backgroundColor: colors.card,
-          borderBottomColor: colors.border,
-        },
-      ]}
-    >
-      <Pressable
-        style={[styles.backButton, { backgroundColor: colors.background }]}
-        onPress={handleBack}
-        accessibilityRole="button"
-        accessibilityLabel="Go back"
-      >
-        <ArrowLeft size={ICON_SIZE.sm} color={colors.text} />
-      </Pressable>
-      <View style={styles.headerContent}>
-        <ThemedText style={[styles.headerTitle, { color: colors.text }]}>
-          Live Chat
-        </ThemedText>
-        {subtitle != null && (
-          <ThemedText
-            style={[styles.headerSubtitle, { color: colors.textSecondary }]}
-          >
-            {subtitle}
-          </ThemedText>
-        )}
-      </View>
-      {subtitle != null && (
-        <View
-          style={[
-            styles.statusDot,
-            { backgroundColor: colors.error },
-          ]}
-          accessibilityLabel="Chat status: unavailable"
-        />
-      )}
-    </View>
+    [showToast],
   );
 
   const whatsappBar = (
     <View
       style={[
         styles.whatsappBar,
-        {
-          backgroundColor: colors.card,
-          borderTopColor: colors.border,
-        },
+        { backgroundColor: colors.card, borderTopColor: colors.border },
       ]}
     >
-      <ThemedText
-        style={[styles.whatsappLabel, { color: colors.textSecondary }]}
-      >
+      <ThemedText style={[styles.whatsappLabel, { color: colors.textSecondary }]}>
         Prefer WhatsApp?
       </ThemedText>
       <Pressable
@@ -563,27 +507,29 @@ export default function LiveChatScreen() {
     </View>
   );
 
-  // Guard: missing / invalid Tawk config → show CONFIG_ERROR immediately
-  if (!TAWK_CONFIG) {
+  if (!tawkConfig) {
     return (
       <SafeAreaView
         style={[styles.container, { backgroundColor: colors.background }]}
-        edges={['top', 'bottom']}
+        edges={['top', 'bottom', 'left', 'right']}
       >
-        {headerBar(CHAT_STATUS_LABELS.CONFIG_ERROR)}
+        <ChatHeader
+          subtitle={CHAT_STATUS_LABELS.CONFIG_ERROR}
+          dotColor={colors.error}
+          onBack={handleBack}
+          colors={colors}
+        />
         <ChatErrorState
           errorKind="CONFIG_ERROR"
           onRetry={handleWhatsApp}
           colors={colors}
+          maxWidth={contentMaxWidth}
+          reduceMotion={reduceMotion}
         />
         {whatsappBar}
       </SafeAreaView>
     );
   }
-
-  // -----------------------------------------------------------------------
-  // Normal render
-  // -----------------------------------------------------------------------
 
   const statusSubtitle =
     chatState === 'ready'
@@ -602,59 +548,31 @@ export default function LiveChatScreen() {
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: colors.background }]}
-      edges={['top', 'bottom']}
+      edges={['top', 'bottom', 'left', 'right']}
     >
+      <ChatHeader
+        subtitle={statusSubtitle}
+        dotColor={statusDotColor}
+        onBack={handleBack}
+        colors={colors}
+      />
 
-      {/* Header */}
-      <View
-        style={[
-          styles.header,
-          {
-            backgroundColor: colors.card,
-            borderBottomColor: colors.border,
-          },
-        ]}
+      <KeyboardAvoidingView
+        style={styles.chatContainer}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <Pressable
-          style={[styles.backButton, { backgroundColor: colors.background }]}
-          onPress={handleBack}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-        >
-          <ArrowLeft size={ICON_SIZE.sm} color={colors.text} />
-        </Pressable>
-
-        <View style={styles.headerContent}>
-          <ThemedText style={[styles.headerTitle, { color: colors.text }]}>
-            Live Chat
-          </ThemedText>
-          <ThemedText
-            style={[styles.headerSubtitle, { color: colors.textSecondary }]}
-          >
-            {statusSubtitle}
-          </ThemedText>
-        </View>
-
-        <View
-          style={[styles.statusDot, { backgroundColor: statusDotColor }]}
-          accessibilityLabel={`Chat status: ${statusSubtitle}`}
-        />
-      </View>
-
-      {/* Chat content */}
-      <View style={styles.chatContainer}>
-        {chatState === 'loading' && <ChatSkeleton colors={colors} />}
+        {chatState === 'loading' && <ChatSkeleton />}
 
         {chatState === 'error' && (
           <ChatErrorState
             errorKind={errorKind}
             onRetry={errorKind === 'CONFIG_ERROR' ? handleWhatsApp : handleRetry}
             colors={colors}
+            maxWidth={contentMaxWidth}
+            reduceMotion={reduceMotion}
           />
         )}
 
-        {/* WebView — loads Tawk's hosted chat page directly (real navigation,
-            proper lifecycle events). Visitor data injected before page scripts. */}
         {chatUri && chatState !== 'error' && (
           <WebView
             key={webViewKey}
@@ -669,37 +587,34 @@ export default function LiveChatScreen() {
             onMessage={handleMessage}
             onError={handleWebViewError}
             onHttpError={handleWebViewError}
+            onRenderProcessGone={handleWebViewError}
+            onContentProcessDidTerminate={handleWebViewError}
             onShouldStartLoadWithRequest={handleNavigationRequest}
             originWhitelist={['*']}
-            userAgent={CHROME_MOBILE_UA}
+            userAgent={Platform.OS === 'android' ? CHROME_MOBILE_UA : undefined}
             javaScriptEnabled
             domStorageEnabled
             thirdPartyCookiesEnabled
             setSupportMultipleWindows={false}
             startInLoadingState={false}
             allowsInlineMediaPlayback
-            mixedContentMode="always"
+            mixedContentMode="never"
             cacheEnabled
             overScrollMode="never"
             accessibilityLabel="Live chat with support agent"
           />
         )}
-      </View>
+      </KeyboardAvoidingView>
 
       {whatsappBar}
     </SafeAreaView>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Styles
-// ---------------------------------------------------------------------------
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -708,8 +623,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   backButton: {
-    width: 40,
-    height: 40,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.md,
     justifyContent: 'center',
     alignItems: 'center',
@@ -732,7 +647,6 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.full,
     marginLeft: SPACING.sm,
   },
-
   chatContainer: {
     flex: 1,
     position: 'relative',
@@ -748,7 +662,6 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
   },
-
   skeletonContent: {
     flex: 1,
     padding: SPACING.md,
@@ -763,7 +676,6 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.md,
     marginTop: SPACING.md,
   },
-
   errorContainer: {
     flex: 1,
     alignItems: 'center',
@@ -789,7 +701,6 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     marginBottom: SPACING.lg,
   },
-
   whatsappBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -804,7 +715,9 @@ const styles = StyleSheet.create({
   whatsappButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#25D366',
+    justifyContent: 'center',
+    backgroundColor: WHATSAPP_SAFE_BG,
+    minHeight: COMPONENT_SIZE.touchTarget,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.md,
