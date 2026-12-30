@@ -185,21 +185,25 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     setSearchQuery('');
     setCurrentResponseIndex(0);
     setExpandedQuestion(null);
+    setIsLoadingAll(false);
   }, [surveyId, setFilters, setSearchQuery, setCurrentResponseIndex, setExpandedQuestion]);
 
-  // Local UI state
   const [showFilters, setShowFilters] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isLoadingAll, setIsLoadingAll] = useState(false);
 
-  // ============================================================================
-  // TANSTACK QUERY SERVER STATE (data fetching with caching)
-  // ============================================================================
   const {
     survey: currentSurvey,
     questions: surveyQuestions,
     responses,
     pagination,
+    hasNextPage = false,
+    isFetchingNextPage = false,
+    isLoadMoreError = false,
+    loadMoreError = null,
+    fetchNextPage,
+    loadAllResponses,
     analytics: serverAnalytics,
     isOwner,
     isOwnershipError,
@@ -212,8 +216,34 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     dataUpdatedAt,
   } = useSurveyResponseData(surveyId, userId);
 
-  // ============================================================================
-  // DERIVED/COMPUTED DATA (from TanStack Query data + Zustand filters)
+  const totalResponseCount =
+    pagination?.total ?? serverAnalytics?.totalResponses ?? responses?.length ?? 0;
+
+  const handleLoadMore = useCallback(async () => {
+    if (!hasNextPage || isFetchingNextPage || !fetchNextPage) return;
+    await fetchNextPage();
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+
+  const handleLoadAll = useCallback(async () => {
+    if (!hasNextPage || isLoadingAll || !loadAllResponses) return;
+    setIsLoadingAll(true);
+    try {
+      const result = await loadAllResponses();
+      if (result?.truncated) {
+        Alert.alert(
+          'Partial Load',
+          `Loaded ${result.loadedCount} of ${result.totalCount} responses.`,
+        );
+      }
+    } catch (err) {
+      Alert.alert(
+        'Load Error',
+        err instanceof Error ? err.message : 'Failed to load all responses',
+      );
+    } finally {
+      setIsLoadingAll(false);
+    }
+  }, [hasNextPage, isLoadingAll, loadAllResponses]);
   // ============================================================================
   const filtersActive = useMemo(() => hasActiveFilters(filters), [filters]);
 
@@ -710,6 +740,39 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     </View>
   );
 
+  const renderLoadMoreFooter = () =>
+    hasNextPage ? (
+      <View style={styles.loadMoreContainer}>
+        <Text style={[styles.loadMoreHint, { color: colors.textMuted }]}>
+          Loaded {responses.length} of {totalResponseCount} responses
+        </Text>
+        {isLoadMoreError && (
+          <Text
+            style={[styles.loadMoreHint, { color: colors.error }]}
+            accessibilityRole="alert"
+          >
+            {loadMoreError?.message || 'Failed to load more responses'}
+          </Text>
+        )}
+        <TouchableOpacity
+          style={[styles.loadMoreBtn, { borderColor: colors.primary, backgroundColor: withAlpha(colors.primary, 0.08) }]}
+          onPress={handleLoadMore}
+          disabled={isFetchingNextPage}
+          accessibilityRole="button"
+          accessibilityLabel={isLoadMoreError ? 'Retry loading more responses' : 'Load more responses'}
+          accessibilityState={{ disabled: isFetchingNextPage, busy: isFetchingNextPage }}
+        >
+          {isFetchingNextPage ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Text style={[styles.loadMoreBtnText, { color: colors.primary }]}>
+              {isLoadMoreError ? 'Retry loading more' : 'Load more responses'}
+            </Text>
+          )}
+        </TouchableOpacity>
+      </View>
+    ) : null;
+
   const renderSummaryView = () => {
     if (!analytics) {
       return (
@@ -720,6 +783,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               ? 'No responses yet. Analytics will appear once responses are submitted.'
               : 'Computing analytics...'}
           </Text>
+          {renderLoadMoreFooter()}
         </View>
       );
     }
@@ -844,11 +908,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
                 {aggregate.questionType.toUpperCase()} • {aggregate.totalResponses} responses
               </Text>
               
-              {/* Render chart based on question type */}
               {renderQuestionChart(aggregate)}
             </View>
           ))}
         </View>
+        {renderLoadMoreFooter()}
       </ScrollView>
     );
   };
@@ -863,7 +927,8 @@ const SurveyResponsesScreen = (): React.ReactElement => {
             average={aggregate.averageRating || 0}
             distribution={aggregate.ratingDistribution || []}
             total={aggregate.totalResponses}
-            maxRating={aggregate.maxRating || 5}
+            minRating={aggregate.minRating}
+            maxRating={aggregate.maxRating ?? 5}
           />
         );
 
@@ -1046,6 +1111,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <Text style={[styles.emptyStateText, { color: colors.textMuted }]}>
             No responses to display
           </Text>
+          {renderLoadMoreFooter()}
         </View>
       );
     }
@@ -1116,6 +1182,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               </View>
             );
           })}
+          {renderLoadMoreFooter()}
         </ScrollView>
       </View>
     );
@@ -1134,8 +1201,20 @@ const SurveyResponsesScreen = (): React.ReactElement => {
 
     switch (typeLower) {
       case 'rating': {
-        const rating = Number(answer);
-        const maxRating = Math.max(1, maxValue || 5);
+        const rating =
+          typeof answer === 'number'
+            ? answer
+            : typeof answer === 'string' && answer.trim() !== ''
+              ? Number(answer)
+              : NaN;
+        const maxRating = Math.max(1, maxValue ?? 5);
+        if (!Number.isFinite(rating)) {
+          return (
+            <Text style={[styles.answerText, { color: colors.textMuted, fontStyle: 'italic' }]}>
+              {String(answer)}
+            </Text>
+          );
+        }
         if (maxRating > 5) {
           return (
             <View style={[styles.booleanAnswer, { backgroundColor: withAlpha(colors.warning, 0.16) }]}>
@@ -1245,6 +1324,35 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
             Choose a format to export {filteredResponses.length} responses
           </Text>
+
+          {hasNextPage && (
+            <View
+              style={[
+                styles.partialLoadBanner,
+                { backgroundColor: withAlpha(colors.warning, 0.12), borderColor: withAlpha(colors.warning, 0.35) },
+              ]}
+            >
+              <Text style={[styles.partialLoadText, { color: colors.text }]}>
+                Loaded {responses.length} of {totalResponseCount} responses
+              </Text>
+              <TouchableOpacity
+                style={[styles.loadAllBtn, { borderColor: colors.warning }]}
+                onPress={handleLoadAll}
+                disabled={isLoadingAll || isExporting}
+                accessibilityRole="button"
+                accessibilityLabel="Load all responses"
+                accessibilityState={{ disabled: isLoadingAll || isExporting, busy: isLoadingAll }}
+              >
+                {isLoadingAll ? (
+                  <ActivityIndicator size="small" color={colors.warning} />
+                ) : (
+                  <Text style={[styles.loadAllBtnText, { color: colors.warning }]}>
+                    Load all responses
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          )}
           
           {isExporting && (
             <View style={[styles.exportLoadingOverlay, { backgroundColor: withAlpha(colors.card, 0.92) }]}>
@@ -1258,11 +1366,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <TouchableOpacity
             style={[styles.exportOption, { backgroundColor: colors.elevated, borderColor: colors.border }]}
             onPress={() => handleExport('csv')}
-            disabled={isExporting}
+            disabled={isExporting || isLoadingAll}
             accessibilityRole="button"
             accessibilityLabel="Export as CSV spreadsheet"
             accessibilityHint="Downloads survey responses as a CSV file compatible with Excel and Google Sheets"
-            accessibilityState={{ disabled: isExporting }}
+            accessibilityState={{ disabled: isExporting || isLoadingAll }}
           >
             <FileSpreadsheet color={colors.success} size={ICON_SIZE.xl} />
             <View style={styles.exportOptionText}>
@@ -1276,11 +1384,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <TouchableOpacity
             style={[styles.exportOption, { backgroundColor: colors.elevated, borderColor: colors.border }]}
             onPress={() => handleExport('pdf')}
-            disabled={isExporting}
+            disabled={isExporting || isLoadingAll}
             accessibilityRole="button"
             accessibilityLabel="Export as PDF document"
             accessibilityHint="Generates a formatted PDF report with charts and data"
-            accessibilityState={{ disabled: isExporting }}
+            accessibilityState={{ disabled: isExporting || isLoadingAll }}
           >
             <FileText color={colors.error} size={ICON_SIZE.xl} />
             <View style={styles.exportOptionText}>
@@ -1294,11 +1402,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <TouchableOpacity
             style={[styles.exportOption, { backgroundColor: colors.elevated, borderColor: colors.border }]}
             onPress={() => handleExport('json')}
-            disabled={isExporting}
+            disabled={isExporting || isLoadingAll}
             accessibilityRole="button"
             accessibilityLabel="Export as JSON data"
             accessibilityHint="Downloads survey responses as a JSON file for developers"
-            accessibilityState={{ disabled: isExporting }}
+            accessibilityState={{ disabled: isExporting || isLoadingAll }}
           >
             <FileJson color={colors.info} size={ICON_SIZE.xl} />
             <View style={styles.exportOptionText}>
@@ -1316,11 +1424,11 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               await RNShare.share({ message: `View survey: ${url}` });
               setShowExportModal(false);
             }}
-            disabled={isExporting}
+            disabled={isExporting || isLoadingAll}
             accessibilityRole="button"
             accessibilityLabel="Share link to responses"
             accessibilityHint="Opens share dialog with a link to view responses"
-            accessibilityState={{ disabled: isExporting }}
+            accessibilityState={{ disabled: isExporting || isLoadingAll }}
           >
             <Share2 color={colors.primary} size={ICON_SIZE.xl} />
             <View style={styles.exportOptionText}>
@@ -1724,6 +1832,52 @@ const styles = StyleSheet.create({
   summaryScrollContent: {
     paddingHorizontal: SPACING.md,
     paddingBottom: SPACING['3xl'],
+  },
+  loadMoreContainer: {
+    alignItems: 'center',
+    gap: SPACING.xs,
+    marginTop: SPACING.md,
+    marginBottom: SPACING.lg,
+  },
+  loadMoreHint: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  loadMoreBtn: {
+    minHeight: 48,
+    minWidth: 200,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.lg,
+    borderWidth: BORDER_WIDTH.thin,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadMoreBtnText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  partialLoadBanner: {
+    borderRadius: RADIUS.md,
+    borderWidth: BORDER_WIDTH.thin,
+    padding: SPACING.sm,
+    marginBottom: SPACING.md,
+    gap: SPACING.xs,
+  },
+  partialLoadText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  loadAllBtn: {
+    minHeight: 48,
+    borderRadius: RADIUS.md,
+    borderWidth: BORDER_WIDTH.thin,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.md,
+  },
+  loadAllBtnText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   loadingOverlay: {
     flex: 1,

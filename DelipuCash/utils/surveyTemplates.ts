@@ -143,6 +143,17 @@ export function hasTemplateContent(templateId: string): boolean {
   return templateId in TEMPLATE_SEEDS;
 }
 
+/** Number of seed questions defined for a template id (0 if unknown). */
+export function getTemplateQuestionCount(templateId: string): number {
+  return TEMPLATE_SEEDS[templateId]?.questions.length ?? 0;
+}
+
+/** Estimated completion time in minutes derived from seed question count. */
+export function getTemplateEstimatedMinutes(templateId: string): number {
+  const count = getTemplateQuestionCount(templateId);
+  return count === 0 ? 0 : Math.max(1, Math.ceil(count * 0.6));
+}
+
 const RENDERER_TYPES: BuilderQuestionType[] = [
   'text', 'paragraph', 'radio', 'checkbox', 'dropdown',
   'rating', 'boolean', 'date', 'time', 'number', 'file_upload',

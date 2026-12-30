@@ -10,8 +10,9 @@
  */
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import { onlineManager } from '@tanstack/react-query';
-import { createProvidersWrapper } from '@/test-utils';
+import { createProvidersWrapper, createTestQueryClient } from '@/test-utils';
 import { useCreateSurvey, useSubmitSurvey } from '@/services/hooks';
+import { surveyResponseKeys } from '@/services/surveyResponseHooks';
 import { surveyApi } from '@/services/surveyApi';
 import * as tokenRefresh from '@/services/tokenRefresh';
 
@@ -188,6 +189,34 @@ describe('useSubmitSurvey', () => {
       refreshSpy.mockRestore();
       global.fetch = originalFetch;
     }
+  });
+
+  it('invalidates both list and infinite-list survey response keys on success', async () => {
+    submitSpy = jest.spyOn(surveyApi, 'submitResponse').mockResolvedValue({
+      success: true,
+      data: { pointsAwarded: 10, cashEquivalent: 400, message: 'ok' },
+    } as never);
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+    const { result } = renderHook(() => useSubmitSurvey(), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+
+    act(() => {
+      result.current.mutate({ surveyId: 's-1', responses: { q1: 'yes' } });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const predicateCall = invalidateSpy.mock.calls.find(
+      ([arg]) => typeof (arg as { predicate?: unknown })?.predicate === 'function',
+    );
+    const predicate = (predicateCall?.[0] as { predicate: (q: { queryKey: readonly unknown[] }) => boolean }).predicate;
+    expect(predicate({ queryKey: surveyResponseKeys.list('s-1') })).toBe(true);
+    expect(predicate({ queryKey: surveyResponseKeys.infiniteList('s-1') })).toBe(true);
+    expect(predicate({ queryKey: surveyResponseKeys.infiniteList('s-other') })).toBe(false);
+    invalidateSpy.mockRestore();
   });
 });
 

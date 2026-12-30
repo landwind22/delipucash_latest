@@ -8,7 +8,8 @@
  * UI test: loading / access-denied / loaded states, the three view tabs, and the empty case.
  */
 import React from 'react';
-import { renderWithProviders, screen, fireEvent, act } from '@/test-utils';
+import { within } from '@testing-library/react-native';
+import { renderWithProviders, screen, fireEvent, act, waitFor } from '@/test-utils';
 import { useSurveyResponseData } from '@/services/surveyResponseHooks';
 import * as Clipboard from 'expo-clipboard';
 import {
@@ -21,7 +22,13 @@ import {
   cleanFilters,
   selectHasFilters,
 } from '@/store/SurveyResponseUIStore';
-import { makeResponseData, makeSurveyResponses, makeSurvey } from '@/__tests__/fixtures/survey.factory';
+import {
+  makeResponseData,
+  makeSurveyResponses,
+  makeSurveyResponse,
+  makeSurvey,
+  makeUploadSurvey,
+} from '@/__tests__/fixtures/survey.factory';
 import SurveyResponsesScreen from '@/app/survey-responses/[id]';
 
 jest.mock('expo-router', () => ({
@@ -503,5 +510,116 @@ describe('SurveyResponseUIStore helpers', () => {
     useSurveyResponseUIStore.getState().setFilters({ completionStatus: 'all', respondentId: undefined });
     expect(selectHasFilters(useSurveyResponseUIStore.getState())).toBe(false);
     expect(cleanFilters({ completionStatus: 'all', searchQuery: '' })).toEqual({});
+  });
+
+  it('shows Load more responses and Export modal Load all when hasNextPage is true', async () => {
+    const fetchNextPage = jest.fn(async () => ({}));
+    const loadAllResponses = jest.fn(async () => ({ loadedCount: 120, totalCount: 120, truncated: false }));
+    mockUseResponseData.mockReturnValue(
+      makeResponseData({
+        survey: makeSurvey({ id: 's-more', userId: 'u-1', responsesSubmitted: 120 }),
+        questions: [
+          makeUploadSurvey({ id: 'q-nps', text: 'NPS', type: 'rating', minValue: 0, maxValue: 10 }),
+        ],
+        responses: [
+          makeSurveyResponse({ id: 'r-zero', responses: JSON.stringify({ 'q-nps': 0 }) }),
+        ],
+        pagination: { page: 1, limit: 100, total: 120, totalPages: 2 },
+        hasNextPage: true,
+        isFetchingNextPage: false,
+        fetchNextPage,
+        loadAllResponses,
+      }),
+    );
+
+    renderWithProviders(<SurveyResponsesScreen />);
+    const loadMoreBtn = screen.getByLabelText('Load more responses');
+    expect(loadMoreBtn).toBeOnTheScreen();
+    expect(screen.getByText('Loaded 1 of 120 responses')).toBeOnTheScreen();
+    fireEvent.press(loadMoreBtn);
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+
+    fireEvent.press(screen.getByLabelText('Export responses'));
+    expect(
+      within(screen.getByLabelText('Export survey responses')).getByText('Loaded 1 of 120 responses'),
+    ).toBeOnTheScreen();
+    const loadAllBtn = screen.getByLabelText('Load all responses');
+    fireEvent.press(loadAllBtn);
+    await waitFor(() => expect(loadAllResponses).toHaveBeenCalledTimes(1));
+
+    fireEvent.press(screen.getByLabelText('Close export dialog'));
+    fireEvent.press(screen.getByRole('tab', { name: /Individual/i }));
+    expect(screen.getByText('0 / 10 ★')).toBeOnTheScreen();
+  });
+
+  it('disables export buttons during loadAll and surfaces inline load-more retry error', async () => {
+    let resolveLoadAll: ((v: { loadedCount: number; totalCount: number; truncated: boolean }) => void) | undefined;
+    const loadAllResponses = jest.fn(
+      () => new Promise<{ loadedCount: number; totalCount: number; truncated: boolean }>((r) => { resolveLoadAll = r; }),
+    );
+    mockUseResponseData.mockReturnValue(
+      makeResponseData({
+        survey: makeSurvey({ id: 's-busy', userId: 'u-1', responsesSubmitted: 120 }),
+        questions: [
+          makeUploadSurvey({ id: 'q-nps', text: 'NPS', type: 'rating', minValue: 0, maxValue: 10 }),
+        ],
+        responses: [
+          makeSurveyResponse({ id: 'r-blank', responses: JSON.stringify({ 'q-nps': '   ' }) }),
+        ],
+        pagination: { page: 1, limit: 100, total: 120, totalPages: 2 },
+        hasNextPage: true,
+        isLoadMoreError: true,
+        loadMoreError: new Error('Page 2 failed'),
+        loadAllResponses,
+      }),
+    );
+
+    renderWithProviders(<SurveyResponsesScreen />);
+    expect(screen.getByText('Page 2 failed')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Retry loading more responses')).toBeOnTheScreen();
+
+    fireEvent.press(screen.getByLabelText('Export responses'));
+    fireEvent.press(screen.getByLabelText('Load all responses'));
+    expect(screen.getByLabelText('Export as CSV spreadsheet').props.accessibilityState.disabled).toBe(true);
+    expect(screen.getByLabelText('Export as PDF document').props.accessibilityState.disabled).toBe(true);
+    expect(screen.getByLabelText('Export as JSON data').props.accessibilityState.disabled).toBe(true);
+    expect(screen.getByLabelText('Share link to responses').props.accessibilityState.disabled).toBe(true);
+
+    await act(async () => {
+      resolveLoadAll?.({ loadedCount: 120, totalCount: 120, truncated: false });
+    });
+
+    fireEvent.press(screen.getByLabelText('Close export dialog'));
+    fireEvent.press(screen.getByRole('tab', { name: /Individual/i }));
+    expect(screen.queryByText('0 / 10 ★')).toBeNull();
+  });
+
+  it('keeps Load more responses visible when filters match no loaded rows in Summary and Individual views', async () => {
+    const fetchNextPage = jest.fn(async () => ({}));
+    mockUseResponseData.mockReturnValue(
+      makeResponseData({
+        survey: makeSurvey({ id: 's-filter-page', userId: 'u-1', responsesSubmitted: 120 }),
+        responses: [makeSurveyResponse({ id: 'r-p1', responses: JSON.stringify({ q1: 'Alice' }) })],
+        pagination: { page: 1, limit: 100, total: 120, totalPages: 2 },
+        hasNextPage: true,
+        fetchNextPage,
+      }),
+    );
+
+    renderWithProviders(<SurveyResponsesScreen />);
+    fireEvent.changeText(screen.getByLabelText('Search responses'), 'only-on-page-2');
+    await act(async () => {});
+    expect(
+      screen.getByText('No responses yet. Analytics will appear once responses are submitted.'),
+    ).toBeOnTheScreen();
+    expect(screen.getByLabelText('Load more responses')).toBeOnTheScreen();
+    expect(screen.getByText('Loaded 1 of 120 responses')).toBeOnTheScreen();
+
+    fireEvent.press(screen.getByRole('tab', { name: /Individual/i }));
+    expect(screen.getByText('No responses to display')).toBeOnTheScreen();
+    const loadMoreBtn = screen.getByLabelText('Load more responses');
+    expect(loadMoreBtn).toBeOnTheScreen();
+    fireEvent.press(loadMoreBtn);
+    await waitFor(() => expect(fetchNextPage).toHaveBeenCalledTimes(1));
   });
 });

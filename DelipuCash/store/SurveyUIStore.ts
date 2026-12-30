@@ -19,6 +19,10 @@ import { create } from 'zustand';
 import { persist, createJSONStorage, devtools } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  getTemplateEstimatedMinutes,
+  getTemplateQuestionCount,
+} from '@/utils/surveyTemplates';
 
 // ============================================================================
 // TYPES
@@ -370,8 +374,8 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     name: 'Net Promoter Score (NPS)',
     description: 'Measure customer loyalty with the classic NPS question and follow-up',
     categoryId: 'nps',
-    questionsCount: 3,
-    estimatedTime: 2,
+    questionsCount: getTemplateQuestionCount('nps-simple'),
+    estimatedTime: getTemplateEstimatedMinutes('nps-simple'),
     isPremium: false,
     tags: ['nps', 'loyalty', 'quick'],
     previewQuestions: [
@@ -384,8 +388,8 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     name: 'Customer Satisfaction (CSAT)',
     description: 'Comprehensive satisfaction survey with multiple touchpoints',
     categoryId: 'customer-feedback',
-    questionsCount: 8,
-    estimatedTime: 5,
+    questionsCount: getTemplateQuestionCount('csat-standard'),
+    estimatedTime: getTemplateEstimatedMinutes('csat-standard'),
     isPremium: false,
     tags: ['csat', 'satisfaction', 'customer'],
     previewQuestions: [
@@ -398,8 +402,8 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     name: 'Employee Pulse Check',
     description: 'Quick weekly check-in to gauge team morale and engagement',
     categoryId: 'employee-engagement',
-    questionsCount: 5,
-    estimatedTime: 3,
+    questionsCount: getTemplateQuestionCount('employee-pulse'),
+    estimatedTime: getTemplateEstimatedMinutes('employee-pulse'),
     isPremium: false,
     tags: ['hr', 'engagement', 'pulse'],
     previewQuestions: [
@@ -412,8 +416,8 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     name: 'Product Discovery Interview',
     description: 'Deep dive into user needs and pain points for product development',
     categoryId: 'product-feedback',
-    questionsCount: 12,
-    estimatedTime: 10,
+    questionsCount: getTemplateQuestionCount('product-discovery'),
+    estimatedTime: getTemplateEstimatedMinutes('product-discovery'),
     isPremium: true,
     tags: ['product', 'discovery', 'user-research'],
     previewQuestions: [
@@ -426,8 +430,8 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     name: 'Post-Event Feedback',
     description: 'Gather attendee feedback after conferences, webinars, or meetings',
     categoryId: 'event-feedback',
-    questionsCount: 7,
-    estimatedTime: 4,
+    questionsCount: getTemplateQuestionCount('event-post'),
+    estimatedTime: getTemplateEstimatedMinutes('event-post'),
     isPremium: false,
     tags: ['event', 'conference', 'feedback'],
     previewQuestions: [
@@ -440,8 +444,8 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     name: 'Market Segmentation Survey',
     description: 'Identify customer segments for targeted marketing strategies',
     categoryId: 'market-research',
-    questionsCount: 15,
-    estimatedTime: 12,
+    questionsCount: getTemplateQuestionCount('market-segmentation'),
+    estimatedTime: getTemplateEstimatedMinutes('market-segmentation'),
     isPremium: true,
     tags: ['market', 'segmentation', 'demographics'],
     previewQuestions: [

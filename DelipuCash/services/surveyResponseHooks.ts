@@ -14,7 +14,15 @@
  * - Loading states managed automatically
  */
 
-import { useQuery, useQueryClient, UseQueryResult, useSuspenseQuery } from '@tanstack/react-query';
+import {
+  type QueryClient,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  UseQueryResult,
+  useSuspenseQuery,
+} from '@tanstack/react-query';
+import { useCallback, useMemo, useRef } from 'react';
 import type { Survey, SurveyResponse, UploadSurvey } from '@/types';
 import { UserRole } from '@/types';
 import { useAuthStore } from '@/utils/auth/store';
@@ -29,6 +37,8 @@ export const surveyResponseKeys = {
   lists: () => [...surveyResponseKeys.all, 'list'] as const,
   list: (surveyId: string, filters?: ResponseFilters) => 
     [...surveyResponseKeys.lists(), surveyId, filters] as const,
+  infiniteList: (surveyId: string, filters?: Omit<ResponseFilters, 'page'>) =>
+    [...surveyResponseKeys.all, 'infinite-list', surveyId, filters] as const,
   details: () => [...surveyResponseKeys.all, 'detail'] as const,
   detail: (surveyId: string) => [...surveyResponseKeys.details(), surveyId] as const,
   analytics: (surveyId: string) => [...surveyResponseKeys.all, 'analytics', surveyId] as const,
@@ -171,6 +181,45 @@ export function useSurveyResponses(
   });
 }
 
+const MAX_LOAD_ALL_PAGES = 50;
+
+export function useInfiniteSurveyResponses(
+  surveyId: string | undefined,
+  filters?: Omit<ResponseFilters, 'page'>,
+  options?: { enabled?: boolean },
+) {
+  const limit = filters?.limit || 100;
+  return useInfiniteQuery({
+    queryKey: surveyResponseKeys.infiniteList(surveyId || '', filters),
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }): Promise<SurveyResponsesData> => {
+      if (!surveyId) {
+        return {
+          responses: [],
+          pagination: { page: 1, limit, total: 0, totalPages: 0 },
+        };
+      }
+      const response = await surveyApi.getResponses(surveyId, pageParam, limit);
+      if (!response.success) {
+        throw new Error(response.error || 'Failed to fetch responses');
+      }
+      return {
+        responses: response.data,
+        pagination: response.pagination,
+      };
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.pagination.page < lastPage.pagination.totalPages
+        ? lastPage.pagination.page + 1
+        : undefined,
+    enabled: options?.enabled !== false && !!surveyId,
+    staleTime: 1000 * 60 * 2,
+    gcTime: 1000 * 60 * 10,
+    refetchOnWindowFocus: true,
+    retry: 2,
+  });
+}
+
 /**
  * Hook to fetch survey analytics
  * Computed server-side for efficiency
@@ -223,11 +272,6 @@ export function useSurveyAnalytics(
   });
 }
 
-/**
- * Hook to fetch all survey response data at once
- * Combines survey details, responses, and ownership check
- * Use when you need all data for the survey responses screen
- */
 export function useSurveyResponseData(
   surveyId: string | undefined,
   userId: string | undefined,
@@ -237,23 +281,117 @@ export function useSurveyResponseData(
     limit?: number;
   }
 ) {
+  const activeSurveyIdRef = useRef(surveyId);
+  activeSurveyIdRef.current = surveyId;
+
   const ownership = useSurveyOwnership(surveyId, userId);
   const survey = useSurveyWithQuestions(surveyId);
-  const responses = useSurveyResponses(surveyId, filters as ResponseFilters, {
-    enabled: ownership.data === true,
-  });
+  const responsesQuery = useInfiniteSurveyResponses(
+    surveyId,
+    {
+      limit: filters?.limit,
+      startDate: filters?.dateRange?.startDate,
+      endDate: filters?.dateRange?.endDate,
+    },
+    { enabled: ownership.data === true },
+  );
   const analytics = useSurveyAnalytics(surveyId, {
     enabled: ownership.data === true,
   });
 
+  const flattenedResponses = useMemo(() => {
+    const pages = responsesQuery.data?.pages;
+    if (!pages || pages.length === 0) return [];
+    const seen = new Set<string>();
+    const merged: SurveyResponse[] = [];
+    for (const page of pages) {
+      for (const item of page.responses) {
+        if (item.id && seen.has(item.id)) continue;
+        if (item.id) seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [responsesQuery.data?.pages]);
+
+  const pagination = useMemo(() => {
+    const pages = responsesQuery.data?.pages;
+    if (!pages || pages.length === 0) return undefined;
+    return pages[pages.length - 1].pagination;
+  }, [responsesQuery.data?.pages]);
+
+  const fetchNextPage = responsesQuery.fetchNextPage;
+  const loadAllResponses = useCallback(async () => {
+    const targetSurveyId = surveyId;
+    let latestPages = responsesQuery.data?.pages ?? [];
+    let pagesFetched = latestPages.length;
+    let lastPage = latestPages.length > 0 ? latestPages[latestPages.length - 1] : undefined;
+    let hasMore = Boolean(lastPage && lastPage.pagination.page < lastPage.pagination.totalPages);
+    let stalled = false;
+
+    while (hasMore && pagesFetched < MAX_LOAD_ALL_PAGES) {
+      if (activeSurveyIdRef.current !== targetSurveyId) {
+        return { loadedCount: 0, totalCount: 0, truncated: false };
+      }
+      const prevCount = pagesFetched;
+      const next = await fetchNextPage();
+      if (activeSurveyIdRef.current !== targetSurveyId) {
+        return { loadedCount: 0, totalCount: 0, truncated: false };
+      }
+      if (next.isError) {
+        throw next.error || new Error('Failed to load remaining responses');
+      }
+      const nextPages = next.data?.pages;
+      if (!nextPages || nextPages.length <= prevCount) {
+        stalled = true;
+        break;
+      }
+      latestPages = nextPages;
+      pagesFetched = latestPages.length;
+      lastPage = latestPages[latestPages.length - 1];
+      hasMore = Boolean(lastPage && lastPage.pagination.page < lastPage.pagination.totalPages);
+    }
+
+    const seen = new Set<string>();
+    let loadedCount = 0;
+    for (const page of latestPages) {
+      for (const item of page.responses) {
+        if (item.id) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+        }
+        loadedCount += 1;
+      }
+    }
+    const totalCount = lastPage?.pagination.total ?? loadedCount;
+
+    return {
+      loadedCount,
+      totalCount,
+      truncated:
+        stalled ||
+        (hasMore && pagesFetched >= MAX_LOAD_ALL_PAGES) ||
+        loadedCount < totalCount,
+    };
+  }, [fetchNextPage, responsesQuery.data?.pages, surveyId]);
+
   const isLoading = ownership.isLoading || survey.isLoading;
-  const isLoadingResponses = responses.isLoading || analytics.isLoading;
-  const isError = ownership.isError || survey.isError || responses.isError || analytics.isError;
-  const error = ownership.error || survey.error || responses.error || analytics.error;
-  
-  // Get the most recent data update timestamp
+  const isLoadingResponses = responsesQuery.isLoading || analytics.isLoading;
+  const isLoadMoreError = Boolean(responsesQuery.isFetchNextPageError);
+  const loadMoreError = isLoadMoreError ? responsesQuery.error : null;
+  const isError =
+    ownership.isError ||
+    survey.isError ||
+    (responsesQuery.isError && flattenedResponses.length === 0) ||
+    analytics.isError;
+  const error =
+    ownership.error ||
+    survey.error ||
+    (flattenedResponses.length === 0 ? responsesQuery.error : null) ||
+    analytics.error;
+
   const dataUpdatedAt = Math.max(
-    responses.dataUpdatedAt || 0,
+    responsesQuery.dataUpdatedAt || 0,
     analytics.dataUpdatedAt || 0,
     survey.dataUpdatedAt || 0
   );
@@ -264,52 +402,53 @@ export function useSurveyResponseData(
     ownershipError: ownership.error,
     isOwnershipError: ownership.isError,
     isPaused: ownership.fetchStatus === 'paused' || survey.fetchStatus === 'paused',
-
-    // Survey
     survey: survey.data,
     questions: survey.data?.uploads || [],
-
-    // Responses
-    responses: responses.data?.responses || [],
-    pagination: responses.data?.pagination,
-
-    // Analytics
+    responses: flattenedResponses,
+    pagination,
+    hasNextPage: Boolean(responsesQuery.hasNextPage),
+    isFetchingNextPage: responsesQuery.isFetchingNextPage,
+    isLoadMoreError,
+    loadMoreError,
+    fetchNextPage,
+    loadAllResponses,
     analytics: analytics.data,
-
-    // States
     isLoading,
     isLoadingResponses,
-    isFetching: responses.isFetching || analytics.isFetching || survey.isFetching,
-    isRefetching: responses.isRefetching || analytics.isRefetching,
+    isFetching: responsesQuery.isFetching || analytics.isFetching || survey.isFetching,
+    isRefetching: responsesQuery.isRefetching || analytics.isRefetching,
     isError,
     error,
     dataUpdatedAt,
-
-    // Refetch functions
-    refetchResponses: responses.refetch,
+    refetchResponses: responsesQuery.refetch,
     refetchAnalytics: analytics.refetch,
     refetchAll: () => {
       ownership.refetch();
-      responses.refetch();
+      responsesQuery.refetch();
       analytics.refetch();
       survey.refetch();
     },
   };
 }
 
-/**
- * Hook to invalidate survey response cache
- * Use after mutations that affect responses
- */
+export function invalidateSurveyResponseLists(queryClient: QueryClient, surveyId: string) {
+  queryClient.invalidateQueries({
+    predicate: (query) =>
+      Array.isArray(query.queryKey) &&
+      query.queryKey[0] === 'surveyResponses' &&
+      (query.queryKey[1] === 'list' || query.queryKey[1] === 'infinite-list') &&
+      query.queryKey[2] === surveyId,
+  });
+}
+
 export function useInvalidateSurveyResponses() {
   const queryClient = useQueryClient();
+  const invalidateResponses = (surveyId: string) => {
+    invalidateSurveyResponseLists(queryClient, surveyId);
+  };
   
   return {
-    invalidateResponses: (surveyId: string) => {
-      queryClient.invalidateQueries({ 
-        queryKey: surveyResponseKeys.list(surveyId) 
-      });
-    },
+    invalidateResponses,
     invalidateAnalytics: (surveyId: string) => {
       queryClient.invalidateQueries({ 
         queryKey: surveyResponseKeys.analytics(surveyId) 
@@ -319,9 +458,7 @@ export function useInvalidateSurveyResponses() {
       queryClient.invalidateQueries({ 
         queryKey: surveyResponseKeys.detail(surveyId) 
       });
-      queryClient.invalidateQueries({ 
-        queryKey: surveyResponseKeys.list(surveyId) 
-      });
+      invalidateResponses(surveyId);
       queryClient.invalidateQueries({ 
         queryKey: surveyResponseKeys.analytics(surveyId) 
       });
@@ -455,6 +592,7 @@ export default {
   useSurveyOwnership,
   useSurveyWithQuestions,
   useSurveyResponses,
+  useInfiniteSurveyResponses,
   useSurveyAnalytics,
   useSurveyResponseData,
   useInvalidateSurveyResponses,
