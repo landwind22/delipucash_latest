@@ -18,6 +18,7 @@ import {
   useAddVideoComment,
   useFollowCreator,
   useLikeVideo,
+  useVideoFeedback,
   videoQueryKeys,
 } from '@/services/videoHooks';
 import { videoApi } from '@/services/videoApi';
@@ -44,6 +45,17 @@ describe('makeVideoCacheUpdater', () => {
     const next = makeVideoCacheUpdater('b', likeTransform(false))(cache);
     expect(next[1]).toMatchObject({ id: 'b', likes: 6, isLiked: true });
     expect(next[0]).toMatchObject({ id: 'a', likes: 10 });
+  });
+
+  it('updates the matching video inside a paginated { videos, pagination } cache', () => {
+    const cache = {
+      videos: [v('a'), v('b', { likes: 4 })],
+      pagination: { page: 1, limit: 10, total: 2, totalPages: 1 },
+    };
+    const next = makeVideoCacheUpdater('b', likeTransform(false))(cache);
+    expect(next.videos[1]).toMatchObject({ id: 'b', likes: 5, isLiked: true });
+    expect(next.videos[0]).toMatchObject({ id: 'a', likes: 10 });
+    expect(next.pagination).toEqual({ page: 1, limit: 10, total: 2, totalPages: 1 });
   });
 
   it('updates a single detail object matched by id', () => {
@@ -232,5 +244,93 @@ describe('videoHooks concurrent optimistic rollback & scoped invalidations', () 
     await waitFor(() => expect(result.current.isError).toBe(true));
     const state = client.getQueryData<any>(feedKey);
     expect(state.pages[0].videos[0]).toMatchObject({ id: 'z', likes: 0, isLiked: true });
+  });
+
+  it('keeps likes at 0 in a detail-only cache when unliking a 0-like video fails', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const detailKey = videoQueryKeys.detail('d0');
+    client.setQueryData(detailKey, v('d0', { likes: 0, isLiked: true }));
+    jest.spyOn(videoApi, 'unlike').mockResolvedValueOnce({
+      success: false,
+      data: {} as any,
+      error: 'failed',
+    });
+
+    const { result } = renderHook(() => useLikeVideo(), { wrapper: createWrapper(client) });
+
+    await act(async () => {
+      result.current.mutate({ videoId: 'd0', isLiked: true });
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(client.getQueryData<any>(detailKey)).toMatchObject({ id: 'd0', likes: 0, isLiked: true });
+  });
+
+  it('reverts overlapping like + unlike failures back to the exact original count', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('ov', { likes: 10, isLiked: false })] }],
+      pageParams: [1],
+    });
+    let rejectLike!: (e: Error) => void;
+    let rejectUnlike!: (e: Error) => void;
+    jest.spyOn(videoApi, 'like').mockImplementationOnce(
+      () => new Promise((_r, rej) => { rejectLike = rej; }),
+    );
+    jest.spyOn(videoApi, 'unlike').mockImplementationOnce(
+      () => new Promise((_r, rej) => { rejectUnlike = rej; }),
+    );
+
+    const { result } = renderHook(() => useLikeVideo(), { wrapper: createWrapper(client) });
+
+    act(() => {
+      result.current.mutate({ videoId: 'ov', isLiked: false });
+      result.current.mutate({ videoId: 'ov', isLiked: true });
+    });
+
+    await waitFor(() => {
+      expect(client.getQueryData<any>(feedKey).pages[0].videos[0]).toMatchObject({
+        likes: 10,
+        isLiked: false,
+      });
+    });
+
+    await act(async () => {
+      rejectUnlike(new Error('unlike failed'));
+    });
+    await act(async () => {
+      rejectLike(new Error('like failed'));
+    });
+
+    await waitFor(() => {
+      expect(client.getQueryData<any>(feedKey).pages[0].videos[0]).toMatchObject({
+        likes: 10,
+        isLiked: false,
+      });
+    });
+  });
+
+  it('useVideoFeedback hide_creator removes creator videos from paginated { videos, pagination } cache', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const listKey = videoQueryKeys.list({ page: 1, limit: 10 });
+    client.setQueryData(listKey, {
+      videos: [v('v1', { userId: 'c-bad' }), v('v2', { userId: 'c-good' })],
+      pagination: { page: 1, limit: 10, total: 2, totalPages: 1 },
+    });
+    jest.spyOn(videoApi, 'submitFeedback').mockResolvedValueOnce({
+      success: true,
+      data: { feedbackId: 'fb1', action: 'hide_creator', creatorId: 'c-bad' },
+    });
+
+    const { result } = renderHook(() => useVideoFeedback(), { wrapper: createWrapper(client) });
+
+    await act(async () => {
+      await result.current.mutateAsync({ videoId: 'v1', action: 'hide_creator' });
+    });
+
+    const next = client.getQueryData<any>(listKey);
+    expect(next.videos.map((item: any) => item.id)).toEqual(['v2']);
+    expect(next.pagination).toEqual({ page: 1, limit: 10, total: 2, totalPages: 1 });
   });
 });

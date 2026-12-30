@@ -252,4 +252,44 @@ describe('useUploadQueueProcessor', () => {
       expect(pending[0].finalizePayload).toEqual({ r2VideoKey: 'k-auth', title: 'Auth Clip' });
     });
   });
+
+  it('processes a valid upload enqueued right after a missing-file item synchronously dropped', async () => {
+    mockExistingUris.add('file:///second-valid.mp4');
+    (uploadVideoViaPresignedUrl as jest.Mock).mockResolvedValueOnce({
+      success: true,
+      data: { id: 'v-second' },
+    });
+
+    const client = new QueryClient();
+    renderHook(() => useUploadQueueProcessor(), { wrapper: createWrapper(client) });
+
+    act(() => {
+      useVideoStore.getState().enqueuePendingUpload({
+        videoUri: 'file:///does-not-exist.mp4',
+        title: 'Ghost',
+        description: '',
+        duration: 2,
+        userId: 'u1',
+      });
+    });
+
+    await waitFor(() => {
+      expect(useVideoStore.getState().pendingUploads).toHaveLength(0);
+    });
+
+    act(() => {
+      useVideoStore.getState().enqueuePendingUpload({
+        videoUri: 'file:///second-valid.mp4',
+        title: 'Valid After Ghost',
+        description: '',
+        duration: 3,
+        userId: 'u1',
+      });
+    });
+
+    await waitFor(() => {
+      expect(uploadVideoViaPresignedUrl).toHaveBeenCalledTimes(1);
+      expect(useVideoStore.getState().pendingUploads).toHaveLength(0);
+    });
+  });
 });

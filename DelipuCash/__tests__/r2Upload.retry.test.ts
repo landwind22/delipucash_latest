@@ -256,4 +256,40 @@ describe('uploadVideoViaPresignedUrl — retry resilience', () => {
     expect(err).not.toBeNull();
     expect(err!.finalizePayload).toMatchObject({ r2VideoKey: 'key-1', title: 'Keep' });
   });
+
+  it('retries presign timeout as a timeout error instead of treating it as user cancel', async () => {
+    jest.useFakeTimers();
+    try {
+      MockXHR.script = ['load'];
+      let calls = 0;
+      (global.fetch as jest.Mock).mockImplementation(async (url: any) => {
+        const href = String(url);
+        if (href.includes('/api/r2/presign/upload')) {
+          calls += 1;
+          if (calls === 1) {
+            return new Promise((_resolve, reject) => {
+              const err = new Error('The operation was aborted.');
+              err.name = 'AbortError';
+              setTimeout(() => reject(err), 15_000);
+            });
+          }
+          presignCount += 1;
+          return jsonResponse(200, {
+            uploadUrl: 'https://r2.example/put/retry',
+            key: 'key-retry',
+            publicUrl: 'https://cdn.example/retry',
+          });
+        }
+        return jsonResponse(200, { video: { id: 'v1', videoUrl: 'https://cdn.example/retry' } });
+      });
+
+      const promise = uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'Timeout' });
+      await jest.advanceTimersByTimeAsync(17_000);
+      const result = await promise;
+      expect(result.success).toBe(true);
+      expect(calls).toBe(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

@@ -660,17 +660,24 @@ export async function getPresignedUploadUrl(
       status: response.status,
     };
   } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+    if (signal?.aborted) {
       return {
         success: false,
         data: {} as PresignedUploadResult,
         error: 'Upload was cancelled',
       };
     }
+    const isTimeout =
+      error instanceof Error &&
+      (error.name === 'TimeoutError' || (error.name === 'AbortError' && !signal?.aborted));
     return {
       success: false,
       data: {} as PresignedUploadResult,
-      error: error instanceof Error ? error.message : 'Failed to get upload URL',
+      error: isTimeout
+        ? 'Request timed out while getting upload URL'
+        : error instanceof Error
+          ? error.message
+          : 'Failed to get upload URL',
     };
   }
 }
@@ -836,11 +843,22 @@ async function fetchWithTimeout(
   signal?: AbortSignal
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut && !signal?.aborted) {
+      const timeoutErr = new Error('Request timed out');
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);

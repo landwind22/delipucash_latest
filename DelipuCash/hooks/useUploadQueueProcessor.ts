@@ -249,12 +249,13 @@ export function useUploadQueueProcessor() {
     let previousCount = useVideoStore.getState().pendingUploads.length;
     const unsubscribeQueue = useVideoStore.subscribe((state) => {
       const nextCount = state.pendingUploads.length;
-      if (nextCount > previousCount && onlineManager.isOnline()) {
+      const grew = nextCount > previousCount;
+      previousCount = nextCount;
+      if (grew && onlineManager.isOnline()) {
         void processQueue();
       } else if (nextCount === 0) {
         clearRetryTimer();
       }
-      previousCount = nextCount;
     });
 
     let previousUserId = useAuthStore.getState().auth?.user?.id ?? null;

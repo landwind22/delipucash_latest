@@ -843,6 +843,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
       name: 'video-store',
       version: 1,
       storage: createJSONStorage(() => AsyncStorage),
+      migrate: (persistedState) => (persistedState ?? {}) as Partial<VideoState>,
       merge: (persistedState, currentState) =>
         _resetBeforeHydration ? currentState : { ...currentState, ...(persistedState as object) },
       partialize: (state) => ({

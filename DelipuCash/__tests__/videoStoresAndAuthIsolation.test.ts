@@ -2,6 +2,7 @@ import {
   useVideoFeedStore,
   beginEngagementMutation,
   endEngagementMutation,
+  getEngagementMutationCount,
 } from '@/store/VideoFeedStore';
 import {
   useVideoStore,
@@ -61,14 +62,27 @@ describe('VideoFeedStore integrity', () => {
   it('does not clobber an in-flight optimistic like when stale server data arrives', () => {
     useVideoFeedStore.getState().setVideos([makeVideo({ id: 'v1', isLiked: false })]);
     useVideoFeedStore.getState().setVideoLiked('v1', true);
-    beginEngagementMutation('like', 'v1');
+    const gen = beginEngagementMutation('like', 'v1');
 
     useVideoFeedStore.getState().setVideos([makeVideo({ id: 'v1', isLiked: false })]);
     expect(useVideoFeedStore.getState().likedVideoIds.has('v1')).toBe(true);
 
-    endEngagementMutation('like', 'v1');
+    endEngagementMutation('like', 'v1', gen);
     useVideoFeedStore.getState().setVideos([makeVideo({ id: 'v1', isLiked: false })]);
     expect(useVideoFeedStore.getState().likedVideoIds.has('v1')).toBe(false);
+  });
+
+  it('ignores stale engagement completions from before reset()', () => {
+    const oldGen = beginEngagementMutation('like', 'v1');
+    useVideoFeedStore.getState().reset();
+    const newGen = beginEngagementMutation('like', 'v1');
+    expect(getEngagementMutationCount('like', 'v1')).toBe(1);
+
+    endEngagementMutation('like', 'v1', oldGen);
+    expect(getEngagementMutationCount('like', 'v1')).toBe(1);
+
+    endEngagementMutation('like', 'v1', newGen);
+    expect(getEngagementMutationCount('like', 'v1')).toBe(0);
   });
 });
 
@@ -163,5 +177,25 @@ describe('passive logout store isolation', () => {
     const hiddenCurrent = useHiddenContentStore.getState();
     const hiddenMerged = hiddenMerge?.({ hiddenVideoIds: ['stale-h1'] }, hiddenCurrent);
     expect((hiddenMerged as typeof hiddenCurrent).hiddenVideoIds).toEqual([]);
+  });
+
+  it('migrates version 0 persisted pendingUploads without dropping recovery payloads', () => {
+    const migrate = useVideoStore.persist.getOptions().migrate;
+    const legacy = {
+      pendingUploads: [
+        {
+          id: 'u-legacy',
+          videoUri: 'file:///v.mp4',
+          title: 'Legacy',
+          description: '',
+          duration: 5,
+          userId: 'u1',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          retryCount: 1,
+          finalizePayload: { r2VideoKey: 'k-legacy' },
+        },
+      ],
+    };
+    expect(migrate?.(legacy, 0)).toEqual(legacy);
   });
 });

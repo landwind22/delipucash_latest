@@ -223,17 +223,24 @@ export interface VideoFeedActions {
 
 let _doubleTapResetTimer: ReturnType<typeof setTimeout> | null = null;
 let _resetBeforeHydration = false;
+let _resetGeneration = 0;
 const _pendingLikes = new Map<string, number>();
 const _pendingBookmarks = new Map<string, number>();
 
 export function beginEngagementMutation(kind: 'like' | 'bookmark', videoId: string): number {
   const map = kind === 'like' ? _pendingLikes : _pendingBookmarks;
-  const next = (map.get(videoId) ?? 0) + 1;
-  map.set(videoId, next);
-  return next;
+  map.set(videoId, (map.get(videoId) ?? 0) + 1);
+  return _resetGeneration;
 }
 
-export function endEngagementMutation(kind: 'like' | 'bookmark', videoId: string): number {
+export function endEngagementMutation(
+  kind: 'like' | 'bookmark',
+  videoId: string,
+  generation: number = _resetGeneration,
+): number {
+  if (generation !== _resetGeneration) {
+    return (kind === 'like' ? _pendingLikes : _pendingBookmarks).get(videoId) ?? 0;
+  }
   const map = kind === 'like' ? _pendingLikes : _pendingBookmarks;
   const next = Math.max(0, (map.get(videoId) ?? 0) - 1);
   if (next === 0) map.delete(videoId);
@@ -243,6 +250,10 @@ export function endEngagementMutation(kind: 'like' | 'bookmark', videoId: string
 
 export function getEngagementMutationCount(kind: 'like' | 'bookmark', videoId: string): number {
   return (kind === 'like' ? _pendingLikes : _pendingBookmarks).get(videoId) ?? 0;
+}
+
+export function getEngagementResetGeneration(): number {
+  return _resetGeneration;
 }
 
 // ============================================================================
@@ -1097,6 +1108,7 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
         _doubleTapResetTimer = null;
       }
       _resetBeforeHydration = true;
+      _resetGeneration += 1;
       _pendingLikes.clear();
       _pendingBookmarks.clear();
       set(createInitialState());
@@ -1106,6 +1118,7 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
     name: 'video-feed-store',
     version: 1,
     storage: createJSONStorage(() => AsyncStorage),
+    migrate: (persistedState) => (persistedState ?? {}) as Partial<VideoFeedState>,
     merge: (persistedState, currentState) =>
       _resetBeforeHydration ? currentState : { ...currentState, ...(persistedState as object) },
     partialize: (state) => ({

@@ -142,6 +142,7 @@ export const useHiddenContentStore = create<HiddenContentState & HiddenContentAc
       name: 'hidden-content-storage',
       version: 1,
       storage: createJSONStorage(() => AsyncStorage),
+      migrate: (persistedState) => (persistedState ?? {}) as Partial<HiddenContentState>,
       merge: (persistedState, currentState) =>
         _resetBeforeHydration ? currentState : { ...currentState, ...(persistedState as object) },
     },

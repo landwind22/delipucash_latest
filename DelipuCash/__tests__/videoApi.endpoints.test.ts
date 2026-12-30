@@ -327,7 +327,10 @@ describe('getAll → getPlayableVideos', () => {
 
 describe('Phase 1 videoApi hardening', () => {
   it('refreshes an expired token on 401 and retries once with the new Bearer token', async () => {
-    mockSilentRefresh.mockResolvedValueOnce({ token: 'fresh-token', user: { id: 'u1' } });
+    mockSilentRefresh.mockImplementationOnce(async () => {
+      mockAuthState.token = 'fresh-token';
+      return { token: 'fresh-token', user: { id: 'u1' } };
+    });
     fetchMock()
       .mockResolvedValueOnce(resp({ message: 'Token expired' }, { ok: false, status: 401 }))
       .mockResolvedValueOnce(resp({ data: video({ id: 'v1' }) }));
@@ -420,5 +423,63 @@ describe('Phase 1 videoApi hardening', () => {
     const r = await videoApi.startLivestream({ title: 'Live', type: 'livestream' });
     expect(r.success).toBe(false);
     expect(r.error).toMatch(/invalid/i);
+  });
+
+  it('does not refresh or replay user A request after user B signs in', async () => {
+    let resolveFetch!: (value: MockResp) => void;
+    fetchMock().mockImplementationOnce(
+      () => new Promise<MockResp>((resolve) => { resolveFetch = resolve; }),
+    );
+    const promise = videoApi.addComment('v1', 'from-user-A');
+    mockAuthState.userId = 'u2';
+    mockAuthState.token = 'user-b-token';
+    resolveFetch(resp({ message: 'Token expired' }, { ok: false, status: 401 }));
+
+    const r = await promise;
+    expect(r.success).toBe(false);
+    expect(mockSilentRefresh).not.toHaveBeenCalled();
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not clear user B auth on delayed 403 INVALID_TOKEN from user A request', async () => {
+    let resolveFetch!: (value: MockResp) => void;
+    fetchMock().mockImplementationOnce(
+      () => new Promise<MockResp>((resolve) => { resolveFetch = resolve; }),
+    );
+    const promise = videoApi.delete('v1');
+    mockAuthState.userId = 'u2';
+    mockAuthState.token = 'user-b-token';
+    resolveFetch(resp({ message: 'Invalid token', code: 'INVALID_TOKEN' }, { ok: false, status: 403 }));
+
+    await promise;
+    expect(mockSetAuth).not.toHaveBeenCalled();
+  });
+
+  it('unwraps submitFeedback { success, data: { feedbackId, action, creatorId } } envelope', async () => {
+    fetchMock().mockResolvedValueOnce(
+      resp({
+        success: true,
+        data: { feedbackId: 'fb-1', action: 'hide_creator', creatorId: 'c-42' },
+      }),
+    );
+    const r = await videoApi.submitFeedback({ videoId: 'v1', action: 'hide_creator' });
+    expect(r.success).toBe(true);
+    expect(r.data).toEqual({ feedbackId: 'fb-1', action: 'hide_creator', creatorId: 'c-42' });
+  });
+
+  it('clears auth when retried request after 401 refresh returns 403 INVALID_TOKEN', async () => {
+    mockSilentRefresh.mockImplementationOnce(async () => {
+      mockAuthState.token = 'fresh-token';
+      return { token: 'fresh-token', user: { id: 'u1' } };
+    });
+    fetchMock()
+      .mockResolvedValueOnce(resp({ message: 'Token expired' }, { ok: false, status: 401 }))
+      .mockResolvedValueOnce(
+        resp({ message: 'Invalid token', code: 'INVALID_TOKEN' }, { ok: false, status: 403 }),
+      );
+
+    const r = await videoApi.delete('v1');
+    expect(r.success).toBe(false);
+    expect(mockSetAuth).toHaveBeenCalledWith(null);
   });
 });

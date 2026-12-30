@@ -140,6 +140,25 @@ async function parseJsonText(response: Response): Promise<{ json: any; parseFail
   }
 }
 
+function captureSessionSnapshot() {
+  const auth = useAuthStore.getState().auth;
+  return {
+    userId: auth?.user?.id ?? null,
+    token: auth?.token ?? null,
+  };
+}
+
+function isSameActiveSession(
+  snapshot: { userId: string | null; token: string | null },
+  options: { checkToken?: boolean } = {},
+): boolean {
+  const auth = useAuthStore.getState().auth;
+  if (!auth) return false;
+  if (snapshot.userId !== null && auth.user?.id !== snapshot.userId) return false;
+  if (options.checkToken && auth.token !== snapshot.token) return false;
+  return true;
+}
+
 async function fetchJson<T>(
   path: string,
   init?: RequestInit,
@@ -151,6 +170,9 @@ async function fetchJson<T>(
       "Content-Type": "application/json",
       ...(init?.headers as Record<string, string> || {}),
     };
+    const initiator = captureSessionSnapshot();
+    const sentToken = authToken ?? null;
+    let activeToken = sentToken;
 
     const doRequest = (token?: string | null) => {
       const headers = { ...baseHeaders };
@@ -160,16 +182,31 @@ async function fetchJson<T>(
       return fetchJsonWithTimeout(url, { ...init, headers });
     };
 
-    let { response, json, parseFailed } = await doRequest(authToken);
+    let { response, json, parseFailed } = await doRequest(sentToken);
 
-    if (authToken && isTokenExpiredResponse(response.status)) {
-      const refreshed = await silentRefresh();
-      if (refreshed?.token) {
-        ({ response, json, parseFailed } = await doRequest(refreshed.token));
+    if (sentToken && isTokenExpiredResponse(response.status)) {
+      const matchesBeforeRefresh = isSameActiveSession(
+        { userId: initiator.userId, token: sentToken },
+        { checkToken: true },
+      );
+      if (matchesBeforeRefresh) {
+        const refreshed = await silentRefresh();
+        if (
+          refreshed?.token &&
+          isSameActiveSession({ userId: initiator.userId, token: refreshed.token }, { checkToken: true })
+        ) {
+          activeToken = refreshed.token;
+          ({ response, json, parseFailed } = await doRequest(activeToken));
+        }
       }
     }
 
-    if (response.status === 403 && json?.code === 'INVALID_TOKEN') {
+    if (
+      response.status === 403 &&
+      json?.code === 'INVALID_TOKEN' &&
+      activeToken &&
+      isSameActiveSession({ userId: initiator.userId, token: activeToken }, { checkToken: true })
+    ) {
       useAuthStore.getState().setAuth(null);
     }
 
@@ -209,24 +246,42 @@ async function safeFollowFetch(
     const baseHeaders = (init?.headers && typeof init.headers === 'object' && !Array.isArray(init.headers))
       ? { ...(init.headers as Record<string, string>) }
       : {};
-    const hadAuth = Boolean(baseHeaders.Authorization);
+    const authHeader = baseHeaders.Authorization;
+    const sentToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    let activeToken = sentToken;
+    const initiator = captureSessionSnapshot();
 
     const doRequest = (headers: Record<string, string>) =>
       fetchJsonWithTimeout(url, { ...init, headers });
 
     let { response: res, json, parseFailed } = await doRequest(baseHeaders);
 
-    if (hadAuth && isTokenExpiredResponse(res.status)) {
-      const refreshed = await silentRefresh();
-      if (refreshed?.token) {
-        ({ response: res, json, parseFailed } = await doRequest({
-          ...baseHeaders,
-          Authorization: `Bearer ${refreshed.token}`,
-        }));
+    if (sentToken && isTokenExpiredResponse(res.status)) {
+      const matchesBeforeRefresh = isSameActiveSession(
+        { userId: initiator.userId, token: sentToken },
+        { checkToken: true },
+      );
+      if (matchesBeforeRefresh) {
+        const refreshed = await silentRefresh();
+        if (
+          refreshed?.token &&
+          isSameActiveSession({ userId: initiator.userId, token: refreshed.token }, { checkToken: true })
+        ) {
+          activeToken = refreshed.token;
+          ({ response: res, json, parseFailed } = await doRequest({
+            ...baseHeaders,
+            Authorization: `Bearer ${activeToken}`,
+          }));
+        }
       }
     }
 
-    if (res.status === 403 && json?.code === 'INVALID_TOKEN') {
+    if (
+      res.status === 403 &&
+      json?.code === 'INVALID_TOKEN' &&
+      activeToken &&
+      isSameActiveSession({ userId: initiator.userId, token: activeToken }, { checkToken: true })
+    ) {
       useAuthStore.getState().setAuth(null);
     }
 
@@ -985,15 +1040,24 @@ export const videoApi = {
     reason?: string;
   }): Promise<ApiResponse<{ feedbackId: string; action: string; creatorId?: string }>> {
     const token = getAuthToken();
-    const response = await fetchJson<{ feedbackId: string; action: string; creatorId?: string }>(
+    const response = await fetchJson<any>(
       VIDEO_ROUTES.feedback,
       { method: 'POST', body: JSON.stringify(params) },
       token,
     );
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as { feedbackId: string; action: string; creatorId?: string },
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const payload = response.data;
     return {
-      success: response.success,
-      data: response.data,
-      error: response.error,
+      success: true,
+      data: (payload?.data ?? payload) as { feedbackId: string; action: string; creatorId?: string },
+      status: response.status,
     };
   },
 

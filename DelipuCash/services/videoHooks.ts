@@ -31,6 +31,7 @@ import {
   beginEngagementMutation,
   endEngagementMutation,
   getEngagementMutationCount,
+  getEngagementResetGeneration,
 } from '@/store/VideoFeedStore';
 
 // ============================================================================
@@ -127,6 +128,14 @@ export function makeVideoCacheUpdater(videoId: string, transform: (v: Video) => 
       };
     }
 
+    // Paginated list shape ({ videos, pagination })
+    if (Array.isArray(old.videos)) {
+      return {
+        ...old,
+        videos: old.videos.map((v: Video) => (v?.id === videoId ? transform(v) : v)),
+      };
+    }
+
     // Flat list shape
     if (Array.isArray(old)) {
       return old.map((v: Video) => (v?.id === videoId ? transform(v) : v));
@@ -156,6 +165,13 @@ function makeRemoveFromFeedsUpdater(shouldRemove: (v: Video) => boolean) {
       };
     }
 
+    if (Array.isArray(old.videos)) {
+      return {
+        ...old,
+        videos: old.videos.filter((v: Video) => !v || !shouldRemove(v)),
+      };
+    }
+
     if (Array.isArray(old)) {
       return old.filter((v: Video) => !v || !shouldRemove(v));
     }
@@ -163,6 +179,9 @@ function makeRemoveFromFeedsUpdater(shouldRemove: (v: Video) => boolean) {
     return old;
   };
 }
+
+const isNonCommentVideoQuery = (query: { queryKey: readonly unknown[] }) =>
+  query.queryKey[0] === 'videos' && query.queryKey[1] !== 'comments';
 
 function restoreQueriesSnapshot(
   queryClient: ReturnType<typeof useQueryClient>,
@@ -403,7 +422,7 @@ export function useLikeVideo(): UseMutationResult<
   Video,
   Error,
   { videoId: string; isLiked: boolean },
-  { appliedDelta: number }
+  { appliedDeltas: Map<string, number>; generation: number }
 > {
   const queryClient = useQueryClient();
 
@@ -417,44 +436,80 @@ export function useLikeVideo(): UseMutationResult<
       return response.data;
     },
     onMutate: async ({ videoId, isLiked }) => {
-      beginEngagementMutation('like', videoId);
-      await Promise.all([
-        queryClient.cancelQueries({ queryKey: videoQueryKeys.detail(videoId) }),
-        queryClient.cancelQueries({ queryKey: videoQueryKeys.status(videoId) }),
-      ]);
+      const generation = beginEngagementMutation('like', videoId);
+      await queryClient.cancelQueries({ predicate: isNonCommentVideoQuery });
 
-      const existing = findCachedVideo(queryClient, videoId);
-      const appliedDelta = isLiked ? ((existing?.likes ?? 1) > 0 ? -1 : 0) : 1;
+      const intendedDelta = isLiked ? -1 : 1;
+      const appliedDeltas = new Map<string, number>();
 
-      const applyLike = makeVideoCacheUpdater(videoId, (v) => ({
-        ...v,
-        likes: Math.max(0, (v.likes ?? 0) + appliedDelta),
-        isLiked: !isLiked,
-      }));
-      queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, applyLike);
+      for (const [queryKey, old] of queryClient.getQueriesData({ predicate: isNonCommentVideoQuery })) {
+        if (!old || typeof old !== 'object') continue;
+        const keyId = JSON.stringify(queryKey);
+        let occurrence = 0;
+        const updater = makeVideoCacheUpdater(videoId, (v) => {
+          const prevLikes = v.likes ?? 0;
+          const nextLikes = Math.max(0, prevLikes + intendedDelta);
+          appliedDeltas.set(`${keyId}#${occurrence}`, nextLikes - prevLikes);
+          occurrence += 1;
+          return { ...v, likes: nextLikes, isLiked: !isLiked };
+        });
+        const next = updater(old);
+        if (next !== old) {
+          queryClient.setQueryData(queryKey, next);
+        }
+      }
+
       queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
         old ? { ...old, isLiked: !isLiked } : old,
       );
 
-      return { appliedDelta };
+      return { appliedDeltas, generation };
     },
     onError: (_, { videoId, isLiked }, context) => {
-      if (getEngagementMutationCount('like', videoId) > 1) return;
-      const appliedDelta = context?.appliedDelta ?? (isLiked ? -1 : 1);
-      const revertLike = makeVideoCacheUpdater(videoId, (v) => ({
-        ...v,
-        likes: Math.max(0, (v.likes ?? 0) - appliedDelta),
-        isLiked,
-      }));
-      queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, revertLike);
-      queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
-        old ? { ...old, isLiked } : old,
-      );
+      const isCurrentGen =
+        !context || context.generation === getEngagementResetGeneration();
+      const shouldRevertLiked =
+        isCurrentGen && getEngagementMutationCount('like', videoId) <= 1;
+      const fallbackDelta = isLiked ? -1 : 1;
+
+      for (const [queryKey, old] of queryClient.getQueriesData({ predicate: isNonCommentVideoQuery })) {
+        if (!old || typeof old !== 'object') continue;
+        const keyId = JSON.stringify(queryKey);
+        let occurrence = 0;
+        const updater = makeVideoCacheUpdater(videoId, (v) => {
+          const delta = context?.appliedDeltas.get(`${keyId}#${occurrence}`);
+          occurrence += 1;
+          if (delta === undefined && !shouldRevertLiked) return v;
+          const appliedDelta = delta ?? fallbackDelta;
+          return {
+            ...v,
+            likes: delta !== undefined ? Math.max(0, (v.likes ?? 0) - appliedDelta) : (v.likes ?? 0),
+            ...(shouldRevertLiked ? { isLiked } : {}),
+          };
+        });
+        const next = updater(old);
+        if (next !== old) {
+          queryClient.setQueryData(queryKey, next);
+        }
+      }
+
+      if (shouldRevertLiked) {
+        queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
+          old ? { ...old, isLiked } : old,
+        );
+      }
     },
-    onSettled: (_, __, { videoId }) => {
-      endEngagementMutation('like', videoId);
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.detail(videoId) });
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.status(videoId) });
+    onSettled: (_, __, { videoId }, context) => {
+      const generation = context?.generation ?? getEngagementResetGeneration();
+      const remaining = endEngagementMutation('like', videoId, generation);
+      if (remaining === 0) {
+        queryClient.invalidateQueries({ queryKey: videoQueryKeys.detail(videoId) });
+        queryClient.invalidateQueries({ queryKey: videoQueryKeys.status(videoId) });
+        queryClient.invalidateQueries({
+          predicate: isNonCommentVideoQuery,
+          refetchType: 'inactive',
+        });
+      }
     },
   });
 }
@@ -471,7 +526,8 @@ export function useLikeVideo(): UseMutationResult<
 export function useBookmarkVideo(): UseMutationResult<
   Video,
   Error,
-  { videoId: string; isBookmarked: boolean }
+  { videoId: string; isBookmarked: boolean },
+  { generation: number }
 > {
   const queryClient = useQueryClient();
 
@@ -483,37 +539,45 @@ export function useBookmarkVideo(): UseMutationResult<
       return response.data;
     },
     onMutate: async ({ videoId, isBookmarked }) => {
-      beginEngagementMutation('bookmark', videoId);
-      await Promise.all([
-        queryClient.cancelQueries({ queryKey: videoQueryKeys.detail(videoId) }),
-        queryClient.cancelQueries({ queryKey: videoQueryKeys.status(videoId) }),
-      ]);
+      const generation = beginEngagementMutation('bookmark', videoId);
+      await queryClient.cancelQueries({ predicate: isNonCommentVideoQuery });
 
       const applyBookmark = makeVideoCacheUpdater(videoId, (v) => ({
         ...v,
         isBookmarked: !isBookmarked,
       }));
-      queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, applyBookmark);
+      queryClient.setQueriesData({ predicate: isNonCommentVideoQuery }, applyBookmark);
       queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
         old ? { ...old, isBookmarked: !isBookmarked } : old,
       );
+
+      return { generation };
     },
-    onError: (_, { videoId, isBookmarked }) => {
-      if (getEngagementMutationCount('bookmark', videoId) > 1) return;
+    onError: (_, { videoId, isBookmarked }, context) => {
+      const isCurrentGen =
+        !context || context.generation === getEngagementResetGeneration();
+      if (!isCurrentGen || getEngagementMutationCount('bookmark', videoId) > 1) return;
       const revertBookmark = makeVideoCacheUpdater(videoId, (v) => ({
         ...v,
         isBookmarked,
       }));
-      queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, revertBookmark);
+      queryClient.setQueriesData({ predicate: isNonCommentVideoQuery }, revertBookmark);
       queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
         old ? { ...old, isBookmarked } : old,
       );
     },
-    onSettled: (_, __, { videoId }) => {
-      endEngagementMutation('bookmark', videoId);
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.detail(videoId) });
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.bookmarked() });
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.status(videoId) });
+    onSettled: (_, __, { videoId }, context) => {
+      const generation = context?.generation ?? getEngagementResetGeneration();
+      const remaining = endEngagementMutation('bookmark', videoId, generation);
+      if (remaining === 0) {
+        queryClient.invalidateQueries({ queryKey: videoQueryKeys.detail(videoId) });
+        queryClient.invalidateQueries({ queryKey: videoQueryKeys.bookmarked() });
+        queryClient.invalidateQueries({ queryKey: videoQueryKeys.status(videoId) });
+        queryClient.invalidateQueries({
+          predicate: isNonCommentVideoQuery,
+          refetchType: 'inactive',
+        });
+      }
     },
   });
 }
@@ -666,7 +730,10 @@ export function useAddVideoComment(): UseMutationResult<
     // because useVideoCommentsQuery appends { page, limit } to the base key
     onMutate: async ({ videoId, text, mediaUrls }) => {
       const baseKey = videoQueryKeys.comments(videoId);
-      await queryClient.cancelQueries({ queryKey: baseKey });
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: baseKey }),
+        queryClient.cancelQueries({ predicate: isNonCommentVideoQuery }),
+      ]);
 
       // Snapshot ALL matching comment queries (fuzzy match)
       const previousQueries = queryClient.getQueriesData<CommentsData>({ queryKey: baseKey });
@@ -848,8 +915,6 @@ export function useInfiniteFollowingVideos(params: { limit?: number; enabled?: b
  * Hook to fetch live videos
  */
 export function useLiveVideos(): UseQueryResult<LivestreamListItem[]> {
-  const refetchInterval = useAdaptiveInterval(60_000);
-
   return useQuery({
     queryKey: videoQueryKeys.livestreams(),
     queryFn: async () => {
@@ -858,7 +923,7 @@ export function useLiveVideos(): UseQueryResult<LivestreamListItem[]> {
       return response.data;
     },
     staleTime: 1000 * 30,
-    refetchInterval,
+    refetchInterval: 60_000,
     refetchIntervalInBackground: false,
   });
 }
