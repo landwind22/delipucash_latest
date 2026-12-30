@@ -176,4 +176,57 @@ describe('validateBuilderSurvey — conditional logic guards', () => {
     }));
     expect(r.error).toMatch(/Question 1:.*itself/i);
   });
+
+  it('rejects blank comparison values and non-numeric or boolean numeric comparisons', () => {
+    const blank = validateBuilderSurvey(base({
+      questions: [
+        { id: 'q1', text: 'Tier?', type: 'text', options: [] },
+        {
+          id: 'q2',
+          text: 'Details?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'q1', operator: 'equals', value: '   ', action: 'show' }],
+          },
+        },
+      ],
+    }));
+    expect(blank.error).toMatch(/Question 2:.*comparison value/i);
+
+    const nonNum = validateBuilderSurvey(base({
+      questions: [
+        { id: 'q1', text: 'Age?', type: 'number', options: [] },
+        {
+          id: 'q2',
+          text: 'Details?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'q1', operator: 'greater_than', value: 'abc', action: 'show' }],
+          },
+        },
+      ],
+    }));
+    expect(nonNum.error).toMatch(/Question 2:.*valid number/i);
+
+    const boolNum = validateBuilderSurvey(base({
+      questions: [
+        { id: 'q1', text: 'Active?', type: 'boolean', options: ['Yes', 'No'] },
+        {
+          id: 'q2',
+          text: 'Details?',
+          type: 'text',
+          options: [],
+          conditionalLogic: {
+            logicType: 'all',
+            rules: [{ sourceQuestionId: 'q1', operator: 'greater_than', value: true, action: 'show' }],
+          },
+        },
+      ],
+    }));
+    expect(boolNum.error).toMatch(/Question 2:.*valid number/i);
+  });
 });

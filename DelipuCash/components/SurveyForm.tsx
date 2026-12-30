@@ -527,7 +527,11 @@ const SurveyForm: React.FC<SurveyFormProps> = ({
               </View>
             )}
             {renderQuestionTypeIcon(question.type)}
-            <Text style={[styles.questionTitle, { color: colors.text }]} numberOfLines={isExpanded ? undefined : 1}>
+            <Text
+              style={[styles.questionTitle, { color: colors.text }]}
+              numberOfLines={isExpanded ? 2 : 1}
+              ellipsizeMode="tail"
+            >
               {question.text || 'Untitled Question'}
             </Text>
             {question.required && (
@@ -539,8 +543,18 @@ const SurveyForm: React.FC<SurveyFormProps> = ({
               </View>
             )}
           </View>
-          <View style={styles.questionActions}>
-            {/* Conditional Logic — only show if there are preceding questions */}
+          <View style={[styles.expandIcon, { backgroundColor: withAlpha(colors.text, 0.06) }]}>
+            {isExpanded ? <ChevronUp size={16} color={colors.textMuted} /> : <ChevronDown size={16} color={colors.textMuted} />}
+          </View>
+        </Pressable>
+
+        {(questionIndex > 0 || questions.length > 1) && (
+          <View
+            style={[
+              styles.questionActionBar,
+              { borderTopColor: withAlpha(colors.border, 0.4) },
+            ]}
+          >
             {questionIndex > 0 && (
               <TouchableOpacity
                 onPress={() => {
@@ -548,32 +562,42 @@ const SurveyForm: React.FC<SurveyFormProps> = ({
                   setConditionalLogicQuestionId(question.id);
                 }}
                 style={styles.actionButton}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                 accessibilityRole="button"
                 accessibilityLabel={`Configure conditional logic for question ${questionIndex + 1}`}
               >
                 <GitBranch
-                  size={16}
+                  size={15}
                   color={question.conditionalLogic?.rules?.length ? colors.primary : colors.textMuted}
                 />
+                <Text
+                  style={[
+                    styles.actionButtonText,
+                    {
+                      color: question.conditionalLogic?.rules?.length
+                        ? colors.primary
+                        : colors.textMuted,
+                    },
+                  ]}
+                >
+                  {question.conditionalLogic?.rules?.length
+                    ? `Logic (${question.conditionalLogic.rules.length})`
+                    : 'Logic'}
+                </Text>
               </TouchableOpacity>
             )}
             {questions.length > 1 && (
               <TouchableOpacity
                 onPress={() => removeQuestion(question.id)}
                 style={styles.actionButton}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                 accessibilityRole="button"
                 accessibilityLabel={`Delete question ${questionIndex + 1}`}
               >
-                <Trash2 size={16} color={colors.error} />
+                <Trash2 size={15} color={colors.error} />
+                <Text style={[styles.actionButtonText, { color: colors.error }]}>Delete</Text>
               </TouchableOpacity>
             )}
-            <View style={[styles.expandIcon, { backgroundColor: withAlpha(colors.text, 0.06) }]}>
-              {isExpanded ? <ChevronUp size={16} color={colors.textMuted} /> : <ChevronDown size={16} color={colors.textMuted} />}
-            </View>
           </View>
-        </Pressable>
+        )}
 
         {isExpanded && (
           <Animated.View style={[styles.questionContent, { opacity: fadeAnim }]}>
@@ -1039,7 +1063,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({
               accessibilityLabel="Reward per response in UGX"
             />
             <Text style={[styles.helperText, { color: colors.textMuted }]}>
-              Points awarded to each respondent
+              Budgeted reward per response in UGX (respondents earn platform reward points)
             </Text>
           </View>
 
@@ -1087,10 +1111,15 @@ const SurveyForm: React.FC<SurveyFormProps> = ({
         </View>
 
         {/* Questions */}
-        <View style={styles.section}>
+        <View style={styles.questionsSection}>
           <View style={styles.questionsHeader}>
             <Text style={[styles.sectionTitle, { color: colors.text }]}>Questions</Text>
-            <TouchableOpacity onPress={addQuestion} style={[styles.addQuestionButton, { backgroundColor: colors.primary }]}>
+            <TouchableOpacity
+              onPress={addQuestion}
+              style={[styles.addQuestionButton, { backgroundColor: colors.primary }]}
+              accessibilityRole="button"
+              accessibilityLabel="Add question"
+            >
               <Plus size={16} color={colors.primaryText} />
               <Text style={[styles.addQuestionText, { color: colors.primaryText }]}>Add Question</Text>
             </TouchableOpacity>
@@ -1476,13 +1505,17 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    padding: SPACING.base,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.base,
   },
   section: {
     marginBottom: SPACING.lg,
     borderRadius: RADIUS.xl,
     borderWidth: BORDER_WIDTH.thin,
-    padding: SPACING.lg,
+    padding: SPACING.base,
+  },
+  questionsSection: {
+    marginBottom: SPACING.lg,
   },
   sectionTitle: {
     fontSize: TYPOGRAPHY.fontSize.xl,
@@ -1516,6 +1549,7 @@ const styles = StyleSheet.create({
   dateRow: {
     flexDirection: 'row',
     gap: SPACING.sm,
+    marginBottom: SPACING.md,
   },
   dateButton: {
     flex: 1,
@@ -1544,7 +1578,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
     gap: SPACING.xs,
-    minHeight: 44,
+    minHeight: 48,
   },
   addQuestionText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -1593,28 +1627,41 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     padding: SPACING.md,
+    gap: SPACING.sm,
     minHeight: 56,
   },
   questionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
+    minWidth: 0,
     gap: SPACING.xs,
   },
   questionTitle: {
     fontSize: TYPOGRAPHY.fontSize.base,
     flex: 1,
+    flexShrink: 1,
   },
-  questionActions: {
+  questionActionBar: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'flex-end',
     gap: SPACING.sm,
+    paddingHorizontal: SPACING.sm,
+    borderTopWidth: BORDER_WIDTH.thin,
   },
   actionButton: {
-    minWidth: 48,
-    minHeight: 48,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: SPACING.xs,
+    minWidth: 48,
+    minHeight: 48,
+    paddingHorizontal: SPACING.sm,
+  },
+  actionButtonText: {
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontWeight: '600',
   },
   questionContent: {
     padding: SPACING.md,

@@ -204,6 +204,42 @@ describe('validateConditionalLogic', () => {
     const errors = validateConditionalLogic(questions);
     expect(errors.some((e) => /appear before/i.test(e.message))).toBe(true);
   });
+
+  it('rejects blank comparison values for operators that require a value', () => {
+    for (const operator of ['equals', 'not_equals', 'contains', 'greater_than', 'less_than'] as const) {
+      const questions = [
+        { id: 'q1', conditionalLogic: null },
+        { id: 'q2', conditionalLogic: config([rule({ sourceQuestionId: 'q1', operator, value: '   ' })]) },
+      ];
+      const errors = validateConditionalLogic(questions);
+      expect(errors).toEqual([
+        { questionId: 'q2', ruleIndex: 0, message: 'Rule 1 requires a comparison value' },
+      ]);
+    }
+  });
+
+  it('rejects non-numeric values for greater_than and less_than', () => {
+    for (const operator of ['greater_than', 'less_than'] as const) {
+      const questions = [
+        { id: 'q1', conditionalLogic: null },
+        { id: 'q2', conditionalLogic: config([rule({ sourceQuestionId: 'q1', operator, value: 'abc' })]) },
+      ];
+      const errors = validateConditionalLogic(questions);
+      expect(errors).toEqual([
+        { questionId: 'q2', ruleIndex: 0, message: 'Rule 1 requires a valid number' },
+      ]);
+    }
+  });
+
+  it('allows empty values for is_empty and is_not_empty', () => {
+    for (const operator of ['is_empty', 'is_not_empty'] as const) {
+      const questions = [
+        { id: 'q1', conditionalLogic: null },
+        { id: 'q2', conditionalLogic: config([rule({ sourceQuestionId: 'q1', operator, value: '' })]) },
+      ];
+      expect(validateConditionalLogic(questions)).toEqual([]);
+    }
+  });
 });
 
 describe('operator metadata helpers', () => {

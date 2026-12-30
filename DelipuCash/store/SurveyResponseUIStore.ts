@@ -15,6 +15,7 @@ import { persist, createJSONStorage, devtools } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { SurveyResponse, Survey, UploadSurvey } from '../types';
+import { deriveSurveyStatus, getSurveyStatusLabel } from '../utils/surveyStatus';
 
 // ============================================================================
 // TYPES
@@ -576,7 +577,10 @@ export const exportToPDFHtml = (
     <div class="meta">
       <span class="meta-item"><strong>Exported:</strong> ${escapeHtml(formatDate(new Date().toISOString()))}</span>
       <span class="meta-item"><strong>Total Responses:</strong> ${parsedResponses.length}</span>
-      <span class="meta-item"><strong>Status:</strong> ${escapeHtml(survey.status || 'Active')}</span>
+      <span class="meta-item"><strong>Status:</strong> ${escapeHtml(getSurveyStatusLabel(deriveSurveyStatus({
+        ...survey,
+        totalResponses: survey.responsesCount ?? survey.responsesSubmitted ?? survey.totalResponses ?? parsedResponses.length,
+      })))}</span>
     </div>
   </div>
 

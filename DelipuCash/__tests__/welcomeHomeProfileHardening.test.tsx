@@ -1,5 +1,5 @@
 import React from 'react';
-import { renderHook, waitFor, fireEvent, act } from '@testing-library/react-native';
+import { cleanupAsync, renderHook, waitFor, fireEvent, act } from '@testing-library/react-native';
 import { AccessibilityInfo, InteractionManager, KeyboardAvoidingView } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router } from 'expo-router';
@@ -200,6 +200,25 @@ describe('Welcome / Home / Profile hardening', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockReduceMotion = false;
+    global.fetch = jest.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    );
+    jest.spyOn(apis.transactions, 'getAll').mockResolvedValue({
+      success: true,
+      data: {
+        transactions: [],
+        pagination: { page: 1, limit: 20, total: 0, totalPages: 0, hasMore: false },
+      },
+    });
+    jest.spyOn(apis.notifications, 'getUnreadCount').mockResolvedValue({
+      success: true,
+      data: { count: 0 },
+    });
     jest.spyOn(userApi, 'getProfile').mockResolvedValue({
       success: true,
       data: sampleUser,
@@ -243,7 +262,8 @@ describe('Welcome / Home / Profile hardening', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await cleanupAsync();
     global.fetch = originalFetch;
     useAuthStore.getState().setAuth(null);
     jest.restoreAllMocks();

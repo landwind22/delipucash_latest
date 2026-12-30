@@ -1,6 +1,7 @@
 import React from 'react';
-import { Modal } from 'react-native';
+import { KeyboardAvoidingView, Modal, ScrollView, StyleSheet } from 'react-native';
 import { renderWithProviders, screen, fireEvent } from '@/test-utils';
+import CreateSurveyScreen from '@/app/create-survey';
 import { ConditionalLogicEditor } from '@/components/survey/ConditionalLogicEditor';
 import SurveyForm from '@/components/SurveyForm';
 import { AnalyticsDashboard } from '@/components/survey/AnalyticsDashboard';
@@ -13,6 +14,26 @@ import { DARK_COLORS } from '@/utils/theme';
 jest.mock('expo-router', () => ({
   __esModule: true,
   router: { push: jest.fn(), back: jest.fn(), replace: jest.fn() },
+  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
+  useLocalSearchParams: () => ({}),
+}));
+
+jest.mock('@/utils/auth', () => ({
+  ...jest.requireActual('@/utils/auth'),
+  useAuth: () => ({
+    isAuthenticated: true,
+    isReady: true,
+    auth: { user: { id: 'u-1', role: 'ADMIN' } },
+  }),
+  useAuthModal: () => ({ open: jest.fn() }),
+}));
+
+jest.mock('@/services/purchasesHooks', () => ({
+  useSurveyCreatorAccess: () => ({
+    canCreateSurvey: true,
+    isLoading: false,
+    subscription: null,
+  }),
 }));
 
 jest.mock('@/services/hooks', () => ({
@@ -134,6 +155,78 @@ describe('ConditionalLogicEditor', () => {
       rules: [{ sourceQuestionId: 'q1', operator: 'equals', value: 'true', action: 'show' }],
     });
   });
+
+  it('disables Save Logic when a text rule value is blank and wraps modal in KeyboardAvoidingView', () => {
+    const q1Text: BuilderQuestionData = {
+      id: 'q1',
+      text: 'Tier',
+      type: 'text',
+      options: [],
+      required: false,
+    };
+    const onSave = jest.fn();
+    const utils = renderWithProviders(
+      <ConditionalLogicEditor
+        question={q2Target}
+        allQuestions={[q1Text, q2Target]}
+        config={null}
+        onSave={onSave}
+        onClose={jest.fn()}
+        visible
+      />,
+    );
+
+    const kav = utils.UNSAFE_getByType(KeyboardAvoidingView);
+    expect(kav.props.behavior).toBe('padding');
+    const scroll = utils.UNSAFE_getByType(ScrollView);
+    expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
+
+    fireEvent.press(screen.getByRole('button', { name: 'Add condition rule' }));
+    const saveBtn = screen.getByRole('button', { name: 'Save conditional logic' });
+    expect(saveBtn.props.accessibilityState?.disabled).toBe(true);
+    expect(screen.getByText('Rule 1 requires a comparison value')).toBeOnTheScreen();
+
+    fireEvent.changeText(screen.getByPlaceholderText('Enter value...'), 'VIP');
+    expect(saveBtn.props.accessibilityState?.disabled).toBe(false);
+    fireEvent.press(saveBtn);
+    expect(onSave).toHaveBeenCalledWith({
+      logicType: 'all',
+      rules: [{ sourceQuestionId: 'q1', operator: 'equals', value: 'VIP', action: 'show' }],
+    });
+  });
+
+  it('allows saving an empty value after switching a text rule operator to is empty', () => {
+    const q1Text: BuilderQuestionData = {
+      id: 'q1',
+      text: 'Tier',
+      type: 'text',
+      options: [],
+      required: false,
+    };
+    const onSave = jest.fn();
+    renderWithProviders(
+      <ConditionalLogicEditor
+        question={q2Target}
+        allQuestions={[q1Text, q2Target]}
+        config={null}
+        onSave={onSave}
+        onClose={jest.fn()}
+        visible
+      />,
+    );
+
+    fireEvent.press(screen.getByRole('button', { name: 'Add condition rule' }));
+    fireEvent.press(screen.getByRole('button', { name: 'Select comparison operator' }));
+    fireEvent.press(screen.getByText('is empty'));
+
+    const saveBtn = screen.getByRole('button', { name: 'Save conditional logic' });
+    expect(saveBtn.props.accessibilityState?.disabled).toBe(false);
+    fireEvent.press(saveBtn);
+    expect(onSave).toHaveBeenCalledWith({
+      logicType: 'all',
+      rules: [{ sourceQuestionId: 'q1', operator: 'is_empty', value: '', action: 'show' }],
+    });
+  });
 });
 
 describe('SurveyForm builder defaults & icon contrast', () => {
@@ -145,6 +238,53 @@ describe('SurveyForm builder defaults & icon contrast', () => {
     expect(q.options).toEqual(['Option 1', 'Option 2']);
     expect(screen.getByPlaceholderText('Option 1')).toBeOnTheScreen();
     expect(screen.getByPlaceholderText('Option 2')).toBeOnTheScreen();
+  });
+
+  it('separates Q2 logic and delete actions from the question header with 48dp targets and updated copy', () => {
+    renderWithProviders(<SurveyForm />);
+    const addBtn = screen.getByRole('button', { name: 'Add question' });
+    expect(StyleSheet.flatten(addBtn.props.style).minHeight).toBeGreaterThanOrEqual(48);
+    expect(
+      screen.getByText('Budgeted reward per response in UGX (respondents earn platform reward points)'),
+    ).toBeOnTheScreen();
+
+    fireEvent.press(addBtn);
+
+    const q2Group = screen.getByLabelText('Question 2: Untitled');
+    const q2Logic = screen.getByRole('button', { name: 'Configure conditional logic for question 2' });
+    const q2Delete = screen.getByRole('button', { name: 'Delete question 2' });
+    expect(StyleSheet.flatten(q2Logic.props.style).minHeight).toBeGreaterThanOrEqual(48);
+    expect(StyleSheet.flatten(q2Delete.props.style).minHeight).toBeGreaterThanOrEqual(48);
+
+    const headerButton = q2Group.findAll(
+      (node: { props?: { accessibilityRole?: string; accessibilityState?: { expanded?: boolean } } }) =>
+        node.props?.accessibilityRole === 'button' && node.props?.accessibilityState?.expanded !== undefined,
+    )[0];
+    expect(headerButton).toBeTruthy();
+
+    const headerChildrenLabels: string[] = [];
+    const collect = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      const el = node as { props?: { accessibilityLabel?: string; children?: unknown } };
+      if (el.props?.accessibilityLabel) headerChildrenLabels.push(el.props.accessibilityLabel);
+      const kids = el.props?.children;
+      if (Array.isArray(kids)) kids.forEach(collect);
+      else collect(kids);
+    };
+    collect(headerButton);
+    expect(headerChildrenLabels).not.toContain('Configure conditional logic for question 2');
+    expect(headerChildrenLabels).not.toContain('Delete question 2');
+  });
+});
+
+describe('CreateSurveyScreen tab switcher copy', () => {
+  it('renders concise non-indented phone tab subtitles', () => {
+    renderWithProviders(<CreateSurveyScreen />);
+    for (const label of ['Manual', 'Describe it', 'From file']) {
+      const node = screen.getByText(label);
+      expect(node).toBeOnTheScreen();
+      expect(StyleSheet.flatten(node.props.style).marginLeft).toBeUndefined();
+    }
   });
 });
 
