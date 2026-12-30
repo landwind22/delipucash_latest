@@ -69,7 +69,10 @@ async function doRefresh(): Promise<AuthData | null> {
 
     if (!res.ok) {
       if (res.status === 401 || res.status === 403) {
-        authStoreAdapter.setAuth(null);
+        const latestAuth = authStoreAdapter.getAuth();
+        if (latestAuth && latestAuth.refreshToken === auth.refreshToken) {
+          authStoreAdapter.setAuth(null);
+        }
       }
       return null;
     }

@@ -5,7 +5,8 @@
  * comes back online. Mount once in _layout.tsx.
  *
  * - Processes uploads sequentially (one at a time to avoid bandwidth contention)
- * - Max 3 retries per item; permanently failed items are discarded with toast
+ * - Automatic retry budget pauses at MAX_RETRIES while keeping recoverable records;
+ *   reconnect, app foreground, or user switch restarts the retry budget.
  * - Cross-user guard: skips uploads from a different userId
  * - Race condition guard: skips items already being processed
  *
@@ -13,7 +14,8 @@
  */
 
 import { useEffect, useRef } from 'react';
-import * as FileSystem from 'expo-file-system';
+import { AppState, Platform } from 'react-native';
+import { File } from 'expo-file-system';
 import { useVideoStore } from '@/store/VideoStore';
 import { useAuthStore } from '@/utils/auth/store';
 import { useToast } from '@/components/ui/Toast';
@@ -22,15 +24,32 @@ import {
   uploadVideoViaPresignedUrl,
   uploadThumbnailViaPresignedUrl,
   finalizeVideoUploadOnly,
+  getFinalizePayload,
+  isPermanentUploadError,
 } from '@/services/r2UploadService';
 
 const MAX_RETRIES = 3;
+const BASE_RETRY_DELAY_MS = 5_000;
+const MAX_RETRY_DELAY_MS = 60_000;
+
+function fileExists(uri: string): boolean {
+  if (Platform.OS === 'web' || !uri.startsWith('file://')) {
+    return true;
+  }
+  try {
+    const exists = new File(uri).exists;
+    return typeof exists === 'boolean' ? exists : true;
+  } catch {
+    return true;
+  }
+}
 
 export function useUploadQueueProcessor() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
   const processingRef = useRef<Set<string>>(new Set());
   const isProcessingRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToastRef = useRef(showToast);
 
   useEffect(() => {
@@ -38,21 +57,58 @@ export function useUploadQueueProcessor() {
   }, [showToast]);
 
   useEffect(() => {
+    let isMounted = true;
+    let rerunRequested = false;
+
+    const clearRetryTimer = () => {
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+
+    const scheduleRetryIfNeeded = (currentUserId: string) => {
+      clearRetryTimer();
+      if (!isMounted || !onlineManager.isOnline()) return;
+      const remaining = useVideoStore
+        .getState()
+        .pendingUploads.filter(
+          (u) => u.userId === currentUserId && u.retryCount < MAX_RETRIES,
+        );
+      if (remaining.length === 0) return;
+
+      const minRetryCount = Math.min(...remaining.map((u) => u.retryCount));
+      const delay = Math.min(
+        BASE_RETRY_DELAY_MS * 2 ** Math.max(0, minRetryCount),
+        MAX_RETRY_DELAY_MS,
+      );
+      retryTimerRef.current = setTimeout(() => {
+        retryTimerRef.current = null;
+        if (isMounted && onlineManager.isOnline()) {
+          void processQueue();
+        }
+      }, delay);
+    };
+
     const processQueue = async () => {
-      // Prevent concurrent processing
-      if (isProcessingRef.current) return;
+      if (!onlineManager.isOnline()) return;
+      if (isProcessingRef.current) {
+        rerunRequested = true;
+        return;
+      }
       isProcessingRef.current = true;
+      clearRetryTimer();
+
+      let currentUserId: string | undefined;
 
       try {
         const auth = useAuthStore.getState().auth;
         if (!auth?.user?.id) return;
 
-        const currentUserId = auth.user.id;
+        currentUserId = auth.user.id;
         const pending = [...useVideoStore.getState().pendingUploads];
         if (pending.length === 0) return;
 
-        // Let the user know queued work is being retried (silent-retry UX gap:
-        // previously the only signal was the eventual success/failure toast).
         const retryable = pending.filter(
           (u) => u.userId === currentUserId && u.retryCount < MAX_RETRIES,
         );
@@ -64,32 +120,24 @@ export function useUploadQueueProcessor() {
         }
 
         for (const upload of pending) {
-          // Skip if already being processed (race condition guard)
+          if (!isMounted || useAuthStore.getState().auth?.user?.id !== currentUserId) {
+            return;
+          }
+
           if (processingRef.current.has(upload.id)) continue;
 
-          // Skip if upload belongs to a different user (stale data)
-          if (upload.userId !== currentUserId) {
-            useVideoStore.getState().removePendingUpload(upload.id);
-            continue;
-          }
+          if (upload.userId !== currentUserId) continue;
 
-          // Discard if max retries exceeded
-          if (upload.retryCount >= MAX_RETRIES) {
-            useVideoStore.getState().removePendingUpload(upload.id);
-            showToastRef.current({
-              message: `Upload of "${upload.title}" failed after multiple attempts.`,
-              type: 'error',
-            });
-            continue;
-          }
+          if (upload.retryCount >= MAX_RETRIES) continue;
 
           processingRef.current.add(upload.id);
 
           try {
-            // Finalize-only recovery: the file is already in R2 — just
-            // re-send the (idempotent) finalize call; never re-upload.
             if (upload.finalizePayload) {
               await finalizeVideoUploadOnly(upload.finalizePayload);
+              if (!isMounted || useAuthStore.getState().auth?.user?.id !== currentUserId) {
+                return;
+              }
               useVideoStore.getState().removePendingUpload(upload.id);
               queryClient.invalidateQueries({ queryKey: ['videos'] });
               showToastRef.current({
@@ -99,12 +147,7 @@ export function useUploadQueueProcessor() {
               continue;
             }
 
-            // Validate the video file still exists — the OS may purge cache
-            // files between queueing and retry (especially across restarts).
-            // A missing file can never succeed, so drop it with a specific
-            // message instead of burning retries on a generic failure.
-            const videoInfo = await FileSystem.getInfoAsync(upload.videoUri).catch(() => null);
-            if (!videoInfo?.exists) {
+            if (!fileExists(upload.videoUri)) {
               useVideoStore.getState().removePendingUpload(upload.id);
               showToastRef.current({
                 message: `"${upload.title}" can't be uploaded — the video file no longer exists on this device.`,
@@ -113,18 +156,11 @@ export function useUploadQueueProcessor() {
               continue;
             }
 
-            // Validate thumbnail file still exists (may be cleaned up after app restart)
             let thumbnailUri = upload.thumbnailUri;
-            if (thumbnailUri) {
-              try {
-                const info = await FileSystem.getInfoAsync(thumbnailUri);
-                if (!info.exists) thumbnailUri = undefined;
-              } catch {
-                thumbnailUri = undefined;
-              }
+            if (thumbnailUri && !fileExists(thumbnailUri)) {
+              thumbnailUri = undefined;
             }
 
-            // Upload thumbnail first if available, then video via presigned URL
             let thumbnailData: { key: string; publicUrl: string; mimeType: string } | undefined;
             if (thumbnailUri) {
               const thumbFileName = thumbnailUri.split('/').pop() || 'thumbnail.jpg';
@@ -137,20 +173,18 @@ export function useUploadQueueProcessor() {
               upload.videoUri,
               upload.userId,
               { title: upload.title, description: upload.description, duration: upload.duration },
-              {}, // no progress tracking for background retry
+              {},
               thumbnailData
             );
 
             if (!result.success) {
-              throw new Error('Upload failed');
+              throw new Error(result.error || 'Upload failed');
             }
 
-            // Remove from queue on success
+            if (!isMounted || useAuthStore.getState().auth?.user?.id !== currentUserId) {
+              return;
+            }
             useVideoStore.getState().removePendingUpload(upload.id);
-
-            // The queue bypasses the upload hooks, so invalidate the feed
-            // caches here — otherwise the new video only appears after
-            // staleTime expiry.
             queryClient.invalidateQueries({ queryKey: ['videos'] });
 
             showToastRef.current({
@@ -158,32 +192,109 @@ export function useUploadQueueProcessor() {
               type: 'success',
             });
           } catch (error) {
-            // Single increment per failed attempt (a second pre-attempt
-            // increment used to double-count, halving the real retry budget)
+            if (!isMounted || useAuthStore.getState().auth?.user?.id !== currentUserId) {
+              return;
+            }
             const errorMsg = error instanceof Error ? error.message : 'Unknown error';
-            useVideoStore.getState().incrementUploadRetry(upload.id, errorMsg);
-            // Stays in queue for next online event
+            if (isPermanentUploadError(error)) {
+              useVideoStore.getState().removePendingUpload(upload.id);
+              showToastRef.current({
+                message: `Upload of "${upload.title}" failed: ${errorMsg}`,
+                type: 'error',
+              });
+              continue;
+            }
+
+            const finalizePayload = getFinalizePayload(error);
+            useVideoStore.getState().incrementUploadRetry(upload.id, errorMsg, finalizePayload);
+            const updatedRetryCount =
+              useVideoStore.getState().pendingUploads.find((u) => u.id === upload.id)?.retryCount ??
+              upload.retryCount + 1;
+            if (updatedRetryCount >= MAX_RETRIES) {
+              showToastRef.current({
+                message: `Upload of "${upload.title}" paused after multiple attempts — will retry when connection improves.`,
+                type: 'warning',
+              });
+            }
           } finally {
             processingRef.current.delete(upload.id);
           }
         }
       } finally {
         isProcessingRef.current = false;
+        if (rerunRequested && isMounted && onlineManager.isOnline()) {
+          rerunRequested = false;
+          void processQueue();
+        } else if (currentUserId) {
+          rerunRequested = false;
+          scheduleRetryIfNeeded(currentUserId);
+        }
       }
     };
 
-    // Subscribe to TanStack Query's online manager for authoritative online status
-    const unsubscribe = onlineManager.subscribe((isOnline) => {
-      if (isOnline) {
-        processQueue();
+    let wasOnline = onlineManager.isOnline();
+    const restartRetryBudgetAndProcess = () => {
+      const uid = useAuthStore.getState().auth?.user?.id;
+      if (!uid || !onlineManager.isOnline()) return;
+      useVideoStore.getState().resetPendingUploadRetries(uid, processingRef.current);
+      void processQueue();
+    };
+
+    const unsubscribeOnline = onlineManager.subscribe((isOnline) => {
+      const reconnected = !wasOnline && isOnline;
+      wasOnline = isOnline;
+      if (reconnected) {
+        restartRetryBudgetAndProcess();
+      } else if (isOnline) {
+        void processQueue();
+      } else {
+        clearRetryTimer();
       }
     });
 
-    // Also process on mount if already online (handles app restart with stale queue items)
+    let previousCount = useVideoStore.getState().pendingUploads.length;
+    const unsubscribeQueue = useVideoStore.subscribe((state) => {
+      const nextCount = state.pendingUploads.length;
+      const grew = nextCount > previousCount;
+      previousCount = nextCount;
+      if (grew && onlineManager.isOnline()) {
+        void processQueue();
+      } else if (nextCount === 0) {
+        clearRetryTimer();
+      }
+    });
+
+    let previousUserId = useAuthStore.getState().auth?.user?.id ?? null;
+    const unsubscribeAuth = useAuthStore.subscribe((state) => {
+      const nextUserId = state.auth?.user?.id ?? null;
+      if (nextUserId && nextUserId !== previousUserId && onlineManager.isOnline()) {
+        restartRetryBudgetAndProcess();
+      } else if (!nextUserId) {
+        clearRetryTimer();
+      }
+      previousUserId = nextUserId;
+    });
+
+    let previousAppState = AppState.currentState;
+    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+      const cameFromBackground = previousAppState === 'background' && nextState === 'active';
+      previousAppState = nextState;
+      if (cameFromBackground && onlineManager.isOnline()) {
+        restartRetryBudgetAndProcess();
+      }
+    });
+
     if (onlineManager.isOnline()) {
-      processQueue();
+      restartRetryBudgetAndProcess();
     }
 
-    return unsubscribe;
+    return () => {
+      isMounted = false;
+      clearRetryTimer();
+      unsubscribeOnline();
+      unsubscribeQueue();
+      unsubscribeAuth();
+      appStateSubscription.remove();
+    };
   }, [queryClient]);
 }

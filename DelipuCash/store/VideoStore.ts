@@ -258,7 +258,8 @@ export interface VideoActions {
   // Pending upload queue
   enqueuePendingUpload: (upload: Omit<PendingUpload, 'id' | 'retryCount' | 'createdAt'>) => void;
   removePendingUpload: (id: string) => void;
-  incrementUploadRetry: (id: string, error?: string) => void;
+  incrementUploadRetry: (id: string, error?: string, finalizePayload?: Record<string, unknown>) => void;
+  resetPendingUploadRetries: (userId?: string, excludeIds?: ReadonlySet<string>) => void;
 
   // Error handling
   setError: (error: string | null) => void;
@@ -289,7 +290,11 @@ const initialTrendingSliderState: TrendingSliderState = {
   lastInteractionAt: null,
 };
 
-const initialState: VideoState = {
+const MAX_IN_MEMORY_HISTORY = 20;
+const MAX_WATCH_HISTORY = 50;
+let _resetBeforeHydration = false;
+
+const createInitialState = (): VideoState => ({
   premiumStatus: {
     hasVideoPremium: false,
     maxUploadSize: FREE_UPLOAD_LIMIT_BYTES,
@@ -302,8 +307,8 @@ const initialState: VideoState = {
   recordingHistory: [],
   currentLivestream: null,
   livestreamHistory: [],
-  trendingSlider: initialTrendingSliderState,
-  player: initialPlayerState,
+  trendingSlider: { ...initialTrendingSliderState },
+  player: { ...initialPlayerState },
   watchHistory: [],
   videoQueue: [],
   pendingUploads: [],
@@ -312,14 +317,14 @@ const initialState: VideoState = {
   isUploadModalVisible: false,
   isLivestreamModalVisible: false,
   lastError: null,
-};
+});
 
 // ============================================================================
 // HELPER FUNCTIONS
 // ============================================================================
 
 const generateSessionId = (): string => {
-  return `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+  return `session_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
 };
 
 const formatDuration = (seconds: number): string => {
@@ -341,7 +346,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
   devtools(
   persist(
     (set, get) => ({
-      ...initialState,
+      ...createInitialState(),
 
       // Premium status
       setPremiumStatus: (status) => set({ premiumStatus: status }),
@@ -390,7 +395,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
         if (currentUpload?.fileId === fileId) {
           set({
             currentUpload: null,
-            uploadHistory: [...uploadHistory, { ...currentUpload, status: 'error', error: 'Cancelled by user' }],
+            uploadHistory: [...uploadHistory, { ...currentUpload, status: 'error' as const, error: 'Cancelled by user' }].slice(-MAX_IN_MEMORY_HISTORY),
           });
         }
       },
@@ -407,7 +412,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
           };
           set({
             currentUpload: null,
-            uploadHistory: [...uploadHistory, completed],
+            uploadHistory: [...uploadHistory, completed].slice(-MAX_IN_MEMORY_HISTORY),
           });
         }
       },
@@ -417,7 +422,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
         if (currentUpload?.fileId === fileId) {
           set({
             currentUpload: null,
-            uploadHistory: [...uploadHistory, { ...currentUpload, status: 'error', error }],
+            uploadHistory: [...uploadHistory, { ...currentUpload, status: 'error' as const, error }].slice(-MAX_IN_MEMORY_HISTORY),
             lastError: error,
           });
         }
@@ -485,7 +490,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
           };
           set({
             currentRecording: null,
-            recordingHistory: [...recordingHistory, completed],
+            recordingHistory: [...recordingHistory, completed].slice(-MAX_IN_MEMORY_HISTORY),
             activeWarning: null,
           });
         }
@@ -496,7 +501,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
         if (currentRecording) {
           set({
             currentRecording: null,
-            recordingHistory: [...recordingHistory, { ...currentRecording, status: 'error', error }],
+            recordingHistory: [...recordingHistory, { ...currentRecording, status: 'error' as const, error }].slice(-MAX_IN_MEMORY_HISTORY),
             lastError: error,
           });
         }
@@ -575,7 +580,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
           const ended = { ...currentLivestream, status: 'ended' as const };
           set({
             currentLivestream: null,
-            livestreamHistory: [...livestreamHistory, ended],
+            livestreamHistory: [...livestreamHistory, ended].slice(-MAX_IN_MEMORY_HISTORY),
             activeWarning: null,
           });
         }
@@ -586,7 +591,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
         if (currentLivestream) {
           set({
             currentLivestream: null,
-            livestreamHistory: [...livestreamHistory, { ...currentLivestream, status: 'error', error }],
+            livestreamHistory: [...livestreamHistory, { ...currentLivestream, status: 'error' as const, error }].slice(-MAX_IN_MEMORY_HISTORY),
             lastError: error,
           });
         }
@@ -676,8 +681,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
           newHistory = [entry, ...watchHistory];
         }
 
-        // Keep only last 100 entries
-        set({ watchHistory: newHistory.slice(0, 100) });
+        set({ watchHistory: newHistory.slice(0, MAX_WATCH_HISTORY) });
       },
 
       clearWatchHistory: () => set({ watchHistory: [] }),
@@ -800,7 +804,7 @@ export const useVideoStore = create<VideoState & VideoActions>()(
       enqueuePendingUpload: (upload) => {
         const entry: PendingUpload = {
           ...upload,
-          id: `upload_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+          id: `upload_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`,
           retryCount: 0,
           createdAt: new Date().toISOString(),
         };
@@ -811,10 +815,31 @@ export const useVideoStore = create<VideoState & VideoActions>()(
         set({ pendingUploads: get().pendingUploads.filter(u => u.id !== id) });
       },
 
-      incrementUploadRetry: (id, error) => {
+      incrementUploadRetry: (id, error, finalizePayload) => {
         set({
           pendingUploads: get().pendingUploads.map(u =>
-            u.id === id ? { ...u, retryCount: u.retryCount + 1, lastError: error } : u
+            u.id === id
+              ? {
+                  ...u,
+                  retryCount: u.retryCount + 1,
+                  lastError: error,
+                  ...(finalizePayload ? { finalizePayload } : {}),
+                }
+              : u
+          ),
+        });
+      },
+
+      resetPendingUploadRetries: (userId, excludeIds) => {
+        const current = get().pendingUploads;
+        const shouldReset = (u: PendingUpload) =>
+          (userId !== undefined ? u.userId === userId : true) &&
+          !excludeIds?.has(u.id) &&
+          u.retryCount > 0;
+        if (!current.some(shouldReset)) return;
+        set({
+          pendingUploads: current.map((u) =>
+            shouldReset(u) ? { ...u, retryCount: 0 } : u,
           ),
         });
       },
@@ -824,19 +849,25 @@ export const useVideoStore = create<VideoState & VideoActions>()(
       clearError: () => set({ lastError: null }),
 
       // Reset
-      reset: () => set(initialState),
+      reset: () => {
+        _resetBeforeHydration = true;
+        set(createInitialState());
+      },
     }),
     {
       name: 'video-store',
+      version: 1,
       storage: createJSONStorage(() => AsyncStorage),
+      migrate: (persistedState) => (persistedState ?? {}) as Partial<VideoState>,
+      merge: (persistedState, currentState) =>
+        _resetBeforeHydration ? currentState : { ...currentState, ...(persistedState as object) },
       partialize: (state) => ({
-        // Only persist certain state
         premiumStatus: state.premiumStatus,
-        uploadHistory: state.uploadHistory.slice(-10), // Keep last 10
+        uploadHistory: state.uploadHistory.slice(-10),
         recordingHistory: state.recordingHistory.slice(-10),
         livestreamHistory: state.livestreamHistory.slice(-10),
-        watchHistory: state.watchHistory.slice(-50), // Keep last 50
-        pendingUploads: state.pendingUploads, // Persist for retry on reconnect
+        watchHistory: state.watchHistory.slice(0, MAX_WATCH_HISTORY),
+        pendingUploads: state.pendingUploads,
       }),
     }
   ),
@@ -935,15 +966,24 @@ const DEFAULT_LIVESTREAM_STATUS = {
   isActive: false,
 };
 
+function computeSessionProgress(duration: number, maxDuration: number) {
+  const safeMax = maxDuration > 0 ? maxDuration : 0;
+  const remainingSeconds = Math.max(0, safeMax - duration);
+  const progressPercent = safeMax > 0 ? Math.min(100, Math.max(0, (duration / safeMax) * 100)) : 0;
+  return { remainingSeconds, progressPercent };
+}
+
 export const selectRecordingProgress = (state: VideoState) => {
   const recording = state.currentRecording;
   if (!recording) {
     return DEFAULT_RECORDING_PROGRESS;
   }
-  
-  const remainingSeconds = recording.maxDuration - recording.duration;
-  const progressPercent = (recording.duration / recording.maxDuration) * 100;
-  
+
+  const { remainingSeconds, progressPercent } = computeSessionProgress(
+    recording.duration,
+    recording.maxDuration,
+  );
+
   return {
     ...recording,
     formattedDuration: formatDuration(recording.duration),
@@ -961,8 +1001,10 @@ export const selectLivestreamStatus = (state: VideoState) => {
     return DEFAULT_LIVESTREAM_STATUS;
   }
 
-  const remainingSeconds = livestream.maxDuration - livestream.duration;
-  const progressPercent = (livestream.duration / livestream.maxDuration) * 100;
+  const { remainingSeconds, progressPercent } = computeSessionProgress(
+    livestream.duration,
+    livestream.maxDuration,
+  );
 
   return {
     ...livestream,
@@ -978,10 +1020,12 @@ export const selectLivestreamStatus = (state: VideoState) => {
 export const selectLivestreamProgress = (state: VideoState) => {
   const livestream = state.currentLivestream;
   if (!livestream) return null;
-  
-  const remainingSeconds = livestream.maxDuration - livestream.duration;
-  const progressPercent = (livestream.duration / livestream.maxDuration) * 100;
-  
+
+  const { remainingSeconds, progressPercent } = computeSessionProgress(
+    livestream.duration,
+    livestream.maxDuration,
+  );
+
   return {
     ...livestream,
     formattedDuration: formatDuration(livestream.duration),
@@ -1016,3 +1060,6 @@ export const useVideoLivestreamStatus = () => useVideoStore(useShallow(selectLiv
 
 /** Livestream progress — shallow-compared, re-render safe */
 export const useVideoLivestreamProgress = () => useVideoStore(useShallow(selectLivestreamProgress));
+
+/** Recently watched entries — shallow-compared, re-render safe */
+export const useRecentlyWatched = () => useVideoStore(useShallow(selectRecentlyWatched));

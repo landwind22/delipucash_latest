@@ -85,7 +85,7 @@ export interface PresignedUploadResult {
 export interface ValidateUploadResult {
   valid: boolean;
   message?: string;
-  error?: 'INVALID_FILE_TYPE' | 'FILE_TOO_LARGE' | 'USER_NOT_FOUND';
+  error?: 'INVALID_FILE_TYPE' | 'FILE_TOO_LARGE' | 'USER_NOT_FOUND' | 'NETWORK_ERROR';
   maxSize?: number;
   fileSize?: number;
   isPremium?: boolean;
@@ -121,12 +121,12 @@ async function safeParseJSON(response: Response): Promise<any> {
     if (!response.ok) {
       // Common error patterns
       if (text.startsWith('Error:') || text.startsWith('ERROR')) {
-        throw new Error(text);
+        throw makeStatusError(text, response.status);
       }
       if (text.includes('Request') || text.includes('timeout')) {
-        throw new Error(`Server error: ${text.substring(0, 200)}`);
+        throw makeStatusError(`Server error: ${text.substring(0, 200)}`, response.status);
       }
-      throw new Error(`Upload failed: ${text.substring(0, 100)}`);
+      throw makeStatusError(`Upload failed: ${text.substring(0, 100)}`, response.status);
     }
 
     // Non-JSON success response (unusual but possible)
@@ -138,13 +138,55 @@ async function safeParseJSON(response: Response): Promise<any> {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`Failed to parse server response. Got: ${text.substring(0, 100)}`);
+    throw makeStatusError(
+      `Failed to parse server response. Got: ${text.substring(0, 100)}`,
+      response.status,
+    );
   }
+}
+
+const PERMANENT_HTTP_STATUSES = new Set([400, 403, 404, 413, 422]);
+const REQUEST_TIMEOUT_MS = 15_000;
+
+type StatusError = Error & {
+  status?: number;
+  finalizePayload?: Record<string, unknown>;
+  isPresignedPut?: boolean;
+};
+
+function makeStatusError(message: string, status?: number, isPresignedPut?: boolean): StatusError {
+  const err = new Error(message) as StatusError;
+  if (typeof status === 'number') err.status = status;
+  if (isPresignedPut) err.isPresignedPut = true;
+  return err;
+}
+
+export function isPermanentUploadError(error: unknown): boolean {
+  const err = error as StatusError | null;
+  if (err?.isPresignedPut && err.status === 403) return false;
+  const status = err?.status;
+  return typeof status === 'number' && PERMANENT_HTTP_STATUSES.has(status);
+}
+
+export function getFinalizePayload(error: unknown): Record<string, unknown> | undefined {
+  const payload = (error as StatusError | null)?.finalizePayload;
+  return payload && typeof payload === 'object' ? payload : undefined;
+}
+
+function inferMimeFromUri(uri: string, fallback: string): string {
+  const clean = uri.split('?')[0].split('#')[0].toLowerCase();
+  if (clean.endsWith('.png')) return 'image/png';
+  if (clean.endsWith('.webp')) return 'image/webp';
+  if (clean.endsWith('.gif')) return 'image/gif';
+  if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+  if (clean.endsWith('.mov')) return 'video/quicktime';
+  if (clean.endsWith('.webm')) return 'video/webm';
+  if (clean.endsWith('.mp4')) return 'video/mp4';
+  return fallback;
 }
 
 /**
  * Create XMLHttpRequest with progress tracking
- * 2026 Pattern: Clamped progress, better error handling
  */
 function createProgressRequest(
   url: string,
@@ -184,7 +226,12 @@ function createProgressRequest(
 
     xhr.addEventListener('load', () => {
       cleanupSignal();
-      const response = new Response(xhr.responseText, {
+      if (xhr.status === 0) {
+        reject(new Error('Network error during upload. Please check your connection.'));
+        return;
+      }
+      const body = xhr.status === 204 ? null : xhr.responseText;
+      const response = new Response(body, {
         status: xhr.status,
         statusText: xhr.statusText,
         headers: new Headers({
@@ -254,30 +301,40 @@ export async function validateUpload(
   type: 'video' | 'thumbnail' = 'video'
 ): Promise<ApiResponse<ValidateUploadResult>> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/r2/upload/validate`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        userId,
-        fileSize,
-        fileName,
-        mimeType,
-        type,
-      }),
-    });
-    
-    const data = await response.json();
-    
+    const doRequest = () =>
+      fetchWithTimeout(
+        `${API_BASE_URL}/api/r2/upload/validate`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ userId, fileSize, fileName, mimeType, type }),
+        },
+        REQUEST_TIMEOUT_MS
+      );
+
+    let response = await doRequest();
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        response = await doRequest();
+      }
+    }
+
+    const data = await safeParseJSON(response);
+
     return {
       success: response.ok,
-      data,
-      error: !response.ok ? data.message : undefined,
+      data: data as ValidateUploadResult,
+      error: !response.ok ? data.message || data.error || 'Validation failed' : undefined,
+      status: response.status,
     };
   } catch (error) {
+    const status = (error as StatusError | null)?.status;
     return {
       success: false,
-      data: { valid: false, error: 'FILE_TOO_LARGE' as const },
+      data: { valid: false, error: 'NETWORK_ERROR' },
       error: error instanceof Error ? error.message : 'Validation failed',
+      ...(typeof status === 'number' ? { status } : {}),
     };
   }
 }
@@ -321,9 +378,6 @@ export async function uploadVideoToR2(
       return fd;
     };
 
-    options.onStart?.();
-
-    // Upload with progress tracking
     let response = await createProgressRequest(
       `${API_BASE_URL}/api/r2/upload/video`,
       'POST',
@@ -339,7 +393,7 @@ export async function uploadVideoToR2(
           `${API_BASE_URL}/api/r2/upload/video`,
           'POST',
           buildFormData(),
-          options
+          { ...options, onStart: undefined }
         );
       }
     }
@@ -412,8 +466,6 @@ export async function uploadMediaToR2(
       return fd;
     };
 
-    options.onStart?.();
-
     let response = await createProgressRequest(
       `${API_BASE_URL}/api/r2/upload/media`,
       'POST',
@@ -429,7 +481,7 @@ export async function uploadMediaToR2(
           `${API_BASE_URL}/api/r2/upload/media`,
           'POST',
           buildFormData(),
-          options
+          { ...options, onStart: undefined }
         );
       }
     }
@@ -481,7 +533,7 @@ export async function uploadThumbnailToR2(
 ): Promise<ApiResponse<ThumbnailUploadResult>> {
   try {
     const fileName = thumbnailUri.split('/').pop() || 'thumbnail.jpg';
-    const mimeType = fileName.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    const mimeType = inferMimeFromUri(thumbnailUri, 'image/jpeg');
 
     // Factory: rebuild FormData for each attempt (required after token refresh)
     const buildFormData = () => {
@@ -491,8 +543,6 @@ export async function uploadThumbnailToR2(
       if (videoId) fd.append('videoId', videoId);
       return fd;
     };
-
-    options.onStart?.();
 
     let response = await createProgressRequest(
       `${API_BASE_URL}/api/r2/upload/thumbnail`,
@@ -509,7 +559,7 @@ export async function uploadThumbnailToR2(
           `${API_BASE_URL}/api/r2/upload/thumbnail`,
           'POST',
           buildFormData(),
-          options
+          { ...options, onStart: undefined }
         );
       }
     }
@@ -571,18 +621,22 @@ export async function getPresignedUploadUrl(
   }
   try {
     const doRequest = () =>
-      fetch(`${API_BASE_URL}/api/r2/presign/upload`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({
-          fileName,
-          mimeType,
-          userId,
-          type,
-          fileSize,
-        }),
-        signal,
-      });
+      fetchWithTimeout(
+        `${API_BASE_URL}/api/r2/presign/upload`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            fileName,
+            mimeType,
+            userId,
+            type,
+            fileSize,
+          }),
+        },
+        REQUEST_TIMEOUT_MS,
+        signal
+      );
 
     let response = await doRequest();
     if (isTokenExpiredResponse(response.status)) {
@@ -606,25 +660,36 @@ export async function getPresignedUploadUrl(
         success: false,
         data: data as PresignedUploadResult,
         error: data.message || data.error || 'Failed to get upload URL',
+        status: response.status,
       };
     }
 
     return {
       success: true,
       data: data as PresignedUploadResult,
+      status: response.status,
     };
   } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+    if (signal?.aborted) {
       return {
         success: false,
         data: {} as PresignedUploadResult,
         error: 'Upload was cancelled',
       };
     }
+    const isTimeout =
+      error instanceof Error &&
+      (error.name === 'TimeoutError' || (error.name === 'AbortError' && !signal?.aborted));
+    const status = (error as StatusError | null)?.status;
     return {
       success: false,
       data: {} as PresignedUploadResult,
-      error: error instanceof Error ? error.message : 'Failed to get upload URL',
+      error: isTimeout
+        ? 'Request timed out while getting upload URL'
+        : error instanceof Error
+          ? error.message
+          : 'Failed to get upload URL',
+      ...(typeof status === 'number' ? { status } : {}),
     };
   }
 }
@@ -671,9 +736,9 @@ export async function uploadToPresignedUrl(
         options.onComplete?.();
         resolve(true);
       } else {
-        const err = new Error(`Direct upload failed with status ${xhr.status}`);
+        const err = makeStatusError(`Direct upload failed with status ${xhr.status}`, xhr.status, true);
         options.onError?.(err);
-        resolve(false);
+        reject(err);
       }
     });
 
@@ -753,7 +818,7 @@ async function uploadFileWithFreshPresign(
         options.signal
       );
       if (!presignResult.success) {
-        throw new Error(presignResult.error || 'Failed to get upload URL');
+        throw makeStatusError(presignResult.error || 'Failed to get upload URL', presignResult.status);
       }
 
       const uploadSuccess = await uploadToPresignedUrl(
@@ -773,7 +838,7 @@ async function uploadFileWithFreshPresign(
       return { key: presignResult.data.key, publicUrl: presignResult.data.publicUrl };
     } catch (error) {
       lastError = error instanceof Error ? error : new Error('Upload failed');
-      if (isCancellation(lastError, options.signal)) throw lastError;
+      if (isCancellation(lastError, options.signal) || isPermanentUploadError(lastError)) throw lastError;
       if (attempt < UPLOAD_MAX_ATTEMPTS) await wait(1000 * 2 ** (attempt - 1));
     }
   }
@@ -790,11 +855,22 @@ async function fetchWithTimeout(
   signal?: AbortSignal
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   const onAbort = () => controller.abort();
   signal?.addEventListener('abort', onAbort);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut && !signal?.aborted) {
+      const timeoutErr = new Error('Request timed out');
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -813,7 +889,8 @@ async function finalizeVideoUpload(
   body: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<any> {
-  let lastError = new Error('Failed to finalize upload');
+  let lastError: StatusError = new Error('Failed to finalize upload');
+  let hasRefreshedAuth = false;
 
   for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt++) {
     if (signal?.aborted) throw new Error('Upload was cancelled');
@@ -835,9 +912,13 @@ async function finalizeVideoUpload(
       continue;
     }
 
-    if (isTokenExpiredResponse(response.status)) {
+    if (isTokenExpiredResponse(response.status) && !hasRefreshedAuth) {
+      hasRefreshedAuth = true;
       const refreshed = await silentRefresh();
-      if (refreshed && attempt < UPLOAD_MAX_ATTEMPTS) continue; // immediate retry with fresh token
+      if (refreshed) {
+        attempt -= 1;
+        continue;
+      }
     }
 
     if (response.ok) {
@@ -846,13 +927,13 @@ async function finalizeVideoUpload(
 
     try {
       const data = await safeParseJSON(response);
-      lastError = new Error(data.message || 'Failed to finalize upload');
+      lastError = makeStatusError(data.message || data.error || 'Failed to finalize upload', response.status);
     } catch (parseError) {
-      lastError = parseError instanceof Error ? parseError : new Error('Failed to finalize upload');
+      const msg = parseError instanceof Error ? parseError.message : 'Failed to finalize upload';
+      lastError = makeStatusError(msg, response.status);
     }
 
-    // 5xx is transient — retry; other statuses (validation, auth) are permanent
-    if (response.status >= 500 && attempt < UPLOAD_MAX_ATTEMPTS) {
+    if ((response.status >= 500 || response.status === 408 || response.status === 429) && attempt < UPLOAD_MAX_ATTEMPTS) {
       await wait(1000 * 2 ** (attempt - 1));
       continue;
     }
@@ -902,12 +983,13 @@ export async function uploadVideoViaPresignedUrl(
     duration?: number;
     fileName?: string;
     mimeType?: string;
+    fileSize?: number;
   } = {},
   options: UploadOptions = {},
   thumbnailData?: { key: string; publicUrl: string; mimeType: string }
 ): Promise<ApiResponse<VideoUploadResult>> {
   const fileName = metadata.fileName || videoUri.split('/').pop() || 'video.mp4';
-  const mimeType = metadata.mimeType || 'video/mp4';
+  const mimeType = metadata.mimeType || inferMimeFromUri(videoUri, 'video/mp4');
 
   const { key: r2VideoKey, publicUrl: videoPublicUrl } = await uploadFileWithFreshPresign(
     videoUri,
@@ -915,7 +997,8 @@ export async function uploadVideoViaPresignedUrl(
     mimeType,
     userId,
     'video',
-    options
+    options,
+    metadata.fileSize
   );
 
   const finalizeBody = {
@@ -934,12 +1017,12 @@ export async function uploadVideoViaPresignedUrl(
   try {
     data = await finalizeVideoUpload(finalizeBody, options.signal);
   } catch (error) {
-    // The transfer already succeeded — expose the finalize payload on the
-    // error so callers can queue a finalize-only retry (the endpoint is
-    // idempotent on r2VideoKey) instead of re-uploading the whole file.
-    if (error instanceof Error && !isCancellation(error, options.signal)) {
-      (error as Error & { finalizePayload?: Record<string, unknown> }).finalizePayload =
-        finalizeBody;
+    if (
+      error instanceof Error &&
+      !isCancellation(error, options.signal) &&
+      !isPermanentUploadError(error)
+    ) {
+      (error as StatusError).finalizePayload = finalizeBody;
     }
     throw error;
   }
@@ -1046,21 +1129,23 @@ export async function finalizeLivestreamRecording(
   description?: string
 ): Promise<ApiResponse<{ url: string; totalSize: number; videoId: string }>> {
   try {
-    let response = await fetch(`${API_BASE_URL}/api/r2/livestream/finalize`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ sessionId, userId, title, description }),
-    });
-
-    // If access token expired → silent refresh → retry once
-    if (isTokenExpiredResponse(response.status)) {
-      const refreshed = await silentRefresh();
-      if (refreshed) {
-        response = await fetch(`${API_BASE_URL}/api/r2/livestream/finalize`, {
+    const doRequest = () =>
+      fetchWithTimeout(
+        `${API_BASE_URL}/api/r2/livestream/finalize`,
+        {
           method: 'POST',
           headers: authHeaders(),
           body: JSON.stringify({ sessionId, userId, title, description }),
-        });
+        },
+        FINALIZE_TIMEOUT_MS
+      );
+
+    let response = await doRequest();
+
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        response = await doRequest();
       }
     }
 
@@ -1103,21 +1188,23 @@ export async function getSignedPlaybackUrl(
   expiresIn: number = 3600
 ): Promise<ApiResponse<{ url: string; expiresIn: number }>> {
   try {
-    let response = await fetch(`${API_BASE_URL}/api/r2/presign/download`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ key, expiresIn }),
-    });
-
-    // If access token expired → silent refresh → retry once
-    if (isTokenExpiredResponse(response.status)) {
-      const refreshed = await silentRefresh();
-      if (refreshed) {
-        response = await fetch(`${API_BASE_URL}/api/r2/presign/download`, {
+    const doRequest = () =>
+      fetchWithTimeout(
+        `${API_BASE_URL}/api/r2/presign/download`,
+        {
           method: 'POST',
           headers: authHeaders(),
           body: JSON.stringify({ key, expiresIn }),
-        });
+        },
+        REQUEST_TIMEOUT_MS
+      );
+
+    let response = await doRequest();
+
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (refreshed) {
+        response = await doRequest();
       }
     }
 
@@ -1230,7 +1317,7 @@ export async function uploadAdMediaToR2(
 ): Promise<ApiResponse<AdMediaUploadResult>> {
   try {
     const fileName = metadata.fileName || mediaUri.split('/').pop() || 'media';
-    const mimeType = metadata.mimeType || (mediaUri.toLowerCase().includes('.mp4') ? 'video/mp4' : 'image/jpeg');
+    const mimeType = metadata.mimeType || inferMimeFromUri(mediaUri, 'image/jpeg');
 
     // Factory: rebuild FormData for each attempt (required after token refresh)
     const buildFormData = () => {
@@ -1241,9 +1328,6 @@ export async function uploadAdMediaToR2(
       return fd;
     };
 
-    options.onStart?.();
-
-    // Upload with progress tracking
     let response = await createProgressRequest(
       `${API_BASE_URL}/api/r2/upload/ad-media`,
       'POST',
@@ -1259,7 +1343,7 @@ export async function uploadAdMediaToR2(
           `${API_BASE_URL}/api/r2/upload/ad-media`,
           'POST',
           buildFormData(),
-          options
+          { ...options, onStart: undefined }
         );
       }
     }
@@ -1318,15 +1402,13 @@ export async function uploadAvatarToR2(
 ): Promise<ApiResponse<AvatarUploadResult>> {
   try {
     const fileName = avatarUri.split('/').pop() || 'avatar.jpg';
-    const mimeType = fileName.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    const mimeType = inferMimeFromUri(avatarUri, 'image/jpeg');
 
     const buildFormData = () => {
       const fd = new FormData();
       fd.append('avatar', assetToFormData(avatarUri, fileName, mimeType) as unknown as Blob);
       return fd;
     };
-
-    options.onStart?.();
 
     let response = await createProgressRequest(
       `${API_BASE_URL}/api/r2/upload/avatar`,
@@ -1343,7 +1425,7 @@ export async function uploadAvatarToR2(
           `${API_BASE_URL}/api/r2/upload/avatar`,
           'POST',
           buildFormData(),
-          options
+          { ...options, onStart: undefined }
         );
       }
     }

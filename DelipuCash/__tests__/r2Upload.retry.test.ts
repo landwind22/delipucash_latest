@@ -14,12 +14,20 @@
 import {
   uploadVideoViaPresignedUrl,
   finalizeVideoUploadOnly,
+  validateUpload,
 } from '@/services/r2UploadService';
+
+const mockSilentRefresh = jest.fn();
+jest.mock('@/services/tokenRefresh', () => ({
+  isTokenExpiredResponse: (status: number) => status === 401,
+  silentRefresh: (...args: unknown[]) => mockSilentRefresh(...args),
+  registerAuthStore: jest.fn(),
+}));
 
 /** Scripted XHR: each send() consumes the next action from MockXHR.script. */
 class MockXHR {
   static instances: MockXHR[] = [];
-  static script: ('error' | 'load')[] = [];
+  static script: ('error' | 'load' | number)[] = [];
   status = 0;
   responseText = '';
   timeout = 0;
@@ -35,10 +43,13 @@ class MockXHR {
   setRequestHeader = jest.fn();
   send = jest.fn(() => {
     const action = MockXHR.script.shift();
-    if (!action) return; // stay in-flight (test drives abort manually)
+    if (!action) return;
     queueMicrotask(() => {
       if (action === 'error') this.fire('error');
-      else {
+      else if (typeof action === 'number') {
+        this.status = action;
+        this.fire('load');
+      } else {
         this.status = 200;
         this.fire('load');
       }
@@ -75,6 +86,7 @@ describe('uploadVideoViaPresignedUrl — retry resilience', () => {
     presignCount = 0;
     finalizeCalls = [];
     finalizeResponses = [];
+    mockSilentRefresh.mockReset();
 
     (global as any).XMLHttpRequest = MockXHR as any;
     global.fetch = jest.fn(async (url: any, init?: any) => {
@@ -183,5 +195,142 @@ describe('uploadVideoViaPresignedUrl — retry resilience', () => {
     await expect(promise).rejects.toThrow(/cancelled/i);
     expect(presignCount).toBe(1); // no fresh presign after a cancel
     expect(MockXHR.instances).toHaveLength(1);
+  });
+
+  it('validateUpload returns NETWORK_ERROR on fetch failure instead of FILE_TOO_LARGE', async () => {
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('offline'));
+    const res = await validateUpload('u1', 1024, 'clip.mp4', 'video/mp4');
+    expect(res.success).toBe(false);
+    expect(res.data.error).toBe('NETWORK_ERROR');
+  });
+
+  it('fails fast without retrying on permanent presign 413 error', async () => {
+    (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+      presignCount += 1;
+      return jsonResponse(413, { message: 'File too large' });
+    });
+
+    await expect(
+      uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'Big', fileSize: 999_999_999 }),
+    ).rejects.toThrow('File too large');
+
+    expect(presignCount).toBe(1);
+    expect(MockXHR.instances).toHaveLength(0);
+  });
+
+  it('refreshes expired JWT even when 401 occurs on the final finalize attempt', async () => {
+    MockXHR.script = ['load'];
+    mockSilentRefresh.mockResolvedValueOnce({ token: 'refreshed' });
+    finalizeResponses = [
+      { status: 500, body: { message: 'hiccup 1' } },
+      { status: 500, body: { message: 'hiccup 2' } },
+      { status: 401, body: { message: 'Token expired' } },
+      { status: 200, body: { video: { id: 'v1', videoUrl: 'https://cdn.example/1' } } },
+    ];
+
+    const result = await uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'T' });
+    expect(result.success).toBe(true);
+    expect(mockSilentRefresh).toHaveBeenCalledTimes(1);
+    expect(finalizeCalls).toHaveLength(4);
+    expect(MockXHR.instances).toHaveLength(1);
+  }, 20_000);
+
+  it('requests a fresh presigned URL when R2 PUT returns 403 (expired link)', async () => {
+    MockXHR.script = [403, 'load'];
+
+    const result = await uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'Expired' });
+    expect(result.success).toBe(true);
+    expect(presignCount).toBe(2);
+    expect(MockXHR.instances).toHaveLength(2);
+  }, 15_000);
+
+  it('attaches finalizePayload on finalize 401 when silentRefresh transiently returns null', async () => {
+    MockXHR.script = ['load'];
+    mockSilentRefresh.mockResolvedValueOnce(null);
+    finalizeResponses = [{ status: 401, body: { message: 'Token expired' } }];
+
+    const err = await uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'Keep' })
+      .then(() => null)
+      .catch((e) => e as Error & { finalizePayload?: Record<string, unknown> });
+
+    expect(err).not.toBeNull();
+    expect(err!.finalizePayload).toMatchObject({ r2VideoKey: 'key-1', title: 'Keep' });
+  });
+
+  it('retries presign timeout as a timeout error instead of treating it as user cancel', async () => {
+    jest.useFakeTimers();
+    try {
+      MockXHR.script = ['load'];
+      let calls = 0;
+      (global.fetch as jest.Mock).mockImplementation(async (url: any) => {
+        const href = String(url);
+        if (href.includes('/api/r2/presign/upload')) {
+          calls += 1;
+          if (calls === 1) {
+            return new Promise((_resolve, reject) => {
+              const err = new Error('The operation was aborted.');
+              err.name = 'AbortError';
+              setTimeout(() => reject(err), 15_000);
+            });
+          }
+          presignCount += 1;
+          return jsonResponse(200, {
+            uploadUrl: 'https://r2.example/put/retry',
+            key: 'key-retry',
+            publicUrl: 'https://cdn.example/retry',
+          });
+        }
+        return jsonResponse(200, { video: { id: 'v1', videoUrl: 'https://cdn.example/retry' } });
+      });
+
+      const promise = uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'Timeout' });
+      await jest.advanceTimersByTimeAsync(17_000);
+      const result = await promise;
+      expect(result.success).toBe(true);
+      expect(calls).toBe(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('preserves HTTP 413 status on HTML presign response and fails fast in one attempt', async () => {
+    (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+      presignCount += 1;
+      return {
+        ok: false,
+        status: 413,
+        headers: { get: () => 'text/html' },
+        text: async () => '<html>Payload Too Large</html>',
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      };
+    });
+
+    const err = await uploadVideoViaPresignedUrl('file:///v.mp4', 'u1', { title: 'HTML413' })
+      .then(() => null)
+      .catch((e) => e as Error & { status?: number });
+
+    expect(err).not.toBeNull();
+    expect(err!.status).toBe(413);
+    expect(presignCount).toBe(1);
+    expect(MockXHR.instances).toHaveLength(0);
+  });
+
+  it('preserves HTTP 413 status on HTML validateUpload response', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 413,
+      headers: { get: () => 'text/html' },
+      text: async () => '<html>Payload Too Large</html>',
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+
+    const res = await validateUpload('u1', 999_999_999, 'huge.mp4', 'video/mp4');
+    expect(res.success).toBe(false);
+    expect(res.data.error).toBe('NETWORK_ERROR');
+    expect(res.status).toBe(413);
   });
 });

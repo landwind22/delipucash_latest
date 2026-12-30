@@ -41,6 +41,7 @@ import { useVideoStore, useVideoRecordingProgress, useVideoLivestreamStatus } fr
 import { useStartLivestream, useEndLivestream } from '@/services/hooks';
 import { useAuthStore } from '@/utils/auth/store';
 import { useUploadVideoToR2, useUploadMediaToR2 } from '@/services/r2UploadHooks';
+import { getFinalizePayload } from '@/services/r2UploadService';
 
 // Components
 import { CameraControls } from './CameraControls';
@@ -581,6 +582,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     } catch (err) {
       const error = err instanceof Error ? err : new Error('Upload failed');
       const msg = error.message.toLowerCase();
+      const finalizePayload = getFinalizePayload(err);
 
       // Non-retryable errors — keep draft visible for user to fix or dismiss
       const nonRetryable = [
@@ -588,7 +590,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
         'token expired', 'not signed in', 'user_not_found', 'user not found',
         'file too large', 'invalid file', 'failed to get upload url', 'file not found in storage',
       ];
-      if (nonRetryable.some(p => msg.includes(p))) {
+      if (!finalizePayload && nonRetryable.some(p => msg.includes(p))) {
         Alert.alert('Upload Failed', error.message);
         return;
       }
@@ -602,6 +604,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
         description: metadata.description,
         duration,
         userId,
+        finalizePayload,
       });
       Alert.alert('Upload Queued', 'Upload will retry when connection improves.');
       onClose?.();

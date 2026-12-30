@@ -13,7 +13,10 @@ import {
 } from "@/types";
 
 import { useAuthStore } from '@/utils/auth/store';
+import { isTokenExpiredResponse, silentRefresh } from './tokenRefresh';
 import { telemetry } from './telemetryApi';
+
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
 const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || "https://delipucash-latest.vercel.app";
 // Normalize to host-only base so `/api/*` routes are never doubled.
@@ -101,7 +104,85 @@ const FOLLOW_ROUTES = {
   blocked: '/api/follows/blocked',
 } as const;
 
-// Helper to fetch JSON with optional auth
+async function fetchJsonWithTimeout(
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS,
+): Promise<{ response: Response; json: any; parseFailed: boolean }> {
+  const controller = new AbortController();
+  const callerSignal = init?.signal;
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort);
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    const { json, parseFailed } = await parseJsonText(response);
+    return { response, json, parseFailed };
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
+}
+
+async function parseJsonText(response: Response): Promise<{ json: any; parseFailed: boolean }> {
+  const rawText = await response.text();
+  if (!rawText) return { json: null, parseFailed: false };
+  try {
+    return { json: JSON.parse(rawText), parseFailed: false };
+  } catch {
+    return { json: null, parseFailed: true };
+  }
+}
+
+function captureSessionSnapshot() {
+  const auth = useAuthStore.getState().auth;
+  return {
+    userId: auth?.user?.id ?? null,
+    token: auth?.token ?? null,
+  };
+}
+
+function isSameActiveSession(
+  snapshot: { userId: string | null; token: string | null },
+  options: { checkToken?: boolean } = {},
+): boolean {
+  const auth = useAuthStore.getState().auth;
+  if (!auth) return false;
+  if ((auth.user?.id ?? null) !== snapshot.userId) return false;
+  if (options.checkToken && auth.token !== snapshot.token) return false;
+  return true;
+}
+
+async function resolveRetryTokenAfter401(
+  initiator: { userId: string | null; token: string | null },
+  sentToken: string,
+): Promise<string | null> {
+  if (!isSameActiveSession({ userId: initiator.userId, token: sentToken }, { checkToken: false })) {
+    return null;
+  }
+  const currentToken = useAuthStore.getState().auth?.token ?? null;
+  if (currentToken && currentToken !== sentToken) {
+    return currentToken;
+  }
+  if (currentToken !== sentToken) {
+    return null;
+  }
+  const refreshed = await silentRefresh();
+  if (
+    refreshed?.token &&
+    isSameActiveSession({ userId: initiator.userId, token: refreshed.token }, { checkToken: true })
+  ) {
+    return refreshed.token;
+  }
+  return null;
+}
+
 async function fetchJson<T>(
   path: string,
   init?: RequestInit,
@@ -109,42 +190,60 @@ async function fetchJson<T>(
 ): Promise<ApiResponse<T>> {
   const url = `${API_BASE_URL}${path}`;
   try {
-    const headers: Record<string, string> = {
+    const baseHeaders: Record<string, string> = {
       "Content-Type": "application/json",
       ...(init?.headers as Record<string, string> || {}),
     };
+    const initiator = captureSessionSnapshot();
+    const sentToken = authToken ?? null;
+    let activeToken = sentToken;
 
-    if (authToken) {
-      headers["Authorization"] = `Bearer ${authToken}`;
+    const doRequest = (token?: string | null) => {
+      const headers = { ...baseHeaders };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+      return fetchJsonWithTimeout(url, { ...init, headers });
+    };
+
+    let { response, json, parseFailed } = await doRequest(sentToken);
+
+    if (sentToken && isTokenExpiredResponse(response.status)) {
+      const retryToken = await resolveRetryTokenAfter401(initiator, sentToken);
+      if (retryToken) {
+        activeToken = retryToken;
+        ({ response, json, parseFailed } = await doRequest(activeToken));
+      }
     }
 
-    const response = await fetch(url, {
-      ...init,
-      headers,
-    });
+    if (
+      response.status === 403 &&
+      json?.code === 'INVALID_TOKEN' &&
+      activeToken &&
+      isSameActiveSession({ userId: initiator.userId, token: activeToken }, { checkToken: true })
+    ) {
+      useAuthStore.getState().setAuth(null);
+    }
 
-    // Parse defensively: 204 No Content, empty bodies, and non-JSON error pages
-    // (e.g. gateway 502/504 HTML) would otherwise throw inside response.json()
-    // and report a successful request (like a 204 DELETE) as a failure.
-    const rawText = await response.text();
-    let json: any = null;
-    if (rawText) {
-      try {
-        json = JSON.parse(rawText);
-      } catch {
-        json = null; // non-JSON body (HTML error page, plain text, etc.)
-      }
+    if (response.ok && response.status !== 204 && parseFailed) {
+      return {
+        success: false,
+        data: {} as T,
+        error: 'Invalid server response',
+        status: response.status,
+      };
     }
 
     if (!response.ok) {
       return {
         success: false,
         data: (json ?? {}) as T,
-        error: json?.message || `Request failed (${response.status})`,
+        error: json?.message || json?.error || `Request failed (${response.status})`,
+        status: response.status,
       };
     }
 
-    return { success: true, data: (json ?? {}) as T };
+    return { success: true, data: (json ?? {}) as T, status: response.status };
   } catch (error) {
     return {
       success: false,
@@ -154,27 +253,54 @@ async function fetchJson<T>(
   }
 }
 
-/**
- * Safe wrapper for the absolute-URL follow/block endpoints. Catches network
- * errors (so a dropped connection returns ok:false instead of rejecting) and
- * parses the body defensively (non-JSON / empty responses don't throw).
- */
 async function safeFollowFetch(
   url: string,
   init?: RequestInit,
-): Promise<{ ok: boolean; json: any; error?: string }> {
+): Promise<{ ok: boolean; json: any; error?: string; status?: number }> {
   try {
-    const res = await fetch(url, init);
-    const text = await res.text();
-    let json: any = null;
-    if (text) {
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = null;
+    const baseHeaders = (init?.headers && typeof init.headers === 'object' && !Array.isArray(init.headers))
+      ? { ...(init.headers as Record<string, string>) }
+      : {};
+    const authHeader = baseHeaders.Authorization;
+    const sentToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    let activeToken = sentToken;
+    const initiator = captureSessionSnapshot();
+
+    const doRequest = (headers: Record<string, string>) =>
+      fetchJsonWithTimeout(url, { ...init, headers });
+
+    let { response: res, json, parseFailed } = await doRequest(baseHeaders);
+
+    if (sentToken && isTokenExpiredResponse(res.status)) {
+      const retryToken = await resolveRetryTokenAfter401(initiator, sentToken);
+      if (retryToken) {
+        activeToken = retryToken;
+        ({ response: res, json, parseFailed } = await doRequest({
+          ...baseHeaders,
+          Authorization: `Bearer ${activeToken}`,
+        }));
       }
     }
-    return { ok: res.ok, json, error: res.ok ? undefined : json?.message || `Request failed (${res.status})` };
+
+    if (
+      res.status === 403 &&
+      json?.code === 'INVALID_TOKEN' &&
+      activeToken &&
+      isSameActiveSession({ userId: initiator.userId, token: activeToken }, { checkToken: true })
+    ) {
+      useAuthStore.getState().setAuth(null);
+    }
+
+    if (res.ok && res.status !== 204 && parseFailed) {
+      return { ok: false, json: null, error: 'Invalid server response', status: res.status };
+    }
+
+    return {
+      ok: res.ok,
+      json,
+      error: res.ok ? undefined : json?.message || json?.error || `Request failed (${res.status})`,
+      status: res.status,
+    };
   } catch (error) {
     return { ok: false, json: null, error: error instanceof Error ? error.message : 'Network error' };
   }
@@ -498,7 +624,9 @@ export const videoApi = {
    */
   async getLive(page: number = 1, limit: number = 20): Promise<ApiResponse<LivestreamListItem[]>> {
     const response = await fetchJson<{ data: LivestreamListItem[]; pagination: any }>(
-      `${VIDEO_ROUTES.live}?page=${page}&limit=${limit}`
+      `${VIDEO_ROUTES.live}?page=${page}&limit=${limit}`,
+      undefined,
+      getAuthToken()
     );
     return {
       success: response.success,
@@ -566,11 +694,13 @@ export const videoApi = {
       method: "POST",
       body: JSON.stringify(videoData),
     }, getAuthToken());
-    // Backend wraps in { message, video }
+    if (!response.success) {
+      return { success: false, data: {} as Video, error: response.error, status: response.status };
+    }
     return {
-      success: response.success,
+      success: true,
       data: normalizeVideo(response.data?.video || (response.data as unknown as Video)),
-      error: response.error,
+      status: response.status,
     };
   },
 
@@ -600,10 +730,13 @@ export const videoApi = {
     const response = await fetchJson<{ video: Video }>(VIDEO_ROUTES.like(videoId), {
       method: "POST",
     }, getAuthToken());
+    if (!response.success) {
+      return { success: false, data: {} as Video, error: response.error, status: response.status };
+    }
     return {
-      success: response.success,
+      success: true,
       data: normalizeVideo(response.data?.video || (response.data as unknown as Video)),
-      error: response.error,
+      status: response.status,
     };
   },
 
@@ -614,10 +747,13 @@ export const videoApi = {
     const response = await fetchJson<{ video: Video }>(VIDEO_ROUTES.unlike(videoId), {
       method: "POST",
     }, getAuthToken());
+    if (!response.success) {
+      return { success: false, data: {} as Video, error: response.error, status: response.status };
+    }
     return {
-      success: response.success,
+      success: true,
       data: normalizeVideo(response.data?.video || (response.data as unknown as Video)),
-      error: response.error,
+      status: response.status,
     };
   },
 
@@ -628,10 +764,13 @@ export const videoApi = {
     const response = await fetchJson<{ video: Video }>(VIDEO_ROUTES.bookmark(videoId), {
       method: "POST",
     }, getAuthToken());
+    if (!response.success) {
+      return { success: false, data: {} as Video, error: response.error, status: response.status };
+    }
     return {
-      success: response.success,
+      success: true,
       data: normalizeVideo(response.data?.video || (response.data as unknown as Video)),
-      error: response.error,
+      status: response.status,
     };
   },
 
@@ -677,7 +816,14 @@ export const videoApi = {
       method: "POST",
       body: JSON.stringify({ platform }),
     }, getAuthToken());
-    return { success: response.success, data: response.data?.data || { shared: true, platform }, error: response.error };
+    if (!response.success) {
+      return { success: false, data: { shared: false, platform }, error: response.error, status: response.status };
+    }
+    return {
+      success: true,
+      data: response.data?.data || { shared: true, platform },
+      status: response.status,
+    };
   },
 
   /**
@@ -686,12 +832,13 @@ export const videoApi = {
   async getComments(videoId: string, page: number = 1, limit: number = 20): Promise<PaginatedResponse<Comment>> {
     const response = await fetchJson<{
       comments?: Comment[];
+      pagination?: { page: number; limit: number; total: number; totalPages: number };
       data?: { comments?: Comment[]; pagination?: { page: number; limit: number; total: number; totalPages: number } };
     }>(`${VIDEO_ROUTES.comments(videoId)}?page=${page}&limit=${limit}`, undefined, getAuthToken());
 
     const payload = response.data as any;
     const comments = payload?.data?.comments ?? payload?.comments ?? [];
-    const serverPagination = payload?.data?.pagination;
+    const serverPagination = payload?.data?.pagination ?? payload?.pagination;
 
     return {
       success: response.success,
@@ -705,12 +852,16 @@ export const videoApi = {
    * Add comment to video — server derives userId from auth token
    */
   async addComment(videoId: string, text: string): Promise<ApiResponse<Comment>> {
-    const response = await fetchJson<{ comment: Comment }>(VIDEO_ROUTES.comments(videoId), {
+    const response = await fetchJson<any>(VIDEO_ROUTES.comments(videoId), {
       method: "POST",
       body: JSON.stringify({ text }),
     }, getAuthToken());
-    // Backend wraps in { message, comment }
-    return { success: response.success, data: response.data?.comment || (response.data as any), error: response.error };
+    if (!response.success) {
+      return { success: false, data: {} as Comment, error: response.error, status: response.status };
+    }
+    const payload = response.data;
+    const comment = payload?.data?.comment ?? payload?.comment ?? payload?.data ?? payload;
+    return { success: true, data: comment as Comment, status: response.status };
   },
 
   // ============================================================================
@@ -721,7 +872,33 @@ export const videoApi = {
    * Get user's video premium limits
    */
   async getUserLimits(userId: string): Promise<ApiResponse<VideoPremiumLimits>> {
-    return fetchJson<VideoPremiumLimits>(VIDEO_ROUTES.limits(userId));
+    const response = await fetchJson<{ success?: boolean; data?: VideoPremiumLimits }>(
+      VIDEO_ROUTES.limits(userId),
+      undefined,
+      getAuthToken()
+    );
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as VideoPremiumLimits,
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const limits = response.data?.data;
+    if (!limits || typeof limits !== 'object') {
+      return {
+        success: false,
+        data: {} as VideoPremiumLimits,
+        error: 'Invalid video limits response',
+        status: response.status,
+      };
+    }
+    return {
+      success: true,
+      data: limits,
+      status: response.status,
+    };
   },
 
   /**
@@ -731,27 +908,63 @@ export const videoApi = {
     return fetchJson<ValidateUploadResponse>(VIDEO_ROUTES.validateUpload, {
       method: "POST",
       body: JSON.stringify(request),
-    });
+    }, getAuthToken());
   },
 
   /**
    * Start a livestream session
    */
   async startLivestream(request: StartLivestreamRequest): Promise<ApiResponse<LivestreamSessionResponse>> {
-    return fetchJson<LivestreamSessionResponse>(VIDEO_ROUTES.livestreamStart, {
-      method: "POST",
-      body: JSON.stringify(request),
-    }, getAuthToken());
+    const response = await fetchJson<{ data?: LivestreamSessionResponse } & LivestreamSessionResponse>(
+      VIDEO_ROUTES.livestreamStart,
+      {
+        method: "POST",
+        body: JSON.stringify(request),
+      },
+      getAuthToken()
+    );
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as LivestreamSessionResponse,
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const unwrapped = response.data?.data ?? response.data;
+    return {
+      success: true,
+      data: unwrapped as LivestreamSessionResponse,
+      status: response.status,
+    };
   },
 
   /**
    * End a livestream session
    */
-  async endLivestream(request: EndLivestreamRequest): Promise<ApiResponse<{ success: boolean }>> {
-    return fetchJson<{ success: boolean }>(VIDEO_ROUTES.livestreamEnd, {
-      method: "POST",
-      body: JSON.stringify(request),
-    }, getAuthToken());
+  async endLivestream(request: EndLivestreamRequest): Promise<ApiResponse<{ success: boolean; endedAt?: string }>> {
+    const response = await fetchJson<{ success?: boolean; endedAt?: string; data?: { endedAt?: string } }>(
+      VIDEO_ROUTES.livestreamEnd,
+      {
+        method: "POST",
+        body: JSON.stringify(request),
+      },
+      getAuthToken()
+    );
+    if (!response.success) {
+      return {
+        success: false,
+        data: { success: false },
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const unwrapped = response.data?.data ?? response.data;
+    return {
+      success: true,
+      data: { success: true, endedAt: unwrapped?.endedAt },
+      status: response.status,
+    };
   },
 
   /**
@@ -786,10 +999,36 @@ export const videoApi = {
    * Validate session duration (recording or livestream)
    */
   async validateSession(request: ValidateSessionRequest): Promise<ApiResponse<ValidateSessionResponse>> {
-    return fetchJson<ValidateSessionResponse>(VIDEO_ROUTES.validateSession, {
+    const response = await fetchJson<{
+      success?: boolean;
+      valid?: boolean;
+      data?: Omit<ValidateSessionResponse, 'valid'>;
+    }>(VIDEO_ROUTES.validateSession, {
       method: "POST",
       body: JSON.stringify(request),
-    });
+    }, getAuthToken());
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as ValidateSessionResponse,
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const payload = response.data;
+    if (typeof payload?.valid !== 'boolean' || !payload.data || typeof payload.data !== 'object') {
+      return {
+        success: false,
+        data: {} as ValidateSessionResponse,
+        error: 'Invalid session validation response',
+        status: response.status,
+      };
+    }
+    return {
+      success: true,
+      data: { ...payload.data, valid: payload.valid },
+      status: response.status,
+    };
   },
 
   // ============================================================================
@@ -808,7 +1047,7 @@ export const videoApi = {
     const { page = 1, limit = 15, excludeIds = [] } = params;
     const qs = new URLSearchParams({ page: String(page), limit: String(limit) });
     if (excludeIds.length > 0) {
-      qs.append('exclude', JSON.stringify(excludeIds.slice(0, 200)));
+      qs.append('exclude', JSON.stringify(excludeIds.slice(-50)));
     }
 
     const token = getAuthToken();
@@ -859,15 +1098,24 @@ export const videoApi = {
     reason?: string;
   }): Promise<ApiResponse<{ feedbackId: string; action: string; creatorId?: string }>> {
     const token = getAuthToken();
-    const response = await fetchJson<{ feedbackId: string; action: string; creatorId?: string }>(
+    const response = await fetchJson<any>(
       VIDEO_ROUTES.feedback,
       { method: 'POST', body: JSON.stringify(params) },
       token,
     );
+    if (!response.success) {
+      return {
+        success: false,
+        data: {} as { feedbackId: string; action: string; creatorId?: string },
+        error: response.error,
+        status: response.status,
+      };
+    }
+    const payload = response.data;
     return {
-      success: response.success,
-      data: response.data,
-      error: response.error,
+      success: true,
+      data: (payload?.data ?? payload) as { feedbackId: string; action: string; creatorId?: string },
+      status: response.status,
     };
   },
 

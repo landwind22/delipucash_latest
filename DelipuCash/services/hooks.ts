@@ -1959,6 +1959,8 @@ export function useValidateUpload(): UseMutationResult<ValidateUploadResponse, E
 export function useStartLivestream(): UseMutationResult<LivestreamSessionResponse, Error, StartLivestreamRequest> {
   return useMutation({
     mutationKey: ['video', 'startLivestream'],
+    retry: 0,
+    networkMode: 'always',
     mutationFn: async (data: StartLivestreamRequest) => {
       const response = await videoApi.startLivestream(data);
       if (!response.success) throw new Error(response.error);
@@ -1973,6 +1975,7 @@ export function useStartLivestream(): UseMutationResult<LivestreamSessionRespons
 export function useEndLivestream(): UseMutationResult<{ success: boolean; endedAt?: string }, Error, EndLivestreamRequest> {
   return useMutation({
     mutationKey: ['video', 'endLivestream'],
+    retry: 1,
     mutationFn: async (data: EndLivestreamRequest) => {
       const response = await videoApi.endLivestream(data);
       if (!response.success) throw new Error(response.error);

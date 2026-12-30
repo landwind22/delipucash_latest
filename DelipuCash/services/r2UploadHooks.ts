@@ -68,6 +68,7 @@ export interface UseUploadVideoParams {
   duration?: number;
   fileName?: string;
   mimeType?: string;
+  fileSize?: number;
   /** Abort the in-flight upload (e.g. when the upload modal is closed/cancelled). */
   signal?: AbortSignal;
 }
@@ -168,14 +169,12 @@ export function useUploadVideoToR2(): UseMutationResult<
             duration: params.duration,
             fileName: params.fileName,
             mimeType: params.mimeType,
+            fileSize: params.fileSize,
           },
           {
             onProgress: (event: UploadProgressEvent) => {
               setProgress(event.progress);
-              // XHR bytes fully sent — now waiting for finalize API call
-              if (event.progress >= 100) {
-                setIsProcessing(true);
-              }
+              setIsProcessing(event.progress >= 100);
             },
             onComplete: () => {
               setProgress(100);
@@ -259,14 +258,12 @@ export function useUploadMediaToR2(): UseMutationResult<
             duration: params.duration,
             fileName: params.fileName,
             mimeType: params.mimeType,
+            fileSize: params.fileSize,
           },
           {
             onProgress: (event: UploadProgressEvent) => {
               setProgress(event.progress);
-              // XHR bytes fully sent — now waiting for finalize API call
-              if (event.progress >= 100) {
-                setIsProcessing(true);
-              }
+              setIsProcessing(event.progress >= 100);
             },
             onComplete: () => {
               setProgress(100);
@@ -343,6 +340,10 @@ export function useUploadThumbnailToR2(): UseMutationResult<
           }
         );
 
+        if (!result.success) {
+          throw new Error(result.error || 'Thumbnail upload failed');
+        }
+
         return result;
       } catch (error) {
         setIsUploading(false);
@@ -378,8 +379,13 @@ export function useGetPresignedUploadUrl(): UseMutationResult<
   }
 > {
   return useMutation({
+    retry: 0,
     mutationFn: async ({ fileName, mimeType, userId, type, fileSize }) => {
-      return getPresignedUploadUrl(fileName, mimeType, userId, type, fileSize);
+      const result = await getPresignedUploadUrl(fileName, mimeType, userId, type, fileSize);
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to get upload URL');
+      }
+      return result;
     },
   });
 }
@@ -459,8 +465,13 @@ export function useUploadLivestreamChunk(): UseMutationResult<
   }
 > {
   return useMutation({
+    retry: 0,
     mutationFn: async ({ chunkUri, sessionId, chunkIndex, userId }) => {
-      return uploadLivestreamChunk(chunkUri, sessionId, chunkIndex, userId);
+      const result = await uploadLivestreamChunk(chunkUri, sessionId, chunkIndex, userId);
+      if (!result.success) {
+        throw new Error(result.error || 'Chunk upload failed');
+      }
+      return result;
     },
   });
 }
@@ -481,8 +492,13 @@ export function useFinalizeLivestreamRecording(): UseMutationResult<
   const queryClient = useQueryClient();
 
   return useMutation({
+    retry: 0,
     mutationFn: async ({ sessionId, userId, title, description }) => {
-      return finalizeLivestreamRecording(sessionId, userId, title, description);
+      const result = await finalizeLivestreamRecording(sessionId, userId, title, description);
+      if (!result.success) {
+        throw new Error(result.error || 'Finalization failed');
+      }
+      return result;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['videos'] });
@@ -507,8 +523,13 @@ export function useGetSignedPlaybackUrl(): UseMutationResult<
   }
 > {
   return useMutation({
+    retry: 0,
     mutationFn: async ({ key, expiresIn }) => {
-      return getSignedPlaybackUrl(key, expiresIn);
+      const result = await getSignedPlaybackUrl(key, expiresIn);
+      if (!result.success) {
+        throw new Error(result.error || 'Failed to get playback URL');
+      }
+      return result;
     },
   });
 }
