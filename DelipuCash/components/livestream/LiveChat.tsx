@@ -1,17 +1,6 @@
-/**
- * LiveChat Component
- * Real-time chat overlay for livestreams using SSE events
- *
- * Features:
- * - Subscribes to `livestream.chat` SSE events filtered by sessionId
- * - FlatList of messages with auto-scroll
- * - 100-message rolling buffer
- * - TextInput for sending via `useSendLivestreamChat`
- * - Semi-transparent overlay design (TikTok/YouTube Live style)
- */
-
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   View,
   Text,
   TextInput,
@@ -23,23 +12,19 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Send } from 'lucide-react-native';
-import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
+import { DARK_COLORS, SPACING, TYPOGRAPHY, RADIUS } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
+import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { useSSEEvent } from '@/services/sse/useSSE';
 import { useSendLivestreamChat } from '@/services/videoHooks';
 import type { LivestreamChatPayload } from '@/services/sse/types';
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
 export interface LiveChatProps {
-  /** Active livestream session ID to filter chat events */
   sessionId: string;
-  /** Whether the chat input is enabled (streamer + viewer) */
   inputEnabled?: boolean;
-  /** Maximum visible height for the chat overlay */
   maxHeight?: number;
 }
 
@@ -51,31 +36,46 @@ interface ChatMessage {
   timestamp: string;
 }
 
-// ============================================================================
-// CONSTANTS
-// ============================================================================
-
 const MAX_MESSAGES = 100;
 const MAX_MESSAGE_LENGTH = 200;
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
 
 export const LiveChat = memo<LiveChatProps>(({
   sessionId,
   inputEnabled = true,
   maxHeight = 280,
 }) => {
-  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const isKeyboardVisible = useKeyboardVisible();
   const reduceMotion = useReducedMotion();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
   const shouldScrollToEndRef = useRef(false);
   const isNearBottomRef = useRef(true);
+  const isSendingRef = useRef(false);
+  const activeSessionIdRef = useRef(sessionId);
   const scrollFrameRef = useRef<number | null>(null);
   const sendChat = useSendLivestreamChat();
+
+  useEffect(() => {
+    activeSessionIdRef.current = sessionId;
+    setMessages([]);
+    setInputText('');
+    isNearBottomRef.current = true;
+    shouldScrollToEndRef.current = false;
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!shouldScrollToEndRef.current) return;
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+    }
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null;
+      shouldScrollToEndRef.current = false;
+      flatListRef.current?.scrollToEnd({ animated: !reduceMotion });
+    });
+  }, [messages.length, reduceMotion]);
 
   useEffect(() => {
     return () => {
@@ -103,59 +103,85 @@ export const LiveChat = memo<LiveChatProps>(({
       timestamp: data.timestamp,
     };
 
-    const wasNearBottom = isNearBottomRef.current;
-    shouldScrollToEndRef.current = wasNearBottom;
+    if (isNearBottomRef.current) {
+      shouldScrollToEndRef.current = true;
+    }
 
     setMessages((prev) => {
-      const next = [...prev, msg];
-      const trimmed = next.length > MAX_MESSAGES ? next.slice(-MAX_MESSAGES) : next;
-      if (wasNearBottom && next.length > MAX_MESSAGES) {
-        if (scrollFrameRef.current !== null) {
-          cancelAnimationFrame(scrollFrameRef.current);
-        }
-        scrollFrameRef.current = requestAnimationFrame(() => {
-          scrollFrameRef.current = null;
-          shouldScrollToEndRef.current = false;
-          flatListRef.current?.scrollToEnd({ animated: !reduceMotion });
-        });
+      if (prev.some((existing) => existing.id === msg.id)) {
+        return prev;
       }
-      return trimmed;
+      const next = [...prev, msg];
+      return next.length > MAX_MESSAGES ? next.slice(-MAX_MESSAGES) : next;
     });
-  }, [sessionId, reduceMotion]));
+  }, [sessionId]));
 
-  // Send message handler
   const handleSend = useCallback(() => {
     const text = inputText.trim();
-    if (!text || !sessionId) return;
+    if (!text || !sessionId || isSendingRef.current || sendChat.isPending) return;
+    const sentSessionId = sessionId;
+    isSendingRef.current = true;
 
     sendChat.mutate(
-      { sessionId, text },
+      { sessionId: sentSessionId, text },
       {
         onSuccess: () => {
-          setInputText('');
-          Keyboard.dismiss();
+          if (activeSessionIdRef.current === sentSessionId) {
+            setInputText('');
+            Keyboard.dismiss();
+          }
+        },
+        onError: (err) => {
+          if (activeSessionIdRef.current === sentSessionId) {
+            Alert.alert(
+              'Message Not Sent',
+              err instanceof Error ? err.message : 'Unable to send chat message. Please try again.',
+            );
+          }
+        },
+        onSettled: () => {
+          isSendingRef.current = false;
         },
       },
     );
   }, [inputText, sessionId, sendChat]);
 
-  // Render individual chat message
   const renderMessage = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => (
     <View style={styles.messageRow}>
-      <Text style={[styles.userName, { color: colors.primary }]} numberOfLines={1}>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.body}
+        style={styles.userName}
+        numberOfLines={1}
+      >
         {item.userName}
       </Text>
-      <Text style={[styles.messageText, { color: colors.text }]} numberOfLines={2}>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.body}
+        style={styles.messageText}
+        numberOfLines={2}
+      >
         {item.text}
       </Text>
     </View>
-  ), [colors.primary, colors.text]);
+  ), []);
 
   const keyExtractor = useCallback((item: ChatMessage) => item.id, []);
+  const canSend = Boolean(inputText.trim()) && !sendChat.isPending;
 
   return (
-    <View style={[styles.container, { maxHeight }]}>
-      {/* Message list */}
+    <View
+      style={[
+        styles.container,
+        {
+          maxHeight,
+          bottom: isKeyboardVisible ? SPACING.sm : Math.max(120, insets.bottom + 120),
+          paddingLeft: Math.max(SPACING.md, insets.left + SPACING.sm),
+          paddingRight: Math.max(SPACING.md, insets.right + SPACING.sm),
+        },
+      ]}
+    >
       <FlatList
         ref={flatListRef}
         data={messages}
@@ -173,59 +199,53 @@ export const LiveChat = memo<LiveChatProps>(({
             flatListRef.current?.scrollToEnd({ animated: !reduceMotion });
           }
         }}
-        // Perf props
         removeClippedSubviews
         maxToRenderPerBatch={10}
         windowSize={5}
       />
 
-      {/* Empty state */}
       {messages.length === 0 && (
-        <View style={styles.emptyState}>
-          <Text style={[styles.emptyText, { color: withAlpha(colors.text, 0.5) }]}>
+        <View style={styles.emptyState} pointerEvents="none">
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={styles.emptyText}
+          >
             Chat messages will appear here
           </Text>
         </View>
       )}
 
-      {/* Input bar */}
       {inputEnabled && (
-        <View style={[styles.inputBar, { backgroundColor: withAlpha(colors.background, 0.6) }]}>
+        <View style={styles.inputBar}>
           <TextInput
-            style={[
-              styles.textInput,
-              {
-                color: colors.text,
-                backgroundColor: withAlpha(colors.text, 0.1),
-                borderColor: withAlpha(colors.text, 0.15),
-              },
-            ]}
+            style={styles.textInput}
             value={inputText}
             onChangeText={setInputText}
             placeholder="Say something..."
-            placeholderTextColor={withAlpha(colors.text, 0.4)}
+            placeholderTextColor="rgba(255, 255, 255, 0.72)"
             maxLength={MAX_MESSAGE_LENGTH}
             returnKeyType="send"
             onSubmitEditing={handleSend}
             blurOnSubmit={false}
+            accessibilityLabel="Live chat message"
           />
           <Pressable
             onPress={handleSend}
-            disabled={!inputText.trim() || sendChat.isPending}
+            disabled={!canSend}
             style={[
               styles.sendButton,
               {
-                backgroundColor: inputText.trim()
-                  ? colors.primary
-                  : withAlpha(colors.text, 0.15),
+                backgroundColor: canSend ? DARK_COLORS.primary : 'rgba(255, 255, 255, 0.16)',
               },
             ]}
             accessibilityRole="button"
             accessibilityLabel="Send chat message"
+            accessibilityState={{ disabled: !canSend }}
           >
             <Send
               size={18}
-              color={inputText.trim() ? '#FFFFFF' : withAlpha(colors.text, 0.4)}
+              color={canSend ? '#FFFFFF' : 'rgba(255, 255, 255, 0.5)'}
             />
           </Pressable>
         </View>
@@ -236,17 +256,11 @@ export const LiveChat = memo<LiveChatProps>(({
 
 LiveChat.displayName = 'LiveChat';
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   container: {
     position: 'absolute',
-    bottom: 100,
     left: 0,
     right: 0,
-    paddingHorizontal: SPACING.md,
   },
   messageList: {
     flex: 1,
@@ -257,21 +271,23 @@ const styles = StyleSheet.create({
   messageRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingVertical: 3,
+    paddingVertical: SPACING.xs,
     paddingHorizontal: SPACING.sm,
     borderRadius: RADIUS.sm,
-    backgroundColor: 'rgba(0, 0, 0, 0.35)',
-    marginBottom: 4,
+    backgroundColor: 'rgba(0, 0, 0, 0.78)',
+    marginBottom: SPACING.xs,
     gap: SPACING.xs,
   },
   userName: {
+    color: '#B4B4FF',
     fontSize: TYPOGRAPHY.fontSize.sm,
-    fontWeight: '700',
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
     flexShrink: 0,
   },
   messageText: {
+    color: '#FFFFFF',
     fontSize: TYPOGRAPHY.fontSize.sm,
-    fontWeight: '400',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     flex: 1,
   },
   emptyState: {
@@ -279,12 +295,18 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    bottom: 50,
+    bottom: 56,
     justifyContent: 'center',
     alignItems: 'center',
   },
   emptyText: {
+    color: 'rgba(255, 255, 255, 0.85)',
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.sm,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontStyle: 'italic',
   },
   inputBar: {
@@ -294,20 +316,27 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
     borderRadius: RADIUS.md,
     paddingHorizontal: SPACING.xs,
+    backgroundColor: 'rgba(0, 0, 0, 0.68)',
   },
   textInput: {
     flex: 1,
-    height: 36,
-    borderRadius: RADIUS.full,
-    paddingHorizontal: SPACING.md,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    minHeight: 40,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    color: '#FFFFFF',
+    paddingHorizontal: SPACING.sm,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
   sendButton: {
-    width: 36,
-    height: 36,
-    borderRadius: RADIUS.full,
+    minWidth: 48,
+    minHeight: 48,
+    borderRadius: RADIUS.sm,
     justifyContent: 'center',
     alignItems: 'center',
   },
 });
+
+export default LiveChat;

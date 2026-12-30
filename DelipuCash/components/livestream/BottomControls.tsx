@@ -1,9 +1,3 @@
-/**
- * BottomControls Component
- * Bottom camera controls with record button and side actions
- * Design System Compliant - Inspired by TikTok/Instagram
- */
-
 import React, { memo } from 'react';
 import {
   View,
@@ -12,48 +6,30 @@ import {
   StyleSheet,
   Animated,
   ActivityIndicator,
-  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Music, Sparkles, ImageIcon, Filter } from 'lucide-react-native';
-import { SPACING, TYPOGRAPHY, RADIUS, Z_INDEX } from '@/utils/theme';
+import { SPACING, TYPOGRAPHY, Z_INDEX } from '@/utils/theme';
 import { RecordButton } from './RecordButton';
 import { formatDuration } from '@/utils/video-utils';
 import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
 export interface BottomControlsProps {
-  /** Whether recording is in progress */
   isRecording: boolean;
-  /** Whether uploading is in progress */
   isUploading: boolean;
-  /** Record button press handler */
   onRecordPress: () => void;
-  /** Music button press handler */
   onMusicPress?: () => void;
-  /** Effects button press handler */
   onEffectsPress?: () => void;
-  /** Gallery button press handler */
   onGalleryPress?: () => void;
-  /** Filters button press handler */
   onFiltersPress?: () => void;
-  /** Fade animation value */
   fadeAnim?: Animated.Value;
-  /** Whether controls are visible */
   visible?: boolean;
-  /** Upload progress (0-100) */
   uploadProgress?: number;
-  /** Maximum recording duration in seconds (for dynamic hint) */
   maxDuration?: number;
-  /** Whether user has premium access */
   hasVideoPremium?: boolean;
+  mode?: 'live' | 'record';
+  isConnecting?: boolean;
 }
-
-// ============================================================================
-// SUB-COMPONENTS
-// ============================================================================
 
 interface SideButtonProps {
   icon: React.ReactNode;
@@ -69,24 +45,27 @@ const SideButton = memo<SideButtonProps>(({ icon, label, onPress, disabled }) =>
 
   return (
     <TouchableOpacity
-      style={[styles.sideButton, { width: buttonSize }]}
+      style={[styles.sideButton, { minWidth: Math.max(48, buttonSize) }]}
       onPress={onPress}
       disabled={disabled || !onPress}
       activeOpacity={0.7}
       accessibilityLabel={label}
       accessibilityRole="button"
+      accessibilityState={{ disabled: Boolean(disabled || !onPress) }}
     >
       {icon}
-      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.sideButtonLabel, { fontSize: labelSize }]}>{label}</Text>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
+        style={[styles.sideButtonLabel, { fontSize: labelSize }]}
+      >
+        {label}
+      </Text>
     </TouchableOpacity>
   );
 });
 
 SideButton.displayName = 'SideButton';
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
 
 export const BottomControls = memo<BottomControlsProps>(({
   isRecording,
@@ -100,23 +79,45 @@ export const BottomControls = memo<BottomControlsProps>(({
   visible = true,
   uploadProgress,
   maxDuration,
-  hasVideoPremium,
+  mode = 'record',
+  isConnecting = false,
 }) => {
+  const insets = useSafeAreaInsets();
   const { responsiveValue, contentPadding } = useResponsiveLayout();
   const iconSize = responsiveValue(20, 24, 28);
-  const padding = contentPadding;
 
   if (!visible) return null;
 
+  const isLiveMode = mode === 'live';
+  const recordLabel = isConnecting
+    ? 'Connecting livestream'
+    : isLiveMode
+      ? (isRecording ? 'Stop livestream' : 'Start livestream')
+      : (isRecording ? 'Stop recording' : 'Start recording');
+
+  const hintText = isConnecting
+    ? 'Connecting…'
+    : `Tap to ${isLiveMode ? 'go live' : 'start recording'} (max ${formatDuration(maxDuration || 300)})`;
+
+  const bottomOffset = Math.max(SPACING.lg, insets.bottom + SPACING.md);
+
   const content = (
-    <View style={[styles.container, { paddingHorizontal: padding }]}>
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.container,
+        {
+          paddingLeft: Math.max(contentPadding, insets.left),
+          paddingRight: Math.max(contentPadding, insets.right),
+        },
+      ]}
+    >
       {isUploading ? (
-        // Uploading state
-        <View style={styles.uploadingContainer}>
-          <ActivityIndicator size="large" color="white" />
+        <View style={styles.uploadingContainer} accessibilityLiveRegion="polite">
+          <ActivityIndicator size="large" color="#FFFFFF" />
           <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={styles.uploadingText}>
-            {uploadProgress !== undefined 
-              ? `Uploading... ${uploadProgress}%` 
+            {uploadProgress !== undefined
+              ? `Uploading... ${Math.round(uploadProgress)}%`
               : 'Uploading your video...'}
           </Text>
           <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={styles.uploadingSubtext}>
@@ -124,33 +125,35 @@ export const BottomControls = memo<BottomControlsProps>(({
           </Text>
         </View>
       ) : (
-        // Normal controls
         <>
-          <View style={styles.controlsRow}>
+          <View style={styles.controlsRow} pointerEvents="box-none">
             <View style={styles.sideButtons}>
               {onMusicPress && (
                 <SideButton
-                  icon={<Music size={iconSize} color="white" />}
+                  icon={<Music size={iconSize} color="#FFFFFF" />}
                   label="Music"
                   onPress={onMusicPress}
-                  disabled={isRecording}
+                  disabled={isRecording || isConnecting}
                 />
               )}
             </View>
 
             <RecordButton
               isRecording={isRecording}
+              disabled={isConnecting}
               onPress={onRecordPress}
               size="large"
+              variant={isLiveMode ? 'live' : 'default'}
+              accessibilityLabel={recordLabel}
             />
 
             <View style={styles.sideButtons}>
               {onEffectsPress && (
                 <SideButton
-                  icon={<Sparkles size={iconSize} color="white" />}
+                  icon={<Sparkles size={iconSize} color="#FFFFFF" />}
                   label="Effects"
                   onPress={onEffectsPress}
-                  disabled={isRecording}
+                  disabled={isRecording || isConnecting}
                 />
               )}
             </View>
@@ -160,14 +163,14 @@ export const BottomControls = memo<BottomControlsProps>(({
             <View style={styles.secondaryRow}>
               {onGalleryPress && (
                 <SideButton
-                  icon={<ImageIcon size={iconSize - 4} color="white" />}
+                  icon={<ImageIcon size={iconSize - 4} color="#FFFFFF" />}
                   label="Gallery"
                   onPress={onGalleryPress}
                 />
               )}
               {onFiltersPress && (
                 <SideButton
-                  icon={<Filter size={iconSize - 4} color="white" />}
+                  icon={<Filter size={iconSize - 4} color="#FFFFFF" />}
                   label="Filters"
                   onPress={onFiltersPress}
                 />
@@ -175,11 +178,9 @@ export const BottomControls = memo<BottomControlsProps>(({
             </View>
           )}
 
-          {/* Recording hint */}
           {!isRecording && (
             <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={styles.hint}>
-              Tap to start recording (max {formatDuration(maxDuration || 300)})
-              {!hasVideoPremium ? ' \u00B7 Upgrade for more' : ''}
+              {hintText}
             </Text>
           )}
         </>
@@ -190,9 +191,10 @@ export const BottomControls = memo<BottomControlsProps>(({
   if (fadeAnim) {
     return (
       <Animated.View
+        pointerEvents="box-none"
         style={[
           styles.animatedContainer,
-          { opacity: fadeAnim },
+          { bottom: bottomOffset, opacity: fadeAnim },
         ]}
       >
         {content}
@@ -200,26 +202,21 @@ export const BottomControls = memo<BottomControlsProps>(({
     );
   }
 
-  return <View style={styles.staticContainer}>{content}</View>;
+  return (
+    <View
+      pointerEvents="box-none"
+      style={[styles.animatedContainer, { bottom: bottomOffset }]}
+    >
+      {content}
+    </View>
+  );
 });
 
 BottomControls.displayName = 'BottomControls';
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   animatedContainer: {
     position: 'absolute',
-    bottom: Platform.OS === 'ios' ? 40 : 24,
-    left: 0,
-    right: 0,
-    zIndex: Z_INDEX.fixed,
-  },
-  staticContainer: {
-    position: 'absolute',
-    bottom: Platform.OS === 'ios' ? 40 : 24,
     left: 0,
     right: 0,
     zIndex: Z_INDEX.fixed,
@@ -239,50 +236,44 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   sideButton: {
+    minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: SPACING.sm,
   },
   sideButtonLabel: {
-    color: 'white',
-    fontWeight: '500',
+    color: '#FFFFFF',
     marginTop: SPACING.xs,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
   },
   secondaryRow: {
     flexDirection: 'row',
     justifyContent: 'center',
-    marginTop: SPACING.lg,
-    gap: SPACING['3xl'],
+    marginTop: SPACING.md,
+    gap: SPACING.xl,
   },
   hint: {
-    color: 'rgba(255, 255, 255, 0.7)',
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    color: 'rgba(255, 255, 255, 0.8)',
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     marginTop: SPACING.md,
     textAlign: 'center',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
   },
   uploadingContainer: {
     alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    paddingVertical: SPACING['2xl'],
-    paddingHorizontal: SPACING['3xl'],
-    borderRadius: RADIUS.xl,
+    paddingVertical: SPACING.lg,
   },
   uploadingText: {
-    color: 'white',
-    fontSize: TYPOGRAPHY.fontSize.lg,
-    fontWeight: 'bold',
+    color: '#FFFFFF',
+    fontSize: TYPOGRAPHY.fontSize.base,
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
     marginTop: SPACING.md,
-    textAlign: 'center',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
   },
   uploadingSubtext: {
-    color: 'rgba(255, 255, 255, 0.7)',
-    fontSize: TYPOGRAPHY.fontSize.sm,
+    color: 'rgba(255, 255, 255, 0.72)',
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     marginTop: SPACING.xs,
-    textAlign: 'center',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
   },
 });
 

@@ -1,176 +1,110 @@
-/**
- * useCamera Hook - Industry Standard Camera Initialization
- * 
- * Following best practices:
- * - Lazy initialization (only request permissions when needed)
- * - Proper cleanup on unmount
- * - Error boundary friendly
- * - Platform-aware (handles web gracefully)
- * - Memory-efficient (doesn't keep camera active when not visible)
- * 
- * @example
- * ```tsx
- * const { 
- *   hasPermission, 
- *   isReady, 
- *   requestPermissions,
- *   cameraRef 
- * } = useCamera({ autoRequest: false });
- * ```
- */
-
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, AppState, AppStateStatus, Linking } from 'react-native';
 import { Camera, CameraView, CameraType, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import * as MediaLibrary from 'expo-media-library';
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
 export interface CameraState {
-  /** Whether camera permissions have been granted */
   hasPermission: boolean | null;
-  /** Whether microphone permissions have been granted */
   hasMicrophonePermission: boolean | null;
-  /** Whether media library permissions have been granted */
   hasMediaLibraryPermission: boolean | null;
-  /** Whether all required permissions are granted */
   hasAllPermissions: boolean;
-  /** Whether the system can show the camera permission dialog again */
   cameraCanAskAgain: boolean;
-  /** Whether the system can show the microphone permission dialog again */
   microphoneCanAskAgain: boolean;
-  /** Whether the system can show the media library permission dialog again */
   mediaLibraryCanAskAgain: boolean;
-  /** Whether any permission is permanently denied (can't ask again + not granted) */
   hasPermanentlyDenied: boolean;
-  /** Whether camera is ready to use */
   isReady: boolean;
-  /** Whether camera is currently active/mounted */
-  isActive: boolean;
-  /** Current camera facing (front/back) */
   facing: CameraType;
-  /** Whether torch/flash is enabled */
   torchEnabled: boolean;
-  /** Current zoom level (0-1) */
   zoom: number;
-  /** Any error that occurred */
   error: string | null;
-  /** Whether permissions are being requested */
   isRequestingPermission: boolean;
-  /** Whether recording is in progress */
   isRecording: boolean;
-  /** Recording output URI */
   recordingUri: string | null;
 }
 
 export interface UseCameraOptions {
-  /** Auto-request permissions on mount */
   autoRequest?: boolean;
-  /** Initial camera facing */
   initialFacing?: CameraType;
-  /** Whether to pause camera when app goes to background */
-  pauseOnBackground?: boolean;
-  /** Callback when permission status changes */
   onPermissionChange?: (granted: boolean) => void;
-  /** Callback when camera becomes ready */
   onReady?: () => void;
-  /** Callback on error */
   onError?: (error: string) => void;
+  onRecordingEnded?: (uri: string | null) => void;
+  onRecordingError?: (error: string) => void;
 }
 
 export interface UseCameraReturn extends CameraState {
-  /** Request camera permissions */
   requestPermissions: () => Promise<boolean>;
-  /** Toggle camera facing (front/back) */
   toggleFacing: () => void;
-  /** Set camera facing */
   setFacing: (facing: CameraType) => void;
-  /** Toggle torch on/off */
   toggleTorch: () => void;
-  /** Set torch state */
   setTorchEnabled: (enabled: boolean) => void;
-  /** Set zoom level (0-1) */
   setZoom: (zoom: number) => void;
-  /** Ref for CameraView component */
   cameraRef: React.RefObject<CameraView | null>;
-  /** Mark camera as ready (call from CameraView onCameraReady) */
+  setCameraRef: (instance: CameraView | null) => void;
   markReady: () => void;
-  /** Pause camera (saves resources) */
-  pause: () => void;
-  /** Resume camera */
-  resume: () => void;
-  /** Start video recording */
-  startRecording: () => Promise<void>;
-  /** Stop video recording */
+  startRecording: (options?: { maxDuration?: number }) => Promise<void>;
   stopRecording: () => Promise<string | null>;
-  /** Save recording to media library */
   saveToMediaLibrary: (uri: string) => Promise<string | null>;
-  /** Open device settings (for permanently denied permissions) */
   openSettings: () => void;
-  /** Reset camera state */
   reset: () => void;
 }
 
-// ============================================================================
-// HOOK
-// ============================================================================
+const STOP_TIMEOUT_MS = 8_000;
 
 export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
-  // Memoize options to prevent dependency array issues
-  const opts = useMemo(() => ({
-    autoRequest: options.autoRequest ?? false,
-    initialFacing: options.initialFacing ?? 'back' as CameraType,
-    pauseOnBackground: options.pauseOnBackground ?? true,
-    onPermissionChange: options.onPermissionChange ?? (() => {}),
-    onReady: options.onReady ?? (() => {}),
-    onError: options.onError ?? (() => {}),
-  }), [
-    options.autoRequest,
-    options.initialFacing,
-    options.pauseOnBackground,
+  const autoRequest = options.autoRequest ?? false;
+  const initialFacing = options.initialFacing ?? ('back' as CameraType);
+
+  const callbacksRef = useRef({
+    onPermissionChange: options.onPermissionChange,
+    onReady: options.onReady,
+    onError: options.onError,
+    onRecordingEnded: options.onRecordingEnded,
+    onRecordingError: options.onRecordingError,
+  });
+
+  useEffect(() => {
+    callbacksRef.current = {
+      onPermissionChange: options.onPermissionChange,
+      onReady: options.onReady,
+      onError: options.onError,
+      onRecordingEnded: options.onRecordingEnded,
+      onRecordingError: options.onRecordingError,
+    };
+  }, [
     options.onPermissionChange,
     options.onReady,
     options.onError,
+    options.onRecordingEnded,
+    options.onRecordingError,
   ]);
-  
-  // Use expo-camera's built-in permission hooks
+
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [microphonePermission, requestMicrophonePermission] = useMicrophonePermissions();
-  const [mediaLibraryPermission, requestMediaLibraryPermission] = MediaLibrary.usePermissions();
-  
-  // Camera ref
+  const [mediaLibraryPermission, requestMediaLibraryPermission] = MediaLibrary.usePermissions({
+    writeOnly: true,
+  });
+
   const cameraRef = useRef<CameraView | null>(null);
-
-  // Recording refs for stable access without closure staleness
+  const isMountedRef = useRef(true);
+  const isRequestingRef = useRef(false);
   const isRecordingRef = useRef(false);
+  const stopRequestedRef = useRef(false);
   const recordingUriRef = useRef<string | null>(null);
-  const stopPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stopResolveRef = useRef<((uri: string | null) => void) | null>(null);
+  const recordingPromiseRef = useRef<Promise<string | null> | null>(null);
   const stopPromiseRef = useRef<Promise<string | null> | null>(null);
+  const hasAllPermissionsRef = useRef(false);
 
-  const settlePendingStop = useCallback(() => {
-    if (stopPollIntervalRef.current) {
-      clearInterval(stopPollIntervalRef.current);
-      stopPollIntervalRef.current = null;
-    }
-    if (stopTimeoutRef.current) {
-      clearTimeout(stopTimeoutRef.current);
-      stopTimeoutRef.current = null;
-    }
-    stopPromiseRef.current = null;
-    const prevResolve = stopResolveRef.current;
-    stopResolveRef.current = null;
-    if (prevResolve) {
-      const uri = recordingUriRef.current;
-      recordingUriRef.current = null;
-      prevResolve(uri);
+  const stopCameraHardwareSafely = useCallback(() => {
+    if (isRecordingRef.current && cameraRef.current) {
+      try {
+        cameraRef.current.stopRecording();
+      } catch {
+        // Ignore native camera teardown errors.
+      }
     }
   }, []);
 
-  // State
   const [state, setState] = useState<CameraState>(() => ({
     hasPermission: null,
     hasMicrophonePermission: null,
@@ -181,8 +115,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
     mediaLibraryCanAskAgain: true,
     hasPermanentlyDenied: false,
     isReady: false,
-    isActive: true,
-    facing: opts.initialFacing,
+    facing: initialFacing,
     torchEnabled: false,
     zoom: 0,
     error: null,
@@ -190,56 +123,79 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
     isRecording: false,
     recordingUri: null,
   }));
-  
-  // Track if component is mounted
-  const isMountedRef = useRef(true);
-  
-  // ============================================================================
-  // PERMISSION HANDLING
-  // ============================================================================
 
-  // Request all permissions (camera, microphone, media library)
-  // SEQUENTIAL requests — Android permission dialogs are modal; parallel
-  // requests via Promise.all can cause some to be silently dropped/auto-denied.
+  const setCameraRef = useCallback((instance: CameraView | null) => {
+    if (!instance) {
+      stopRequestedRef.current = true;
+      stopCameraHardwareSafely();
+    }
+    cameraRef.current = instance;
+  }, [stopCameraHardwareSafely]);
+
+  const prevPermissionsRef = useRef<{
+    camera: boolean | null;
+    mic: boolean | null;
+    media: boolean | null;
+    cameraCanAskAgain: boolean;
+    microphoneCanAskAgain: boolean;
+    mediaLibraryCanAskAgain: boolean;
+  }>({
+    camera: null,
+    mic: null,
+    media: null,
+    cameraCanAskAgain: true,
+    microphoneCanAskAgain: true,
+    mediaLibraryCanAskAgain: true,
+  });
+
   const requestPermissions = useCallback(async (): Promise<boolean> => {
-    // Web doesn't support camera in the same way
     if (Platform.OS === 'web') {
       setState(prev => ({
         ...prev,
         hasPermission: false,
         hasAllPermissions: false,
-        error: 'Camera not supported on web'
+        error: 'Camera not supported on web',
       }));
       return false;
     }
 
+    if (isRequestingRef.current) {
+      return false;
+    }
+    isRequestingRef.current = true;
     setState(prev => ({ ...prev, isRequestingPermission: true, error: null }));
 
     try {
-      // Sequential requests ensure each system dialog is shown properly
       const cameraResult = await requestCameraPermission();
       const micResult = await requestMicrophonePermission();
-      const mediaResult = await requestMediaLibraryPermission();
 
       const cameraGranted = cameraResult?.granted ?? false;
       const micGranted = micResult?.granted ?? false;
-      const mediaGranted = mediaResult?.granted ?? false;
-      const allGranted = cameraGranted && micGranted && mediaGranted;
+      const allGranted = Boolean(cameraGranted && micGranted);
 
-      // Track canAskAgain for "Open Settings" fallback
+      const mediaResult = allGranted ? await requestMediaLibraryPermission() : mediaLibraryPermission;
+      const mediaGranted = mediaResult?.granted ?? false;
+      hasAllPermissionsRef.current = allGranted;
+
       const camCanAsk = cameraResult?.canAskAgain ?? true;
       const micCanAsk = micResult?.canAskAgain ?? true;
       const mediaCanAsk = mediaResult?.canAskAgain ?? true;
-      const anyPermanentlyDenied =
-        (!cameraGranted && !camCanAsk) ||
-        (!micGranted && !micCanAsk) ||
-        (!mediaGranted && !mediaCanAsk);
+      const anyRequiredPermanentlyDenied =
+        (!cameraGranted && !camCanAsk) || (!micGranted && !micCanAsk);
+
+      prevPermissionsRef.current = {
+        camera: cameraGranted,
+        mic: micGranted,
+        media: mediaGranted,
+        cameraCanAskAgain: camCanAsk,
+        microphoneCanAskAgain: micCanAsk,
+        mediaLibraryCanAskAgain: mediaCanAsk,
+      };
 
       if (isMountedRef.current) {
         let errorMessage: string | null = null;
         if (!cameraGranted) errorMessage = 'Camera permission denied';
         else if (!micGranted) errorMessage = 'Microphone permission denied';
-        else if (!mediaGranted) errorMessage = 'Media library permission denied';
 
         setState(prev => ({
           ...prev,
@@ -250,12 +206,12 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
           cameraCanAskAgain: camCanAsk,
           microphoneCanAskAgain: micCanAsk,
           mediaLibraryCanAskAgain: mediaCanAsk,
-          hasPermanentlyDenied: anyPermanentlyDenied,
+          hasPermanentlyDenied: anyRequiredPermanentlyDenied,
           isRequestingPermission: false,
           error: errorMessage,
         }));
 
-        opts.onPermissionChange(allGranted);
+        callbacksRef.current.onPermissionChange?.(allGranted);
       }
 
       return allGranted;
@@ -267,56 +223,56 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
           ...prev,
           hasPermission: false,
           hasMicrophonePermission: false,
-          hasMediaLibraryPermission: false,
           hasAllPermissions: false,
           isRequestingPermission: false,
           error: errorMessage,
         }));
 
-        opts.onError(errorMessage);
+        callbacksRef.current.onError?.(errorMessage);
       }
 
       return false;
+    } finally {
+      isRequestingRef.current = false;
     }
-  }, [requestCameraPermission, requestMicrophonePermission, requestMediaLibraryPermission, opts]);
-  
-  // Track previous permission values to detect actual changes without state in deps
-  const prevPermissionsRef = useRef<{
-    camera: boolean | null;
-    mic: boolean | null;
-    media: boolean | null;
-  }>({ camera: null, mic: null, media: null });
+  }, [requestCameraPermission, requestMicrophonePermission, requestMediaLibraryPermission, mediaLibraryPermission]);
 
-  // Sync permission state from expo-camera hooks.
-  // Uses a ref (not state) for comparison to avoid feedback loops where the effect
-  // depends on the same values it updates.
   useEffect(() => {
     const cameraGranted = cameraPermission?.granted ?? null;
     const micGranted = microphonePermission?.granted ?? null;
     const mediaGranted = mediaLibraryPermission?.granted ?? null;
-
-    const prev = prevPermissionsRef.current;
-    if (cameraGranted === prev.camera &&
-      micGranted === prev.mic &&
-      mediaGranted === prev.media) {
-      return; // No change
-    }
-
-    prevPermissionsRef.current = { camera: cameraGranted, mic: micGranted, media: mediaGranted };
-
-    const allGranted = (cameraGranted && micGranted && mediaGranted) ?? false;
-
-    // Also sync canAskAgain from the permission objects
     const camCanAsk = cameraPermission?.canAskAgain ?? true;
     const micCanAsk = microphonePermission?.canAskAgain ?? true;
     const mediaCanAsk = mediaLibraryPermission?.canAskAgain ?? true;
-    const anyPermanentlyDenied =
-      (!cameraGranted && !camCanAsk) ||
-      (!micGranted && !micCanAsk) ||
-      (!mediaGranted && !mediaCanAsk);
 
-    setState(prev => ({
-      ...prev,
+    const prev = prevPermissionsRef.current;
+    if (
+      cameraGranted === prev.camera &&
+      micGranted === prev.mic &&
+      mediaGranted === prev.media &&
+      camCanAsk === prev.cameraCanAskAgain &&
+      micCanAsk === prev.microphoneCanAskAgain &&
+      mediaCanAsk === prev.mediaLibraryCanAskAgain
+    ) {
+      return;
+    }
+
+    prevPermissionsRef.current = {
+      camera: cameraGranted,
+      mic: micGranted,
+      media: mediaGranted,
+      cameraCanAskAgain: camCanAsk,
+      microphoneCanAskAgain: micCanAsk,
+      mediaLibraryCanAskAgain: mediaCanAsk,
+    };
+
+    const allGranted = Boolean(cameraGranted && micGranted);
+    hasAllPermissionsRef.current = allGranted;
+    const anyRequiredPermanentlyDenied =
+      (cameraGranted === false && !camCanAsk) || (micGranted === false && !micCanAsk);
+
+    setState(curr => ({
+      ...curr,
       hasPermission: cameraGranted,
       hasMicrophonePermission: micGranted,
       hasMediaLibraryPermission: mediaGranted,
@@ -324,84 +280,58 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
       cameraCanAskAgain: camCanAsk,
       microphoneCanAskAgain: micCanAsk,
       mediaLibraryCanAskAgain: mediaCanAsk,
-      hasPermanentlyDenied: anyPermanentlyDenied,
+      hasPermanentlyDenied: anyRequiredPermanentlyDenied,
     }));
 
     if (cameraGranted !== null) {
-      opts.onPermissionChange(allGranted);
+      callbacksRef.current.onPermissionChange?.(allGranted);
     }
-  }, [cameraPermission, microphonePermission, mediaLibraryPermission, opts]);
-  
-  // Auto-request permissions if enabled
-  useEffect(() => {
-    if (opts.autoRequest && state.hasPermission === null && !state.isRequestingPermission) {
-      requestPermissions();
-    }
-  }, [opts.autoRequest, state.hasPermission, state.isRequestingPermission, requestPermissions]);
-  
-  // ============================================================================
-  // APP STATE HANDLING (Background/Foreground)
-  // ============================================================================
-  
-  useEffect(() => {
-    if (!opts.pauseOnBackground) return;
-    
-    const handleAppStateChange = (nextAppState: AppStateStatus) => {
-      if (isMountedRef.current) {
-        if (nextAppState === 'active') {
-          setState(prev => ({ ...prev, isActive: true }));
-        } else if (nextAppState === 'background' || nextAppState === 'inactive') {
-          setState(prev => ({ ...prev, isActive: false }));
-        }
-      }
-    };
-    
-    const subscription = AppState.addEventListener('change', handleAppStateChange);
-    
-    return () => {
-      subscription.remove();
-    };
-  }, [opts.pauseOnBackground]);
-  
-  // ============================================================================
-  // FOREGROUND RESUME — Re-check permissions after user returns from Settings
-  // Workaround for expo/expo#30351: permission hooks don't update when user
-  // changes permissions in the device Settings app.
-  // ============================================================================
+  }, [cameraPermission, microphonePermission, mediaLibraryPermission]);
 
+  useEffect(() => {
+    if (autoRequest && state.hasPermission === null && !state.isRequestingPermission) {
+      void requestPermissions();
+    }
+  }, [autoRequest, state.hasPermission, state.isRequestingPermission, requestPermissions]);
+
+  // Re-check permissions after user returns from device Settings (expo/expo#30351)
   const prevAppStateRef = useRef<AppStateStatus>(AppState.currentState);
 
   useEffect(() => {
     const handleForegroundResume = async (nextAppState: AppStateStatus) => {
-      // Only re-check when transitioning from background/inactive → active
       if (prevAppStateRef.current.match(/inactive|background/) && nextAppState === 'active') {
         if (!isMountedRef.current) return;
-
         try {
           const [camPerm, micPerm, mediaPerm] = await Promise.all([
             Camera.getCameraPermissionsAsync(),
             Camera.getMicrophonePermissionsAsync(),
-            MediaLibrary.getPermissionsAsync(),
+            MediaLibrary.getPermissionsAsync(true),
           ]);
 
           const cameraGranted = camPerm?.granted ?? false;
           const micGranted = micPerm?.granted ?? false;
           const mediaGranted = mediaPerm?.granted ?? false;
-          const allGranted = cameraGranted && micGranted && mediaGranted;
+          const allGranted = Boolean(cameraGranted && micGranted);
+          hasAllPermissionsRef.current = allGranted;
 
           const camCanAsk = camPerm?.canAskAgain ?? true;
           const micCanAsk = micPerm?.canAskAgain ?? true;
           const mediaCanAsk = mediaPerm?.canAskAgain ?? true;
-          const anyPermanentlyDenied =
-            (!cameraGranted && !camCanAsk) ||
-            (!micGranted && !micCanAsk) ||
-            (!mediaGranted && !mediaCanAsk);
+          const anyRequiredPermanentlyDenied =
+            (!cameraGranted && !camCanAsk) || (!micGranted && !micCanAsk);
 
           if (isMountedRef.current) {
-            prevPermissionsRef.current = { camera: cameraGranted, mic: micGranted, media: mediaGranted };
+            prevPermissionsRef.current = {
+              camera: cameraGranted,
+              mic: micGranted,
+              media: mediaGranted,
+              cameraCanAskAgain: camCanAsk,
+              microphoneCanAskAgain: micCanAsk,
+              mediaLibraryCanAskAgain: mediaCanAsk,
+            };
 
-            setState(prev => ({
-              ...prev,
+            setState(curr => ({
+              ...curr,
               hasPermission: cameraGranted,
               hasMicrophonePermission: micGranted,
               hasMediaLibraryPermission: mediaGranted,
@@ -409,13 +339,13 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
               cameraCanAskAgain: camCanAsk,
               microphoneCanAskAgain: micCanAsk,
               mediaLibraryCanAskAgain: mediaCanAsk,
-              hasPermanentlyDenied: anyPermanentlyDenied,
+              hasPermanentlyDenied: anyRequiredPermanentlyDenied,
             }));
 
-            opts.onPermissionChange(allGranted);
+            callbacksRef.current.onPermissionChange?.(allGranted);
           }
         } catch {
-          // Best-effort — don't crash if permission check fails
+          callbacksRef.current.onError?.('Unable to verify updated camera permissions.');
         }
       }
       prevAppStateRef.current = nextAppState;
@@ -423,88 +353,85 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
 
     const subscription = AppState.addEventListener('change', handleForegroundResume);
     return () => subscription.remove();
-  }, [opts]);
+  }, []);
 
-  // ============================================================================
-  // CAMERA CONTROLS
-  // ============================================================================
-  
   const toggleFacing = useCallback(() => {
     setState(prev => ({
       ...prev,
       facing: prev.facing === 'back' ? 'front' : 'back',
-      // Disable torch when switching to front camera
       torchEnabled: prev.facing === 'back' ? false : prev.torchEnabled,
     }));
   }, []);
-  
+
   const setFacing = useCallback((facing: CameraType) => {
     setState(prev => ({
       ...prev,
       facing,
-      // Disable torch when switching to front camera
       torchEnabled: facing === 'front' ? false : prev.torchEnabled,
     }));
   }, []);
-  
+
   const toggleTorch = useCallback(() => {
-    setState(prev => {
-      // Torch only works on back camera
-      if (prev.facing === 'front') {
-        return prev;
-      }
-      return { ...prev, torchEnabled: !prev.torchEnabled };
-    });
+    setState(prev => (prev.facing === 'front' ? prev : { ...prev, torchEnabled: !prev.torchEnabled }));
   }, []);
-  
+
   const setTorchEnabled = useCallback((enabled: boolean) => {
-    setState(prev => {
-      // Torch only works on back camera
-      if (prev.facing === 'front') {
-        return prev;
-      }
-      return { ...prev, torchEnabled: enabled };
-    });
+    setState(prev => (prev.facing === 'front' ? prev : { ...prev, torchEnabled: enabled }));
   }, []);
-  
+
   const setZoom = useCallback((zoom: number) => {
-    // Clamp zoom between 0 and 1
     const clampedZoom = Math.max(0, Math.min(1, zoom));
     setState(prev => ({ ...prev, zoom: clampedZoom }));
   }, []);
-  
+
   const markReady = useCallback(() => {
     if (isMountedRef.current) {
       setState(prev => ({ ...prev, isReady: true }));
-      opts.onReady();
+      callbacksRef.current.onReady?.();
     }
-  }, [opts]);
-  
-  const pause = useCallback(() => {
-    setState(prev => ({ ...prev, isActive: false }));
   }, []);
-  
-  const resume = useCallback(() => {
-    setState(prev => ({ ...prev, isActive: true }));
-  }, []);
-  
+
   const openSettings = useCallback(() => {
-    Linking.openSettings();
+    Linking.openSettings().catch(() => {
+      callbacksRef.current.onError?.('Unable to open device settings.');
+    });
   }, []);
 
   const reset = useCallback(() => {
+    stopRequestedRef.current = true;
+    stopCameraHardwareSafely();
+    isRecordingRef.current = false;
+    stopRequestedRef.current = false;
+    recordingUriRef.current = null;
+    recordingPromiseRef.current = null;
+    stopPromiseRef.current = null;
+    prevPermissionsRef.current = {
+      camera: null,
+      mic: null,
+      media: null,
+      cameraCanAskAgain: true,
+      microphoneCanAskAgain: true,
+      mediaLibraryCanAskAgain: true,
+    };
+    const cameraGranted = cameraPermission?.granted ?? null;
+    const micGranted = microphonePermission?.granted ?? null;
+    const mediaGranted = mediaLibraryPermission?.granted ?? null;
+    const camCanAsk = cameraPermission?.canAskAgain ?? true;
+    const micCanAsk = microphonePermission?.canAskAgain ?? true;
+    const allGranted = Boolean(cameraGranted && micGranted);
+    hasAllPermissionsRef.current = allGranted;
     setState({
-      hasPermission: cameraPermission?.granted ?? null,
-      hasMicrophonePermission: microphonePermission?.granted ?? null,
-      hasMediaLibraryPermission: mediaLibraryPermission?.granted ?? null,
-      hasAllPermissions: (cameraPermission?.granted && microphonePermission?.granted && mediaLibraryPermission?.granted) ?? false,
-      cameraCanAskAgain: cameraPermission?.canAskAgain ?? true,
-      microphoneCanAskAgain: microphonePermission?.canAskAgain ?? true,
+      hasPermission: cameraGranted,
+      hasMicrophonePermission: micGranted,
+      hasMediaLibraryPermission: mediaGranted,
+      hasAllPermissions: allGranted,
+      cameraCanAskAgain: camCanAsk,
+      microphoneCanAskAgain: micCanAsk,
       mediaLibraryCanAskAgain: mediaLibraryPermission?.canAskAgain ?? true,
-      hasPermanentlyDenied: false,
+      hasPermanentlyDenied:
+        (cameraGranted === false && !camCanAsk) || (micGranted === false && !micCanAsk),
       isReady: false,
-      isActive: true,
-      facing: opts.initialFacing,
+      facing: initialFacing,
       torchEnabled: false,
       zoom: 0,
       error: null,
@@ -512,174 +439,149 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
       isRecording: false,
       recordingUri: null,
     });
-  }, [cameraPermission, microphonePermission, mediaLibraryPermission, opts.initialFacing]);
+  }, [cameraPermission, microphonePermission, mediaLibraryPermission, initialFacing, stopCameraHardwareSafely]);
 
-  // ============================================================================
-  // VIDEO RECORDING - Industry Standard Implementation
-  // ============================================================================
-
-  /**
-   * Start video recording
-   * Requires camera and microphone permissions to be granted
-   */
-  const startRecording = useCallback(async (): Promise<void> => {
+  const startRecording = useCallback(async (recordOptions?: { maxDuration?: number }): Promise<void> => {
     if (!cameraRef.current) {
-      setState(prev => ({ ...prev, error: 'Camera not ready' }));
-      opts.onError('Camera not ready');
-      return;
+      const msg = 'Camera not ready';
+      setState(prev => ({ ...prev, error: msg }));
+      callbacksRef.current.onError?.(msg);
+      throw new Error(msg);
     }
 
-    if (!state.hasAllPermissions) {
-      setState(prev => ({ ...prev, error: 'Permissions not granted' }));
-      opts.onError('Camera, microphone, or media library permissions not granted');
-      return;
+    if (!hasAllPermissionsRef.current) {
+      const msg = 'Camera and microphone permissions are required';
+      setState(prev => ({ ...prev, error: msg }));
+      callbacksRef.current.onError?.(msg);
+      throw new Error(msg);
     }
 
     if (isRecordingRef.current) {
-      console.warn('[useCamera] Already recording');
       return;
     }
 
+    const maxDuration = recordOptions?.maxDuration ?? 3600;
+    let rawPromise: Promise<{ uri: string } | undefined>;
+    try {
+      rawPromise = cameraRef.current.recordAsync({ maxDuration });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Recording failed';
+      isRecordingRef.current = false;
+      stopRequestedRef.current = false;
+      recordingPromiseRef.current = null;
+      if (isMountedRef.current) {
+        setState(prev => ({ ...prev, isRecording: false, error: msg }));
+      }
+      throw error instanceof Error ? error : new Error(msg);
+    }
+
     isRecordingRef.current = true;
+    stopRequestedRef.current = false;
     recordingUriRef.current = null;
     setState(prev => ({ ...prev, isRecording: true, error: null, recordingUri: null }));
 
-    // Fire-and-forget: recordAsync resolves only when recording stops,
-    // so we must NOT await it here — that would block the caller until stop.
-    cameraRef.current.recordAsync({
-      maxDuration: 3600, // 1 hour max (will be limited by app logic)
-    })
+    const managedPromise = rawPromise
       .then((video) => {
-        if (isMountedRef.current && video?.uri) {
-          recordingUriRef.current = video.uri;
-          setState(prev => ({
-            ...prev,
-            isRecording: false,
-            recordingUri: video.uri,
-          }));
+        const uri = video?.uri ?? null;
+        recordingUriRef.current = uri;
+        if (isMountedRef.current) {
+          setState(prev => ({ ...prev, isRecording: false, recordingUri: uri }));
+          if (!stopRequestedRef.current) {
+            callbacksRef.current.onRecordingEnded?.(uri);
+          }
         }
+        return uri;
       })
       .catch((error) => {
-        const errorMessage = error instanceof Error ? error.message : 'Recording failed';
+        const msg = error instanceof Error ? error.message : 'Recording failed';
         if (isMountedRef.current) {
-          setState(prev => ({
-            ...prev,
-            isRecording: false,
-            error: errorMessage,
-          }));
-          opts.onError(errorMessage);
+          setState(prev => ({ ...prev, isRecording: false, error: msg }));
+          if (callbacksRef.current.onRecordingError) {
+            callbacksRef.current.onRecordingError(msg);
+          } else {
+            callbacksRef.current.onError?.(msg);
+          }
         }
+        return null;
       })
       .finally(() => {
         isRecordingRef.current = false;
+        stopRequestedRef.current = false;
+        recordingPromiseRef.current = null;
       });
-  }, [state.hasAllPermissions, opts]);
 
-  /**
-   * Stop video recording
-   * Returns the URI of the recorded video, or null if no recording was in progress
-   */
+    recordingPromiseRef.current = managedPromise;
+  }, []);
+
   const stopRecording = useCallback(async (): Promise<string | null> => {
     if (stopPromiseRef.current) {
       return stopPromiseRef.current;
     }
 
-    if (!cameraRef.current) {
-      return null;
+    const activePromise = recordingPromiseRef.current;
+    if (!activePromise) {
+      const lastUri = recordingUriRef.current;
+      recordingUriRef.current = null;
+      return lastUri;
     }
 
-    if (!isRecordingRef.current) {
-      console.warn('[useCamera] Not currently recording');
-      return null;
-    }
-
+    stopRequestedRef.current = true;
     try {
-      cameraRef.current.stopRecording();
-
-      // Poll the ref (not state) to avoid stale closure issues.
-      // recordingUriRef is set by the recordAsync .then() callback.
-      const pendingStop = new Promise<string | null>((resolve) => {
-        stopResolveRef.current = resolve;
-
-        const checkInterval = setInterval(() => {
-          if (!isRecordingRef.current || recordingUriRef.current) {
-            settlePendingStop();
-          }
-        }, 100);
-        stopPollIntervalRef.current = checkInterval;
-
-        stopTimeoutRef.current = setTimeout(() => {
-          settlePendingStop();
-        }, 5000);
-      });
-      stopPromiseRef.current = pendingStop;
-      return pendingStop;
+      cameraRef.current?.stopRecording();
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to stop recording';
-
+      const msg = error instanceof Error ? error.message : 'Failed to stop recording';
       if (isMountedRef.current) {
-        setState(prev => ({ ...prev, error: errorMessage }));
-        opts.onError(errorMessage);
+        setState(prev => ({ ...prev, error: msg }));
+        callbacksRef.current.onError?.(msg);
       }
-
-      return null;
     }
-  }, [opts, settlePendingStop]);
 
-  /**
-   * Save recording to device media library
-   * Returns the asset URI if successful, null otherwise
-   */
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<string | null>((resolve) => {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        resolve(recordingUriRef.current);
+      }, STOP_TIMEOUT_MS);
+    });
+
+    const pendingStop = Promise.race([activePromise, timeoutPromise]).finally(() => {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (timedOut) {
+        isRecordingRef.current = false;
+        stopRequestedRef.current = false;
+        recordingPromiseRef.current = null;
+      }
+      stopPromiseRef.current = null;
+      recordingUriRef.current = null;
+    });
+
+    stopPromiseRef.current = pendingStop;
+    return pendingStop;
+  }, []);
+
   const saveToMediaLibrary = useCallback(async (uri: string): Promise<string | null> => {
     if (!state.hasMediaLibraryPermission) {
-      setState(prev => ({ ...prev, error: 'Media library permission not granted' }));
-      opts.onError('Media library permission not granted');
       return null;
     }
 
     try {
       const asset = await MediaLibrary.createAssetAsync(uri);
       return asset.uri;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to save to media library';
-
-      if (isMountedRef.current) {
-        setState(prev => ({ ...prev, error: errorMessage }));
-        opts.onError(errorMessage);
-      }
-
+    } catch {
       return null;
     }
-  }, [state.hasMediaLibraryPermission, opts]);
-  
-  // ============================================================================
-  // CLEANUP - Stop recording on unmount to prevent orphaned recordings
-  // ============================================================================
-  
+  }, [state.hasMediaLibraryPermission]);
+
   useEffect(() => {
     isMountedRef.current = true;
-    // Capture ref value for cleanup
-    const camera = cameraRef.current;
-    
     return () => {
       isMountedRef.current = false;
-      settlePendingStop();
-
-      // Stop recording if in progress when component unmounts
-      if (isRecordingRef.current && camera) {
-        try {
-          camera.stopRecording();
-        } catch {
-          // Ignore errors during cleanup
-        }
-      }
+      stopRequestedRef.current = true;
+      stopCameraHardwareSafely();
     };
-  }, [settlePendingStop]);
-  
-  // ============================================================================
-  // RETURN
-  // ============================================================================
-  
+  }, [stopCameraHardwareSafely]);
+
   return {
     ...state,
     requestPermissions,
@@ -689,9 +591,8 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
     setTorchEnabled,
     setZoom,
     cameraRef,
+    setCameraRef,
     markReady,
-    pause,
-    resume,
     startRecording,
     stopRecording,
     saveToMediaLibrary,
@@ -700,25 +601,14 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
   };
 }
 
-// ============================================================================
-// UTILITY: Check Camera Availability
-// ============================================================================
-
-/**
- * Check if camera is available on this device
- * Useful for conditional rendering
- */
 export async function isCameraAvailable(): Promise<boolean> {
   if (Platform.OS === 'web') {
     return false;
   }
-  
+
   try {
-    // Check if we can at least get camera permissions status
-    // This is a simpler check that works across expo-camera versions
-    const { Camera } = await import('expo-camera');
-    const permissionResult = await Camera.getCameraPermissionsAsync();
-    // If we can query permissions, camera API is available
+    const { Camera: ExpoCamera } = await import('expo-camera');
+    const permissionResult = await ExpoCamera.getCameraPermissionsAsync();
     return permissionResult !== undefined;
   } catch {
     return false;

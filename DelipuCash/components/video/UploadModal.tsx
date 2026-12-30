@@ -1,16 +1,3 @@
-/**
- * UploadModal Component
- * Full-featured video upload modal with R2 cloud storage integration.
- *
- * Features:
- * - Video file picker with client + server validation
- * - Optional thumbnail/cover image picker
- * - Real upload progress via XHR (no fake intervals)
- * - Animated progress bar with percentage
- * - Premium tier file-size gating with upgrade prompt
- * - Uploads directly to Cloudflare R2 via presigned URL (bypasses Vercel body limit)
- */
-
 import React, { memo, useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
@@ -32,6 +19,7 @@ import {
   Crown,
   CheckCircle,
 } from 'lucide-react-native';
+import { File } from 'expo-file-system';
 import * as Haptics from '@/utils/haptics';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
@@ -39,6 +27,7 @@ import * as VideoThumbnails from 'expo-video-thumbnails';
 import { router, Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import {
   useTheme,
   SPACING,
@@ -66,10 +55,49 @@ import {
   useUploadMediaToR2,
   useValidateR2Upload,
 } from '@/services/r2UploadHooks';
+import { getFinalizePayload } from '@/services/r2UploadService';
 
-/**
- * Selected file info
- */
+const ALLOWED_VIDEO_MIME_TYPES = new Set([
+  'video/mp4',
+  'video/quicktime',
+  'video/x-msvideo',
+  'video/webm',
+  'video/x-matroska',
+  'video/3gpp',
+  'video/x-m4v',
+]);
+
+const VIDEO_EXT_TO_MIME: Record<string, string> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  avi: 'video/x-msvideo',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  '3gp': 'video/3gpp',
+  m4v: 'video/x-m4v',
+};
+
+function resolveVideoMimeType(rawMime: string | undefined, fileName: string): string {
+  const baseMime = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (ALLOWED_VIDEO_MIME_TYPES.has(baseMime)) {
+    return baseMime;
+  }
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  return VIDEO_EXT_TO_MIME[ext] ?? baseMime;
+}
+
+function tryDeleteTempFile(uri: string | null) {
+  if (!uri || !uri.startsWith('file://')) return;
+  try {
+    const file = new File(uri);
+    if (file.exists) {
+      file.delete();
+    }
+  } catch {
+    return;
+  }
+}
+
 interface SelectedFileInfo {
   uri: string;
   name: string;
@@ -77,32 +105,21 @@ interface SelectedFileInfo {
   type: string;
 }
 
-/**
- * Selected thumbnail info
- */
 interface SelectedThumbnail {
   uri: string;
   name: string;
   type: string;
 }
 
-/**
- * Props for the UploadModal component
- */
+type ValidationErrorKind = 'size' | 'type' | 'other' | null;
+
 export interface UploadModalProps {
-  /** Whether the modal is visible */
   visible: boolean;
-  /** Close handler */
   onClose: () => void;
-  /** Called after a successful upload with the created video ID */
   onUploadComplete?: (videoId: string) => void;
-  /** Maximum title length */
   maxTitleLength?: number;
-  /** Maximum description length */
   maxDescriptionLength?: number;
-  /** Callback when user needs to upgrade for larger files */
   onUpgradeRequired?: () => void;
-  /** Test ID for testing */
   testID?: string;
 }
 
@@ -121,10 +138,8 @@ function UploadModalComponent({
   const insets = useSafeAreaInsets();
   const { hasVideoPremium, maxUploadSize } = useVideoPremiumAccess();
 
-  // Auth
   const userId = useAuthStore(s => s.auth?.user?.id);
 
-  // Video store actions — use getState() for actions to avoid subscription-driven re-renders
   const storeCurrentUpload = useVideoStore(selectCurrentUpload);
   const startUpload = useVideoStore(s => s.startUpload);
   const cancelUpload = useVideoStore(s => s.cancelUpload);
@@ -133,7 +148,6 @@ function UploadModalComponent({
   const setPremiumStatus = useVideoStore(s => s.setPremiumStatus);
   const { showToast } = useToast();
 
-  // R2 upload hooks — real progress via XHR
   const {
     mutateAsync: uploadVideoOnly,
     progress: videoProgress,
@@ -150,15 +164,13 @@ function UploadModalComponent({
 
   const validateR2Mutation = useValidateR2Upload();
 
-  // Derived state
   const isUploading = isUploadingVideo || isUploadingMedia;
   const isProcessing = isProcessingVideo || isProcessingMedia;
+  const isBusy = isUploading || isProcessing;
   const uploadProgress = isUploadingMedia ? mediaProgress : videoProgress;
 
-  // Upload phase for UI feedback
   const [uploadPhase, setUploadPhase] = useState<'idle' | 'uploading' | 'processing'>('idle');
 
-  // Derive upload phase from hook states
   useEffect(() => {
     if (isProcessing) {
       setUploadPhase('processing');
@@ -169,7 +181,6 @@ function UploadModalComponent({
     }
   }, [isUploading, isProcessing]);
 
-  // Sync premium status with store
   useEffect(() => {
     setPremiumStatus({
       hasVideoPremium,
@@ -187,8 +198,15 @@ function UploadModalComponent({
   const [isGeneratingThumbnail, setIsGeneratingThumbnail] = useState(false);
   const [thumbnailGenFailed, setThumbnailGenFailed] = useState(false);
   const [fileSizeError, setFileSizeError] = useState<string | null>(null);
+  const [validationErrorKind, setValidationErrorKind] = useState<ValidationErrorKind>(null);
 
-  // Auto-generate thumbnail when video is selected (if user hasn't picked one manually)
+  const lastCachedFileUriRef = useRef<string | null>(null);
+  const pickSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const uploadInFlightRef = useRef(false);
+  const fileIdRef = useRef(storeCurrentUpload?.fileId);
+  const lastSyncedProgressRef = useRef(-1);
+
   useEffect(() => {
     if (!selectedFile) {
       setAutoThumbnail(null);
@@ -213,8 +231,6 @@ function UploadModalComponent({
           });
         }
       } catch {
-        // Thumbnail generation failed — upload still works; surface a hint in
-        // the picker so the user can add a cover manually (covers drive taps).
         if (!cancelled) {
           setAutoThumbnail(null);
           setThumbnailGenFailed(true);
@@ -227,33 +243,22 @@ function UploadModalComponent({
     return () => { cancelled = true; };
   }, [selectedFile]);
 
-  // Effective thumbnail: manual pick takes priority over auto-generated
   const effectiveThumbnail = selectedThumbnail || autoThumbnail;
 
-  // Controls the in-flight upload XHR so cancel/close actually aborts the network
-  // request instead of only mutating store state (which left the upload running
-  // and able to finalize server-side after the user "cancelled").
-  const abortControllerRef = useRef<AbortController | null>(null);
-
-  // Synchronous double-tap guard: uploadPhase state updates async, so two
-  // rapid taps could both pass validation and spawn concurrent uploads.
-  const uploadInFlightRef = useRef(false);
-
-  // Abort any in-flight upload if the modal unmounts (and drop the reference
-  // so the controller doesn't outlive the component).
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
+      tryDeleteTempFile(lastCachedFileUriRef.current);
+      lastCachedFileUriRef.current = null;
     };
   }, []);
 
   const resetForm = useCallback(() => {
-    // Abort the in-flight XHR before clearing local/store state so the request
-    // stops consuming bandwidth and cannot finalize after cancellation.
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
-    abortControllerRef.current = null;
+    tryDeleteTempFile(lastCachedFileUriRef.current);
+    lastCachedFileUriRef.current = null;
     setTitle('');
     setDescription('');
     setSelectedFile(null);
@@ -262,38 +267,69 @@ function UploadModalComponent({
     setIsGeneratingThumbnail(false);
     setThumbnailGenFailed(false);
     setFileSizeError(null);
+    setValidationErrorKind(null);
     if (storeCurrentUpload) {
       cancelUpload(storeCurrentUpload.fileId);
     }
   }, [cancelUpload, storeCurrentUpload]);
 
-  // ── Video file picker ──────────────────────────────────────────────────────
   const handleSelectFile = useCallback(async () => {
+    if (isBusy) return;
+    const pickSeq = ++pickSeqRef.current;
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: ['video/*'],
         copyToCacheDirectory: true,
       });
 
-      if (result.canceled || !result.assets?.[0]) return;
+      if (pickSeq !== pickSeqRef.current || result.canceled || !result.assets?.[0]) return;
 
       const file = result.assets[0];
-      const fileSize = file.size || 0;
       const fileName = file.name || 'video.mp4';
-      const mimeType = file.mimeType || 'video/mp4';
+      const mimeType = resolveVideoMimeType(file.mimeType, fileName);
 
-      // Client-side size check (instant feedback)
-      if (fileSize > maxUploadSize) {
+      let fileSize = file.size ?? 0;
+      if (fileSize <= 0 && file.uri.startsWith('file://')) {
+        try {
+          const statSize = new File(file.uri).size;
+          if (typeof statSize === 'number' && statSize > 0) {
+            fileSize = statSize;
+          }
+        } catch {
+          fileSize = 0;
+        }
+      }
+
+      if (!ALLOWED_VIDEO_MIME_TYPES.has(mimeType)) {
+        tryDeleteTempFile(file.uri);
+        setValidationErrorKind('type');
         setFileSizeError(
-          hasVideoPremium
-            ? `File size (${formatFileSize(fileSize)}) exceeds maximum of ${formatFileSize(MAX_UPLOAD_SIZE_PREMIUM)}`
-            : `File size (${formatFileSize(fileSize)}) exceeds free limit of ${formatFileSize(MAX_UPLOAD_SIZE_FREE)}. Upgrade to Video Premium for up to ${formatFileSize(MAX_UPLOAD_SIZE_PREMIUM)}.`
+          'Unsupported video format. Please choose MP4, MOV, WebM, AVI, MKV, 3GP, or M4V.',
         );
         setSelectedFile(null);
         return;
       }
 
-      // Server-side validation (tier + type + size) when auth context is available.
+      if (fileSize <= 0) {
+        tryDeleteTempFile(file.uri);
+        setValidationErrorKind('other');
+        setFileSizeError('Could not read video size or the selected file is empty.');
+        setSelectedFile(null);
+        return;
+      }
+
+      if (fileSize > maxUploadSize) {
+        tryDeleteTempFile(file.uri);
+        setValidationErrorKind('size');
+        setFileSizeError(
+          hasVideoPremium
+            ? `File size (${formatFileSize(fileSize)}) exceeds maximum of ${formatFileSize(MAX_UPLOAD_SIZE_PREMIUM)}`
+            : `File size (${formatFileSize(fileSize)}) exceeds free limit of ${formatFileSize(MAX_UPLOAD_SIZE_FREE)}. Upgrade to Video Premium for up to ${formatFileSize(MAX_UPLOAD_SIZE_PREMIUM)}.`,
+        );
+        setSelectedFile(null);
+        return;
+      }
+
       if (userId) {
         try {
           const validation = await validateR2Mutation.mutateAsync({
@@ -304,27 +340,56 @@ function UploadModalComponent({
             type: 'video',
           });
 
-          if (!validation.success || !validation.data?.valid) {
+          if (pickSeq !== pickSeqRef.current) {
+            tryDeleteTempFile(file.uri);
+            return;
+          }
+
+          if (!validation.success && validation.data?.error === 'NETWORK_ERROR' && validation.status === undefined) {
+            if (__DEV__) console.warn('Server validation unavailable, using client-side only');
+          } else if (!validation.success || !validation.data?.valid) {
+            tryDeleteTempFile(file.uri);
+            const errCode = validation.data?.error;
+            setValidationErrorKind(
+              errCode === 'FILE_TOO_LARGE'
+                ? 'size'
+                : errCode === 'INVALID_FILE_TYPE'
+                  ? 'type'
+                  : 'other',
+            );
             setFileSizeError(validation.data?.message || validation.error || 'File validation failed');
             setSelectedFile(null);
             return;
           }
         } catch {
-          // Offline fallback — client validation already passed
+          if (pickSeq !== pickSeqRef.current) {
+            tryDeleteTempFile(file.uri);
+            return;
+          }
           if (__DEV__) console.warn('Server validation unavailable, using client-side only');
         }
       }
 
+      if (pickSeq !== pickSeqRef.current) {
+        tryDeleteTempFile(file.uri);
+        return;
+      }
+
+      if (lastCachedFileUriRef.current && lastCachedFileUriRef.current !== file.uri) {
+        tryDeleteTempFile(lastCachedFileUriRef.current);
+      }
+      lastCachedFileUriRef.current = file.uri;
       setFileSizeError(null);
+      setValidationErrorKind(null);
       setSelectedFile({ uri: file.uri, name: fileName, size: fileSize, type: mimeType });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch {
       Alert.alert('Error', 'Failed to select video file. Please try again.');
     }
-  }, [maxUploadSize, hasVideoPremium, validateR2Mutation, userId]);
+  }, [isBusy, maxUploadSize, hasVideoPremium, validateR2Mutation, userId]);
 
-  // ── Thumbnail picker ───────────────────────────────────────────────────────
   const handleSelectThumbnail = useCallback(async () => {
+    if (isBusy) return;
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
@@ -345,21 +410,22 @@ function UploadModalComponent({
     } catch {
       Alert.alert('Error', 'Failed to select thumbnail. Please try again.');
     }
-  }, []);
+  }, [isBusy]);
 
   const handleRemoveThumbnail = useCallback(() => {
+    if (isBusy) return;
     setSelectedThumbnail(null);
-  }, []);
+  }, [isBusy]);
 
-  // Navigate to subscription screen for upgrade
   const handleUpgrade = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     onUpgradeRequired?.();
-    router.push('/(tabs)/videos-new' as Href);
-  }, [onUpgradeRequired]);
+    onClose();
+    router.push('/video-subscription' as Href);
+  }, [onUpgradeRequired, onClose]);
 
   const handleClose = useCallback(() => {
-    if (isUploading || isProcessing) {
+    if (isBusy) {
       Alert.alert(
         uploadPhase === 'processing' ? 'Processing Video' : 'Upload in Progress',
         uploadPhase === 'processing'
@@ -376,7 +442,7 @@ function UploadModalComponent({
               onClose();
             },
           },
-        ]
+        ],
       );
       return;
     }
@@ -392,14 +458,13 @@ function UploadModalComponent({
             style: 'destructive',
             onPress: () => { resetForm(); onClose(); },
           },
-        ]
+        ],
       );
     } else {
       onClose();
     }
-  }, [title, description, selectedFile, isUploading, isProcessing, uploadPhase, resetForm, onClose]);
+  }, [title, description, selectedFile, isBusy, uploadPhase, resetForm, onClose]);
 
-  // ── Upload handler — presigned URL flow (bypasses Vercel body limit) ────────
   const handleUpload = useCallback(async () => {
     if (uploadInFlightRef.current) return;
     if (!title.trim()) {
@@ -416,10 +481,9 @@ function UploadModalComponent({
     }
 
     uploadInFlightRef.current = true;
+    lastSyncedProgressRef.current = -1;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setUploadPhase('uploading');
 
-    // Track in VideoStore
     const upload = startUpload({
       name: selectedFile.name,
       size: selectedFile.size,
@@ -431,10 +495,9 @@ function UploadModalComponent({
       Alert.alert('Upload Error', uploadError);
       return;
     }
+    setUploadPhase('uploading');
     const fileId = upload.fileId;
 
-    // Fresh abort controller for this attempt — abort() is called from resetForm
-    // (cancel/close) and on unmount.
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
 
@@ -444,8 +507,6 @@ function UploadModalComponent({
         error: undefined,
       });
 
-      // Single call — hook internally does: presign → R2 upload → finalize
-      // Thumbnail is included when available; hook uploads it via presigned URL first
       const result = effectiveThumbnail
         ? await uploadMedia({
             videoUri: selectedFile.uri,
@@ -454,6 +515,7 @@ function UploadModalComponent({
             description: description.trim(),
             fileName: selectedFile.name,
             mimeType: selectedFile.type,
+            fileSize: selectedFile.size,
             thumbnailUri: effectiveThumbnail.uri,
             thumbnailFileName: effectiveThumbnail.name,
             thumbnailMimeType: effectiveThumbnail.type,
@@ -466,12 +528,14 @@ function UploadModalComponent({
             description: description.trim(),
             fileName: selectedFile.name,
             mimeType: selectedFile.type,
+            fileSize: selectedFile.size,
             signal: abortController.signal,
           });
 
-      // Success — sync store, reset form, notify parent
       abortControllerRef.current = null;
-      if (fileId) completeUpload(fileId, result.data?.videoUrl || '');
+      tryDeleteTempFile(lastCachedFileUriRef.current);
+      lastCachedFileUriRef.current = null;
+      completeUpload(fileId, result.data?.videoUrl || '');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const videoId = result.data?.id || '';
       setUploadPhase('idle');
@@ -480,27 +544,23 @@ function UploadModalComponent({
       setSelectedFile(null);
       setSelectedThumbnail(null);
       setFileSizeError(null);
+      setValidationErrorKind(null);
       onUploadComplete?.(videoId);
       onClose();
     } catch (err) {
       const error = err instanceof Error ? err : new Error('Upload failed');
-
-      // User-initiated cancel (resetForm/unmount aborted the XHR) — clean up
-      // quietly without an "Upload Failed" alert.
       const wasCancelled = abortController.signal.aborted || /cancel/i.test(error.message);
       abortControllerRef.current = null;
       if (wasCancelled) {
         setUploadPhase('idle');
-        if (fileId) failUpload(fileId, 'Cancelled by user');
+        failUpload(fileId, 'Cancelled by user');
         return;
       }
 
-      // Finalize-only failure: the file is already in R2 — queue just the
-      // finalize call (idempotent server-side) instead of asking the user to
-      // re-upload the whole video, and let them move on.
-      const finalizePayload = (error as Error & { finalizePayload?: Record<string, unknown> })
-        .finalizePayload;
+      const finalizePayload = getFinalizePayload(err);
       if (finalizePayload && userId && selectedFile) {
+        tryDeleteTempFile(lastCachedFileUriRef.current);
+        lastCachedFileUriRef.current = null;
         useVideoStore.getState().enqueuePendingUpload({
           videoUri: selectedFile.uri,
           thumbnailUri: effectiveThumbnail?.uri,
@@ -510,13 +570,14 @@ function UploadModalComponent({
           userId,
           finalizePayload,
         });
-        if (fileId) completeUpload(fileId, String(finalizePayload.videoUrl || ''));
+        completeUpload(fileId, String(finalizePayload.videoUrl || ''));
         setUploadPhase('idle');
         setTitle('');
         setDescription('');
         setSelectedFile(null);
         setSelectedThumbnail(null);
         setFileSizeError(null);
+        setValidationErrorKind(null);
         showToast({
           message: 'Video uploaded — publishing will finish automatically.',
           type: 'info',
@@ -526,11 +587,11 @@ function UploadModalComponent({
       }
 
       setUploadPhase('idle');
-      if (fileId) failUpload(fileId, error.message);
+      failUpload(fileId, error.message);
 
       let userMessage = error.message;
       let actions: { text: string; onPress?: () => void; style?: 'default' | 'cancel' | 'destructive' }[] = [
-        { text: 'OK', style: 'cancel' }
+        { text: 'OK', style: 'cancel' },
       ];
 
       const msg = error.message.toLowerCase();
@@ -566,21 +627,14 @@ function UploadModalComponent({
 
   const isValid = title.trim().length > 0 && selectedFile !== null && !fileSizeError;
 
-  // ── Sync R2 hook progress → VideoStore ─────────────────────────────────────
-  // Use refs to avoid subscription-driven re-render loops
-  const fileIdRef = useRef(storeCurrentUpload?.fileId);
-  const lastSyncedProgressRef = useRef(-1);
-
   useEffect(() => {
     fileIdRef.current = storeCurrentUpload?.fileId;
   }, [storeCurrentUpload?.fileId]);
 
-  // Sync progress to store via getState() — never subscribes, never re-triggers renders
   useEffect(() => {
     const fid = fileIdRef.current;
     if (!fid) return;
 
-    // Upload bytes already sent; server is processing.
     if (isProcessing) {
       useVideoStore.getState().updateUploadProgress(fid, {
         progress: 100,
@@ -590,22 +644,14 @@ function UploadModalComponent({
     }
 
     if (!isUploading) return;
-
-    // Guard: skip if value hasn't changed (prevents infinite loop)
     if (uploadProgress === lastSyncedProgressRef.current) return;
 
-    // Only sync if progress increased by at least 1% or hit terminal values.
-    // This throttles ONLY the app-wide VideoStore mirror (mini-player etc.);
-    // the modal's visible bar renders uploadProgress from the hook, which
-    // updates on every XHR progress event — no perceived jumpiness.
     const diff = uploadProgress - lastSyncedProgressRef.current;
-    if (diff >= 1 || uploadProgress === 100 || uploadProgress === 0) {
+    if (uploadProgress < lastSyncedProgressRef.current || diff >= 1 || uploadProgress === 100 || uploadProgress === 0) {
       lastSyncedProgressRef.current = uploadProgress;
       const currentUpload = useVideoStore.getState().currentUpload;
       const fileSize =
-        currentUpload && currentUpload.fileId === fid
-          ? currentUpload.fileSize
-          : 0;
+        currentUpload && currentUpload.fileId === fid ? currentUpload.fileSize : 0;
       const clampedProgress = Math.min(Math.max(uploadProgress, 0), 100);
       const uploadedBytes = Math.round((clampedProgress / 100) * fileSize);
 
@@ -616,6 +662,15 @@ function UploadModalComponent({
       });
     }
   }, [uploadProgress, isUploading, isProcessing]);
+
+  const errorTitle =
+    validationErrorKind === 'size'
+      ? 'File Too Large'
+      : validationErrorKind === 'type'
+        ? 'Unsupported Format'
+        : 'Validation Failed';
+
+  const progressNow = Math.max(0, Math.min(100, Math.round(uploadPhase === 'processing' ? 100 : uploadProgress)));
 
   return (
     <Modal
@@ -631,7 +686,6 @@ function UploadModalComponent({
         style={[styles.container, { backgroundColor: colors.background }]}
         behavior="padding"
       >
-        {/* Header */}
         <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + SPACING.base }]}>
           <TouchableOpacity
             onPress={handleClose}
@@ -642,86 +696,119 @@ function UploadModalComponent({
             <X size={ICON_SIZE.lg} color={colors.text} strokeWidth={2} />
           </TouchableOpacity>
 
-          <Text style={[styles.headerTitle, { color: colors.text }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.heading}
+            accessibilityRole="header"
+            style={[styles.headerTitle, { color: colors.text }]}
+          >
             Upload Video
           </Text>
 
           <TouchableOpacity
             onPress={handleUpload}
-            disabled={!isValid || isUploading || isProcessing}
+            disabled={!isValid || isBusy}
             style={[
               styles.uploadButton,
               {
                 backgroundColor:
-                  uploadPhase === 'processing' ? colors.warning :
-                  isValid && !isUploading ? colors.primary : colors.border,
-                opacity: isUploading || isProcessing ? 0.7 : 1,
+                  uploadPhase === 'processing'
+                    ? colors.warning
+                    : isValid && !isBusy
+                      ? colors.primary
+                      : colors.border,
+                opacity: isBusy ? 0.85 : 1,
               },
             ]}
             accessibilityLabel="Upload video"
             accessibilityRole="button"
-            accessibilityState={{ disabled: !isValid || isUploading }}
+            accessibilityState={{ disabled: !isValid || isBusy, busy: isBusy }}
           >
             <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
               style={[
                 styles.uploadButtonText,
                 {
-                  color: uploadPhase === 'idle'
-                    ? (isValid ? colors.primaryText : colors.textMuted)
-                    : colors.primaryText,
+                  color:
+                    uploadPhase === 'processing'
+                      ? colors.onWarning
+                      : uploadPhase === 'uploading' || isValid
+                        ? colors.primaryText
+                        : colors.textMuted,
                 },
               ]}
             >
-              {uploadPhase === 'processing' ? 'Processing...' :
-               isUploading && uploadProgress === 0 ? 'Preparing…' :
-               isUploading ? `${uploadProgress}%` :
-               'Upload'}
+              {uploadPhase === 'processing'
+                ? 'Processing...'
+                : isUploading && uploadProgress === 0
+                  ? 'Preparing…'
+                  : isUploading
+                    ? `${Math.round(uploadProgress)}%`
+                    : 'Upload'}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Upload progress bar — stays visible during processing & retry */}
-        {(isUploading || isProcessing) && (
-          <View style={styles.progressBarContainer}>
+        {isBusy && (
+          <View
+            style={styles.progressBarContainer}
+            accessibilityRole="progressbar"
+            accessibilityLabel={uploadPhase === 'processing' ? 'Finalizing video' : 'Upload progress'}
+            accessibilityValue={{ min: 0, max: 100, now: progressNow }}
+          >
             <View
               style={[
                 styles.progressBar,
                 {
                   backgroundColor:
                     uploadPhase === 'processing' ? colors.warning : colors.primary,
-                  width: uploadPhase === 'processing' ? '100%' : `${uploadProgress}%`,
+                  width: `${progressNow}%`,
                 },
               ]}
             />
           </View>
         )}
 
-        {/* Upload phase status text */}
         {uploadPhase === 'processing' && (
-          <View style={[styles.phaseStatusContainer, { backgroundColor: withAlpha(colors.warning, 0.1) }]}>
-            <Text style={[styles.phaseStatusText, { color: colors.warning }]}>
+          <View
+            style={[styles.phaseStatusContainer, { backgroundColor: withAlpha(colors.warning, 0.12) }]}
+            accessibilityLiveRegion="polite"
+          >
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.phaseStatusText, { color: colors.warning }]}
+            >
               Video uploaded. Finalizing on server...
             </Text>
           </View>
         )}
-        {/* Presign step runs before any bytes move — without this the modal
-            sat on "0%" and read as frozen on slow networks */}
+
         {uploadPhase === 'uploading' && uploadProgress === 0 && (
-          <View style={[styles.phaseStatusContainer, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
-            <Text style={[styles.phaseStatusText, { color: colors.primary }]}>
+          <View
+            style={[styles.phaseStatusContainer, { backgroundColor: withAlpha(colors.primary, 0.1) }]}
+            accessibilityLiveRegion="polite"
+          >
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.phaseStatusText, { color: colors.primary }]}
+            >
               Preparing upload…
             </Text>
           </View>
         )}
 
-        {/* Content */}
         <ScrollView
           style={styles.content}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(SPACING['2xl'], insets.bottom + SPACING.lg) },
+          ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* Video selector */}
           <TouchableOpacity
             style={[
               styles.videoSelector,
@@ -739,20 +826,30 @@ function UploadModalComponent({
               },
             ]}
             onPress={handleSelectFile}
-            disabled={isUploading}
+            disabled={isBusy}
             accessibilityLabel="Select video to upload"
             accessibilityRole="button"
+            accessibilityState={{ disabled: isBusy }}
           >
             {selectedFile ? (
               <>
                 <View style={[styles.selectorIcon, { backgroundColor: withAlpha(colors.success, 0.2) }]}>
                   <CheckCircle size={32} color={colors.success} strokeWidth={1.5} />
                 </View>
-                <Text style={[styles.selectorTitle, { color: colors.text }]} numberOfLines={1}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.body}
+                  style={[styles.selectorTitle, { color: colors.text }]}
+                  numberOfLines={1}
+                >
                   {selectedFile.name}
                 </Text>
-                <Text style={[styles.selectorSubtitle, { color: colors.success }]}>
-                  {formatFileSize(selectedFile.size)} {!isUploading && '• Tap to change'}
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.selectorSubtitle, { color: colors.success }]}
+                >
+                  {formatFileSize(selectedFile.size)} {!isBusy && '• Tap to change'}
                 </Text>
               </>
             ) : (
@@ -760,22 +857,29 @@ function UploadModalComponent({
                 <View style={[styles.selectorIcon, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
                   <Film size={32} color={colors.primary} strokeWidth={1.5} />
                 </View>
-                <Text style={[styles.selectorTitle, { color: colors.text }]}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.body}
+                  style={[styles.selectorTitle, { color: colors.text }]}
+                >
                   Tap to select video
                 </Text>
-                <Text style={[styles.selectorSubtitle, { color: colors.textMuted }]}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.selectorSubtitle, { color: colors.textMuted }]}
+                >
                   MP4, MOV, WebM • Max {formatFileSize(maxUploadSize)}
                 </Text>
               </>
             )}
           </TouchableOpacity>
 
-          {/* Thumbnail selector */}
           <View style={styles.inputGroup}>
-            <Text style={[styles.inputLabel, { color: colors.text }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.inputLabel, { color: colors.text }]}>
               Cover Image
             </Text>
-            <TouchableOpacity
+            <View
               style={[
                 styles.thumbnailSelector,
                 {
@@ -785,75 +889,141 @@ function UploadModalComponent({
                     : withAlpha(colors.card, 0.5),
                 },
               ]}
-              onPress={handleSelectThumbnail}
-              disabled={isUploading}
-              accessibilityLabel="Select cover image"
-              accessibilityRole="button"
             >
               {effectiveThumbnail ? (
                 <View style={styles.thumbnailPreviewRow}>
-                  <Image
-                    source={{ uri: effectiveThumbnail.uri }}
-                    style={styles.thumbnailPreview}
-                  />
-                  <View style={styles.thumbnailInfo}>
-                    <Text style={[styles.thumbnailName, { color: colors.text }]} numberOfLines={1}>
-                      {selectedThumbnail ? selectedThumbnail.name : 'Auto-generated'}
-                    </Text>
-                    <View style={{ flexDirection: 'row', gap: SPACING.sm }}>
+                  <TouchableOpacity
+                    style={styles.thumbnailMainPressable}
+                    onPress={handleSelectThumbnail}
+                    disabled={isBusy}
+                    accessibilityLabel="Select cover image"
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: isBusy }}
+                  >
+                    <Image
+                      source={{ uri: effectiveThumbnail.uri }}
+                      style={styles.thumbnailPreview}
+                    />
+                    <View style={styles.thumbnailInfo}>
+                      <Text
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.body}
+                        style={[styles.thumbnailName, { color: colors.text }]}
+                        numberOfLines={1}
+                      >
+                        {selectedThumbnail ? selectedThumbnail.name : 'Auto-generated'}
+                      </Text>
                       {!selectedThumbnail && (
-                        <Text style={[styles.thumbnailAutoLabel, { color: colors.success }]}>
+                        <Text
+                          allowFontScaling
+                          maxFontSizeMultiplier={FONT_SCALE.label}
+                          style={[styles.thumbnailAutoLabel, { color: colors.success }]}
+                        >
                           From video
                         </Text>
                       )}
-                      <TouchableOpacity onPress={selectedThumbnail ? handleRemoveThumbnail : handleSelectThumbnail} disabled={isUploading}>
-                        <Text style={[styles.thumbnailRemove, { color: selectedThumbnail ? colors.error : colors.primary }]}>
-                          {selectedThumbnail ? 'Remove' : 'Change'}
-                        </Text>
-                      </TouchableOpacity>
                     </View>
-                  </View>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.thumbnailActionButton}
+                    onPress={selectedThumbnail ? handleRemoveThumbnail : handleSelectThumbnail}
+                    disabled={isBusy}
+                    accessibilityRole="button"
+                    accessibilityLabel={selectedThumbnail ? 'Remove cover image' : 'Change cover image'}
+                    accessibilityState={{ disabled: isBusy }}
+                  >
+                    <Text
+                      allowFontScaling
+                      maxFontSizeMultiplier={FONT_SCALE.label}
+                      style={[
+                        styles.thumbnailRemove,
+                        { color: selectedThumbnail ? colors.error : colors.primary },
+                      ]}
+                    >
+                      {selectedThumbnail ? 'Remove' : 'Change'}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
               ) : isGeneratingThumbnail ? (
-                <View style={styles.thumbnailPlaceholder}>
-                  <Text style={[styles.thumbnailPlaceholderText, { color: colors.textMuted }]}>
+                <TouchableOpacity
+                  style={styles.thumbnailPlaceholder}
+                  onPress={handleSelectThumbnail}
+                  disabled={isBusy}
+                  accessibilityLabel="Select cover image"
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: isBusy }}
+                >
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.body}
+                    style={[styles.thumbnailPlaceholderText, { color: colors.textMuted }]}
+                  >
                     Generating cover from video...
                   </Text>
-                </View>
+                </TouchableOpacity>
               ) : (
-                <View style={styles.thumbnailPlaceholder}>
+                <TouchableOpacity
+                  style={styles.thumbnailPlaceholder}
+                  onPress={handleSelectThumbnail}
+                  disabled={isBusy}
+                  accessibilityLabel="Select cover image"
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: isBusy }}
+                >
                   <ImageIcon size={20} color={thumbnailGenFailed ? colors.warning : colors.textMuted} strokeWidth={1.5} />
-                  <Text style={[styles.thumbnailPlaceholderText, { color: thumbnailGenFailed ? colors.warning : colors.textMuted }]}>
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.body}
+                    style={[
+                      styles.thumbnailPlaceholderText,
+                      { color: thumbnailGenFailed ? colors.warning : colors.textMuted },
+                    ]}
+                  >
                     {thumbnailGenFailed
                       ? "Couldn't generate a cover from the video — tap to add one"
                       : 'Add cover image (optional)'}
                   </Text>
-                </View>
+                </TouchableOpacity>
               )}
-            </TouchableOpacity>
+            </View>
           </View>
 
-          {/* File Size Error & Upgrade Prompt */}
           {fileSizeError && (
-            <View style={[styles.errorContainer, { backgroundColor: withAlpha(colors.error, 0.1) }]}>
+            <View
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
+              style={[styles.errorContainer, { backgroundColor: withAlpha(colors.error, 0.1) }]}
+            >
               <View style={styles.errorHeader}>
                 <AlertTriangle size={20} color={colors.error} strokeWidth={2} />
-                <Text style={[styles.errorTitle, { color: colors.error }]}>
-                  File Too Large
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.body}
+                  style={[styles.errorTitle, { color: colors.error }]}
+                >
+                  {errorTitle}
                 </Text>
               </View>
-              <Text style={[styles.errorText, { color: colors.textMuted }]}>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
+                style={[styles.errorText, { color: colors.textMuted }]}
+              >
                 {fileSizeError}
               </Text>
-              {!hasVideoPremium && (
+              {validationErrorKind === 'size' && !hasVideoPremium && (
                 <TouchableOpacity
                   style={[styles.upgradeButton, { backgroundColor: colors.warning }]}
                   onPress={handleUpgrade}
                   accessibilityLabel="Upgrade to Video Premium"
                   accessibilityRole="button"
                 >
-                  <Crown size={18} color={colors.primaryText} strokeWidth={2} />
-                  <Text style={[styles.upgradeButtonText, { color: colors.primaryText }]}>
+                  <Crown size={18} color={colors.onWarning} strokeWidth={2} />
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.label}
+                    style={[styles.upgradeButtonText, { color: colors.onWarning }]}
+                  >
                     Upgrade to Video Premium
                   </Text>
                 </TouchableOpacity>
@@ -861,15 +1031,18 @@ function UploadModalComponent({
             </View>
           )}
 
-          {/* Free User Limit Notice */}
           {!hasVideoPremium && !fileSizeError && (
             <View style={[styles.limitNotice, { backgroundColor: withAlpha(colors.info, 0.1) }]}>
-              <Text style={[styles.limitNoticeText, { color: colors.info }]}>
-                Free users can upload videos up to {formatFileSize(MAX_UPLOAD_SIZE_FREE)}.
-                {' '}
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
+                style={[styles.limitNoticeText, { color: colors.info }]}
+              >
+                Free users can upload videos up to {formatFileSize(MAX_UPLOAD_SIZE_FREE)}.{' '}
                 <Text
-                  style={{ textDecorationLine: 'underline' }}
+                  style={styles.upgradeLink}
                   onPress={handleUpgrade}
+                  accessibilityRole="link"
                 >
                   Upgrade for larger uploads
                 </Text>
@@ -877,9 +1050,8 @@ function UploadModalComponent({
             </View>
           )}
 
-          {/* Title input */}
           <View style={styles.inputGroup}>
-            <Text style={[styles.inputLabel, { color: colors.text }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.inputLabel, { color: colors.text }]}>
               Title <Text style={{ color: colors.error }}>*</Text>
             </Text>
             <TextInput
@@ -888,7 +1060,7 @@ function UploadModalComponent({
               placeholder="Add a title that describes your video"
               placeholderTextColor={colors.textMuted}
               maxLength={maxTitleLength}
-              editable={!isUploading}
+              editable={!isBusy}
               style={[
                 styles.textInput,
                 {
@@ -899,14 +1071,13 @@ function UploadModalComponent({
               ]}
               accessibilityLabel="Video title"
             />
-            <Text style={[styles.charCount, { color: colors.textMuted }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.charCount, { color: colors.textMuted }]}>
               {title.length}/{maxTitleLength}
             </Text>
           </View>
 
-          {/* Description input */}
           <View style={styles.inputGroup}>
-            <Text style={[styles.inputLabel, { color: colors.text }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.inputLabel, { color: colors.text }]}>
               Description
             </Text>
             <TextInput
@@ -918,7 +1089,7 @@ function UploadModalComponent({
               multiline
               numberOfLines={4}
               textAlignVertical="top"
-              editable={!isUploading}
+              editable={!isBusy}
               style={[
                 styles.textAreaInput,
                 {
@@ -929,17 +1100,16 @@ function UploadModalComponent({
               ]}
               accessibilityLabel="Video description"
             />
-            <Text style={[styles.charCount, { color: colors.textMuted }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.charCount, { color: colors.textMuted }]}>
               {description.length}/{maxDescriptionLength}
             </Text>
           </View>
 
-          {/* Tips section */}
           <View style={[styles.tipsSection, { backgroundColor: withAlpha(colors.info, 0.1) }]}>
-            <Text style={[styles.tipsTitle, { color: colors.info }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.tipsTitle, { color: colors.info }]}>
               Tips for better videos
             </Text>
-            <Text style={[styles.tipText, { color: colors.textMuted }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.tipText, { color: colors.textMuted }]}>
               {'\u2022'} Use clear, descriptive titles{'\n'}
               {'\u2022'} Add a cover image for higher engagement{'\n'}
               {'\u2022'} Keep videos under 10 minutes for best reach{'\n'}
@@ -964,18 +1134,23 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   closeButton: {
-    padding: SPACING.sm,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   headerTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.xl,
   },
   uploadButton: {
+    minWidth: 72,
+    minHeight: 48,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
-    minWidth: 72,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   uploadButtonText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
@@ -995,8 +1170,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   phaseStatusText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
-    fontWeight: '500' as const,
   },
   content: {
     flex: 1,
@@ -1049,6 +1224,12 @@ const styles = StyleSheet.create({
     padding: SPACING.sm,
     gap: SPACING.md,
   },
+  thumbnailMainPressable: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+  },
   thumbnailPreview: {
     width: 80,
     height: 45,
@@ -1061,6 +1242,12 @@ const styles = StyleSheet.create({
   thumbnailName: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  thumbnailActionButton: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   thumbnailRemove: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -1078,6 +1265,7 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.base,
   },
   textInput: {
+    minHeight: 48,
     padding: SPACING.md,
     borderRadius: RADIUS.md,
     borderWidth: 1,
@@ -1131,6 +1319,7 @@ const styles = StyleSheet.create({
     lineHeight: TYPOGRAPHY.fontSize.sm * TYPOGRAPHY.lineHeight.relaxed,
   },
   upgradeButton: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1151,6 +1340,10 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
+  },
+  upgradeLink: {
+    textDecorationLine: 'underline',
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
   },
 });
 

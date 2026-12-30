@@ -14,17 +14,17 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import * as Haptics from '@/utils/haptics';
-import { ANIMATION, SHADOWS } from '@/utils/theme';
+import { ANIMATION, DARK_COLORS, SHADOWS } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
 
 export interface RecordButtonProps {
   isRecording: boolean;
   disabled?: boolean;
   onPress: () => void;
-  /** Long press handler (for hold-to-record) */
   onLongPress?: () => void;
   size?: 'small' | 'medium' | 'large';
   variant?: 'default' | 'live';
+  accessibilityLabel?: string;
 }
 
 const SIZES = {
@@ -36,15 +36,15 @@ const SIZES = {
 const COLORS = {
   default: {
     outer: 'rgba(255, 255, 255, 0.5)',
-    inner: '#FF3B30',
+    inner: DARK_COLORS.error,
     recording: 'rgba(255, 255, 255, 0.9)',
-    recordingBorder: 'rgba(255, 59, 48, 0.5)',
+    recordingBorder: 'rgba(248, 113, 113, 0.5)',
   },
   live: {
-    outer: 'rgba(255, 59, 48, 0.3)',
-    inner: '#FF3B30',
+    outer: 'rgba(248, 113, 113, 0.35)',
+    inner: DARK_COLORS.error,
     recording: 'rgba(255, 255, 255, 0.9)',
-    recordingBorder: '#FF3B30',
+    recordingBorder: DARK_COLORS.error,
   },
 } as const;
 
@@ -55,6 +55,7 @@ export const RecordButton = memo<RecordButtonProps>(({
   onLongPress,
   size = 'medium',
   variant = 'default',
+  accessibilityLabel,
 }) => {
   const reduceMotion = useReducedMotion();
   const pulse = useSharedValue(1);
@@ -110,13 +111,13 @@ export const RecordButton = memo<RecordButtonProps>(({
   }, [reduceMotion, scale]);
 
   const handlePress = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     onPress();
   }, [onPress]);
 
   const handleLongPress = useCallback(() => {
     if (onLongPress) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
       onLongPress();
     }
   }, [onLongPress]);
@@ -129,7 +130,7 @@ export const RecordButton = memo<RecordButtonProps>(({
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         disabled={disabled}
-        accessibilityLabel={isRecording ? 'Stop recording' : 'Start recording'}
+        accessibilityLabel={accessibilityLabel ?? (isRecording ? 'Stop recording' : 'Start recording')}
         accessibilityRole="button"
         accessibilityState={{ disabled, selected: isRecording }}
         style={({ pressed }) => [
@@ -146,27 +147,21 @@ export const RecordButton = memo<RecordButtonProps>(({
       >
         {isRecording ? (
           <View
-            style={[
-              styles.stopIcon,
-              {
-                width: sizeConfig.stop,
-                height: sizeConfig.stop,
-                borderRadius: 4,
-                backgroundColor: colorConfig.inner,
-              },
-            ]}
+            style={{
+              width: sizeConfig.stop,
+              height: sizeConfig.stop,
+              borderRadius: 4,
+              backgroundColor: colorConfig.inner,
+            }}
           />
         ) : (
           <View
-            style={[
-              styles.recordIcon,
-              {
-                width: sizeConfig.inner,
-                height: sizeConfig.inner,
-                borderRadius: sizeConfig.inner / 2,
-                backgroundColor: colorConfig.inner,
-              },
-            ]}
+            style={{
+              width: sizeConfig.inner,
+              height: sizeConfig.inner,
+              borderRadius: sizeConfig.inner / 2,
+              backgroundColor: colorConfig.inner,
+            }}
           />
         )}
       </Pressable>
@@ -187,8 +182,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     ...SHADOWS.lg,
   },
-  recordIcon: {},
-  stopIcon: {},
 });
 
 export default RecordButton;

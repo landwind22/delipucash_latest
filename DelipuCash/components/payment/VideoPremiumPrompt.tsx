@@ -1,15 +1,3 @@
-/**
- * Video Premium Upgrade Prompt
- *
- * Shown when a user tries to perform an action that exceeds their free-tier limits
- * (e.g., uploading a file >40MB, starting a livestream >5min).
- *
- * Follows 2026 paywall UX best practices:
- * - Benefit-driven messaging (what they gain, not what they lack)
- * - Clear comparison of free vs. premium limits
- * - Single action CTA routing to the subscription screen
- */
-
 import React, { useCallback } from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -24,13 +12,11 @@ import {
   SHADOWS,
   withAlpha,
 } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
 interface VideoPremiumPromptProps {
-  /** What the user tried to do (e.g., "upload a 120MB video") */
   action?: string;
-  /** Called when the user dismisses the prompt */
   onDismiss?: () => void;
-  /** Called when the user taps upgrade; if omitted, navigates to /video-subscription */
   onUpgrade?: () => void;
 }
 
@@ -64,20 +50,19 @@ export const VideoPremiumPrompt: React.FC<VideoPremiumPromptProps> = ({
 
   return (
     <View
-      style={[styles.container, {
-        backgroundColor: colors.card,
-        borderColor: withAlpha(colors.warning, 0.3),
-      }]}
-      accessible
-      accessibilityRole="alert"
+      style={[
+        styles.container,
+        {
+          backgroundColor: colors.card,
+          borderColor: withAlpha(colors.warning, 0.3),
+        },
+      ]}
       accessibilityLiveRegion="polite"
-      accessibilityLabel={`Upgrade to Video Premium.${action ? ` To ${action}, you need a premium subscription.` : ''} Upload 500 MB, livestream 2 hours, record 30 minutes.`}
     >
       {onDismiss && (
         <Pressable
           onPress={handleDismiss}
           style={styles.dismissButton}
-          hitSlop={12}
           accessibilityRole="button"
           accessibilityLabel="Dismiss upgrade prompt"
         >
@@ -85,25 +70,46 @@ export const VideoPremiumPrompt: React.FC<VideoPremiumPromptProps> = ({
         </Pressable>
       )}
 
-      <View style={[styles.iconContainer, { backgroundColor: withAlpha(colors.warning, 0.15) }]}>
+      <View
+        style={[styles.iconContainer, { backgroundColor: withAlpha(colors.warning, 0.15) }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
         <Crown size={28} color={colors.warning} />
       </View>
 
-      <Text style={[styles.title, { color: colors.text }]}>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.heading}
+        accessibilityRole="header"
+        style={[styles.title, { color: colors.text }]}
+      >
         Upgrade to Video Premium
       </Text>
 
       {action && (
-        <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          style={[styles.subtitle, { color: colors.textSecondary }]}
+        >
           To {action}, you need a premium subscription.
         </Text>
       )}
 
       <View style={styles.features} accessibilityRole="list">
         {features.map(({ icon: Icon, text }) => (
-          <View key={text} style={styles.featureRow} accessibilityRole="text">
-            <Icon size={16} color={colors.success} />
-            <Text style={[styles.featureText, { color: colors.text }]}>{text}</Text>
+          <View key={text} style={styles.featureRow}>
+            <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <Icon size={16} color={colors.success} />
+            </View>
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={[styles.featureText, { color: colors.text }]}
+            >
+              {text}
+            </Text>
           </View>
         ))}
       </View>
@@ -118,7 +124,13 @@ export const VideoPremiumPrompt: React.FC<VideoPremiumPromptProps> = ({
         accessibilityLabel="Upgrade to Video Premium"
         accessibilityHint="Opens the subscription purchase screen"
       >
-        <Text style={styles.ctaText}>Upgrade Now</Text>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.ctaText, { color: colors.onWarning }]}
+        >
+          Upgrade Now
+        </Text>
       </Pressable>
     </View>
   );
@@ -134,8 +146,12 @@ const styles = StyleSheet.create({
   },
   dismissButton: {
     position: 'absolute',
-    top: SPACING.base,
-    right: SPACING.base,
+    top: SPACING.xs,
+    right: SPACING.xs,
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
     zIndex: 1,
   },
   iconContainer: {
@@ -175,14 +191,15 @@ const styles = StyleSheet.create({
   },
   cta: {
     alignSelf: 'stretch',
-    paddingVertical: SPACING.base,
+    minHeight: 48,
+    paddingVertical: SPACING.md,
     borderRadius: RADIUS.base,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   ctaText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.base,
-    color: '#FFFFFF',
   },
 });
 

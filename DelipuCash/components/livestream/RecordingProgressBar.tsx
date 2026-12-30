@@ -4,6 +4,7 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   Easing,
   cancelAnimation,
@@ -17,6 +18,7 @@ import { useReducedMotion } from '@/utils/accessibility';
 export interface RecordingProgressBarProps {
   isRecording: boolean;
   maxDuration: number;
+  currentTime?: number;
   height?: number;
   color?: string;
   backgroundColor?: string;
@@ -25,11 +27,13 @@ export interface RecordingProgressBarProps {
 export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
   isRecording,
   maxDuration,
+  currentTime = 0,
   height = 4,
   color,
   backgroundColor = 'rgba(255, 255, 255, 0.3)',
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const progress = useSharedValue(0);
   const trackWidth = useSharedValue(0);
@@ -101,12 +105,16 @@ export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
 
   if (!isRecording) return null;
 
+  const maxSeconds = Math.max(1, Math.round(maxDuration / 1000));
+  const nowSeconds = Math.max(0, Math.min(maxSeconds, Math.round(currentTime)));
+
   return (
     <View
-      style={[styles.container, { height, backgroundColor }]}
+      style={[styles.container, { top: insets.top, height, backgroundColor }]}
       onLayout={handleLayout}
       accessibilityRole="progressbar"
       accessibilityLabel="Recording duration"
+      accessibilityValue={{ min: 0, max: maxSeconds, now: nowSeconds }}
     >
       <Animated.View
         style={[
@@ -124,7 +132,6 @@ RecordingProgressBar.displayName = 'RecordingProgressBar';
 const styles = StyleSheet.create({
   container: {
     position: 'absolute',
-    top: 0,
     left: 0,
     right: 0,
     zIndex: Z_INDEX.fixed + 1,

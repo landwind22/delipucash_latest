@@ -49,6 +49,8 @@ export const GradientOverlay = memo<GradientOverlayProps>(({
         { height: finalHeight },
       ]}
       pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
     />
   );
 });

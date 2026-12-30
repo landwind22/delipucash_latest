@@ -1,9 +1,3 @@
-/**
- * CameraControlButton Component
- * Reusable camera control button with consistent styling
- * Design System Compliant - Uses theme tokens
- */
-
 import React, { memo } from 'react';
 import {
   TouchableOpacity,
@@ -11,34 +5,18 @@ import {
   ViewStyle,
 } from 'react-native';
 import * as Haptics from '@/utils/haptics';
-import { SHADOWS } from '@/utils/theme';
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import { SHADOWS, getHitSlop } from '@/utils/theme';
 
 export interface CameraControlButtonProps {
-  /** Button icon component */
   icon: React.ReactNode;
-  /** Press handler */
   onPress: () => void;
-  /** Button size variant */
   size?: 'small' | 'medium' | 'large';
-  /** Button style variant */
   variant?: 'default' | 'primary' | 'danger';
-  /** Whether button is disabled */
   disabled?: boolean;
-  /** Whether to enable haptic feedback */
   hapticFeedback?: boolean;
-  /** Custom style overrides */
   style?: ViewStyle;
-  /** Accessibility label */
   accessibilityLabel: string;
 }
-
-// ============================================================================
-// CONSTANTS
-// ============================================================================
 
 const SIZES = {
   small: { button: 36, radius: 18 },
@@ -61,10 +39,6 @@ const VARIANTS = {
   },
 } as const;
 
-// ============================================================================
-// COMPONENT
-// ============================================================================
-
 export const CameraControlButton = memo<CameraControlButtonProps>(({
   icon,
   onPress,
@@ -77,6 +51,7 @@ export const CameraControlButton = memo<CameraControlButtonProps>(({
 }) => {
   const sizeConfig = SIZES[size];
   const variantConfig = VARIANTS[variant];
+  const hitSlop = getHitSlop(sizeConfig.button, sizeConfig.button);
 
   const handlePress = () => {
     if (hapticFeedback) {
@@ -90,8 +65,10 @@ export const CameraControlButton = memo<CameraControlButtonProps>(({
       onPress={handlePress}
       disabled={disabled}
       activeOpacity={0.7}
+      hitSlop={hitSlop}
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
+      accessibilityState={{ disabled }}
       style={[
         styles.button,
         {
@@ -111,10 +88,6 @@ export const CameraControlButton = memo<CameraControlButtonProps>(({
 });
 
 CameraControlButton.displayName = 'CameraControlButton';
-
-// ============================================================================
-// STYLES
-// ============================================================================
 
 const styles = StyleSheet.create({
   button: {
