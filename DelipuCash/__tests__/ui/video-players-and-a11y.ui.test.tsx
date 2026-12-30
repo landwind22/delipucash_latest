@@ -16,6 +16,7 @@ import {
   SEEK_HIT_AREA_HEIGHT,
   computeSideActionsLayout,
 } from '@/components/video/sideActionsLayout';
+import { SPACING } from '@/utils/theme';
 import type { Video } from '@/types';
 
 const mockUseVideoPlayer = jest.fn();
@@ -613,13 +614,16 @@ describe('VideoPlayer portrait YouTube insets and FloatingActionButton contrast'
         right: 0,
       });
     } finally {
-      RN.Dimensions.set({ window: origWindow });
+      act(() => {
+        RN.Dimensions.set({ window: origWindow });
+      });
     }
   });
 
-  it('applies labelColor on colored FloatingActionButton pills', () => {
-    renderWithProviders(
+  it('applies labelColor on colored FloatingActionButton pills and sets box-none pointerEvents', () => {
+    const expanded = renderWithProviders(
       <FloatingActionButton
+        testID="test-fab"
         defaultExpanded
         actions={[
           {
@@ -632,7 +636,33 @@ describe('VideoPlayer portrait YouTube insets and FloatingActionButton contrast'
         ]}
       />,
     );
+    const wrapper = screen.getByTestId('test-fab');
+    expect(wrapper.props.pointerEvents).toBe('box-none');
+    const expandedActions = wrapper.findAll(
+      (node: { type: unknown; props?: { style?: RN.StyleProp<RN.ViewStyle>; pointerEvents?: string } }) =>
+        typeof node.type === 'string' &&
+        RN.StyleSheet.flatten(node.props?.style)?.marginBottom === SPACING.md &&
+        node.props?.pointerEvents !== undefined,
+    );
+    expect(expandedActions[0]?.props.pointerEvents).toBe('box-none');
     const label = screen.getByText('Record');
     expect(RN.StyleSheet.flatten(label.props.style)?.color).toBe('#111827');
+    expanded.unmount();
+
+    renderWithProviders(
+      <FloatingActionButton
+        testID="test-fab-collapsed"
+        actions={[{ icon: <RN.View />, label: 'Record', onPress: jest.fn() }]}
+      />,
+    );
+    const collapsedWrapper = screen.getByTestId('test-fab-collapsed');
+    expect(collapsedWrapper.props.pointerEvents).toBe('box-none');
+    const collapsedActions = collapsedWrapper.findAll(
+      (node: { type: unknown; props?: { style?: RN.StyleProp<RN.ViewStyle>; pointerEvents?: string } }) =>
+        typeof node.type === 'string' &&
+        RN.StyleSheet.flatten(node.props?.style)?.marginBottom === SPACING.md &&
+        node.props?.pointerEvents !== undefined,
+    );
+    expect(collapsedActions[0]?.props.pointerEvents).toBe('none');
   });
 });

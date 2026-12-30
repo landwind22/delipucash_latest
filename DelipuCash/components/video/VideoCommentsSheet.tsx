@@ -6,6 +6,7 @@ import {
   Pressable,
   TextInput,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   useWindowDimensions,
@@ -322,6 +323,7 @@ function VideoCommentsSheetComponent({
   const insets = useSafeAreaInsets();
   const inputRef = useRef<TextInput>(null);
   const listRef = useRef<FlatList>(null);
+  const overlayRef = useRef<View>(null);
 
   const SHEET_MAX_HEIGHT = screenHeight * 0.75;
 
@@ -342,11 +344,59 @@ function VideoCommentsSheetComponent({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [likedComments, setLikedComments] = useState<Set<string>>(new Set());
   const [replyTarget, setReplyTarget] = useState<{ id: string; name: string } | null>(null);
+  const [androidKeyboardOffset, setAndroidKeyboardOffset] = useState(0);
+  const [isAndroidKeyboardVisible, setIsAndroidKeyboardVisible] = useState(false);
 
   const activeVideoIdRef = useRef(videoId);
   const submitSeqRef = useRef(0);
+  const measureSeqRef = useRef(0);
   const isClosingRef = useRef(false);
   const prevVisibleRef = useRef(visible);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !visible) {
+      measureSeqRef.current += 1;
+      setIsAndroidKeyboardVisible(false);
+      setAndroidKeyboardOffset(0);
+      return;
+    }
+    let cancelled = false;
+    const applyKeyboard = (rawHeight: number, screenY?: number) => {
+      if (rawHeight <= 0) return;
+      const seq = ++measureSeqRef.current;
+      setIsAndroidKeyboardVisible(true);
+      if (overlayRef.current?.measureInWindow && typeof screenY === 'number' && screenY > 0) {
+        overlayRef.current.measureInWindow((_x, y, _w, h) => {
+          if (cancelled || seq !== measureSeqRef.current) return;
+          if (Number.isFinite(y) && Number.isFinite(h) && h > 0) {
+            setAndroidKeyboardOffset(Math.max(0, y + h + insets.top - screenY));
+          } else {
+            setAndroidKeyboardOffset(rawHeight);
+          }
+        });
+      } else {
+        setAndroidKeyboardOffset(rawHeight);
+      }
+    };
+    const initialMetrics = Keyboard.isVisible?.() ? Keyboard.metrics?.() : undefined;
+    if (initialMetrics && initialMetrics.height > 0) {
+      applyKeyboard(initialMetrics.height, initialMetrics.screenY);
+    }
+    const showSub = Keyboard.addListener('keyboardDidShow', (event) => {
+      applyKeyboard(event.endCoordinates?.height ?? 0, event.endCoordinates?.screenY);
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      measureSeqRef.current += 1;
+      setIsAndroidKeyboardVisible(false);
+      setAndroidKeyboardOffset(0);
+    });
+    return () => {
+      cancelled = true;
+      measureSeqRef.current += 1;
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [visible, insets.top]);
 
   useEffect(() => {
     activeVideoIdRef.current = videoId;
@@ -395,6 +445,7 @@ function VideoCommentsSheetComponent({
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
+    Keyboard.dismiss();
     if (reducedMotion) {
       translateY.value = SHEET_MAX_HEIGHT;
       backdropOpacity.value = 0;
@@ -585,6 +636,7 @@ function VideoCommentsSheetComponent({
 
   return (
     <View
+      ref={overlayRef}
       style={styles.overlay}
       testID={testID}
       accessibilityViewIsModal={true}
@@ -601,10 +653,17 @@ function VideoCommentsSheetComponent({
       </Pressable>
 
       <KeyboardAvoidingView
-        style={styles.keyboardAvoider}
+        style={[
+          styles.keyboardAvoider,
+          androidKeyboardOffset > 0 && {
+            paddingBottom: androidKeyboardOffset,
+            paddingTop: insets.top,
+          },
+        ]}
         pointerEvents="box-none"
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
+        testID={testID ? `${testID}-kav` : undefined}
       >
         <Animated.View
           style={[
@@ -616,7 +675,7 @@ function VideoCommentsSheetComponent({
               maxWidth: sheetMaxWidth,
               width: '100%',
               alignSelf: 'center',
-              paddingBottom: insets.bottom,
+              paddingBottom: isAndroidKeyboardVisible ? 0 : insets.bottom,
               paddingLeft: insets.left,
               paddingRight: insets.right,
               borderColor: withAlpha(colors.border, 0.15),
