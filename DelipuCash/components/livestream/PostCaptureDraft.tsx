@@ -17,6 +17,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { Upload, Trash2, Film } from 'lucide-react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
 import { formatDuration } from '@/utils/video-utils';
 import * as VideoThumbnails from 'expo-video-thumbnails';
@@ -42,6 +43,7 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
   isProcessing = false,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [thumbnailUri, setThumbnailUri] = useState<string | null>(null);
@@ -82,7 +84,10 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
           showsVerticalScrollIndicator={false}
           bounces={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(SPACING['2xl'], insets.bottom + SPACING.md) },
+          ]}
         >
           {/* Header */}
           <Text style={[styles.heading, { color: colors.text }]}>New Post</Text>

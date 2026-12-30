@@ -88,40 +88,131 @@ function getEnclosingFunction(node: ts.Node): ts.FunctionDeclaration | ts.Functi
   return undefined;
 }
 
-function identifierHasSafeAreaViewInFunction(
+function unwrapParens(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (ts.isParenthesizedExpression(current)) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function resolveRelativeTsFile(fromFile: string, specifier: string): string | null {
+  const base = path.resolve(path.dirname(fromFile), specifier);
+  for (const ext of ['', '.tsx', '.ts', '/index.tsx', '/index.ts']) {
+    const candidate = `${base}${ext}`;
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function collectLocalImports(sourceFile: ts.SourceFile, fileName: string): Map<string, string> {
+  const imports = new Map<string, string>();
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const spec = stmt.moduleSpecifier.text;
+    if (!spec.startsWith('.')) continue;
+    const resolved = resolveRelativeTsFile(fileName, spec);
+    if (!resolved) continue;
+    const clause = stmt.importClause;
+    if (!clause) continue;
+    if (clause.name) {
+      imports.set(clause.name.text, resolved);
+    }
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) {
+        imports.set(el.name.text, resolved);
+      }
+    }
+  }
+  return imports;
+}
+
+function fileHandlesSafeArea(filePath: string): boolean {
+  const content = fs.readFileSync(filePath, 'utf8');
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  let handled = false;
+  const visit = (node: ts.Node) => {
+    if (handled) return;
+    if (
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+      ts.isIdentifier(node.tagName) &&
+      node.tagName.text === 'SafeAreaView'
+    ) {
+      handled = true;
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'useSafeAreaInsets'
+    ) {
+      handled = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return handled;
+}
+
+function exprIsSafeAreaHandled(
+  expr: ts.Expression,
+  localImports: Map<string, string>,
+): boolean {
+  const unwrapped = unwrapParens(expr);
+  if (subtreeHasSafeAreaView(unwrapped)) return true;
+  const tagName = ts.isJsxElement(unwrapped)
+    ? unwrapped.openingElement.tagName
+    : ts.isJsxSelfClosingElement(unwrapped)
+      ? unwrapped.tagName
+      : undefined;
+  if (tagName && ts.isIdentifier(tagName)) {
+    const resolved = localImports.get(tagName.text);
+    if (resolved) return fileHandlesSafeArea(resolved);
+  }
+  return false;
+}
+
+function identifierAssignmentsAllSafeInFunction(
   fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration,
   name: string,
+  localImports: Map<string, string>,
 ): boolean {
-  let found = false;
+  const assignments: ts.Expression[] = [];
   const visit = (current: ts.Node) => {
-    if (found) return;
     if (
       ts.isVariableDeclaration(current) &&
       ts.isIdentifier(current.name) &&
       current.name.text === name &&
-      current.initializer &&
-      subtreeHasSafeAreaView(current.initializer)
+      current.initializer
     ) {
-      found = true;
-      return;
-    }
-    if (
+      assignments.push(current.initializer);
+    } else if (
       ts.isBinaryExpression(current) &&
       current.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isIdentifier(current.left) &&
-      current.left.text === name &&
-      subtreeHasSafeAreaView(current.right)
+      current.left.text === name
     ) {
-      found = true;
-      return;
+      assignments.push(current.right);
     }
     ts.forEachChild(current, visit);
   };
   if (fn.body) visit(fn.body);
-  return found;
+  return assignments.length > 0 && assignments.every((expr) => exprIsSafeAreaHandled(expr, localImports));
 }
 
-function modalSubtreeHasSafeAreaView(modalScope: ts.Node): boolean {
+function modalSubtreeHasSafeAreaView(
+  modalScope: ts.Node,
+  localImports: Map<string, string>,
+): boolean {
   if (subtreeHasSafeAreaView(modalScope)) return true;
   const fn = getEnclosingFunction(modalScope);
   if (!fn) return false;
@@ -129,7 +220,7 @@ function modalSubtreeHasSafeAreaView(modalScope: ts.Node): boolean {
   const visit = (current: ts.Node) => {
     if (found) return;
     if (ts.isJsxExpression(current) && current.expression && ts.isIdentifier(current.expression)) {
-      if (identifierHasSafeAreaViewInFunction(fn, current.expression.text)) {
+      if (identifierAssignmentsAllSafeInFunction(fn, current.expression.text, localImports)) {
         found = true;
         return;
       }
@@ -178,6 +269,7 @@ function hasUnsafeTranslucentModal(fileName: string, content: string): boolean {
     true,
     fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
+  const localImports = collectLocalImports(sourceFile, fileName);
   let unsafe = false;
   const visit = (node: ts.Node) => {
     if (unsafe) return;
@@ -194,7 +286,7 @@ function hasUnsafeTranslucentModal(fileName: string, content: string): boolean {
       if (isTranslucent && !isTransparent) {
         const modalScope = ts.isJsxOpeningElement(node) ? node.parent : node;
         if (
-          !modalSubtreeHasSafeAreaView(modalScope) &&
+          !modalSubtreeHasSafeAreaView(modalScope, localImports) &&
           !enclosingFunctionCallsUseSafeAreaInsets(modalScope)
         ) {
           unsafe = true;
@@ -324,6 +416,18 @@ describe('StatusBar and KeyboardAvoidingView consistency', () => {
       hasUnsafeTranslucentModal(
         'unsafe-modal-var.tsx',
         'function C() { const content = <View />; return <Modal statusBarTranslucent>{content}</Modal>; }',
+      ),
+    ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'mixed-modal-var.tsx',
+        'function C({ flag }: { flag: boolean }) { let content; if (flag) { content = <SafeAreaView><View /></SafeAreaView>; } else { content = <View />; } return <Modal statusBarTranslucent>{content}</Modal>; }',
+      ),
+    ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'unassigned-modal-var.tsx',
+        'function C() { let content; return <Modal statusBarTranslucent>{content}</Modal>; }',
       ),
     ).toBe(true);
   });
