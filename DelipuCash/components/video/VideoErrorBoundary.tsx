@@ -152,8 +152,8 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   title: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.lg,
-    fontWeight: '600',
     marginTop: SPACING.xs,
   },
   message: {
@@ -172,8 +172,8 @@ const styles = StyleSheet.create({
     minHeight: COMPONENT_SIZE.touchTarget,
   },
   retryText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.md,
-    fontWeight: '500',
   },
 });
 

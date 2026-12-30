@@ -2,42 +2,61 @@
  * Video Deep Link Screen
  *
  * Handles `delipucash://video/{id}` deep links and
- * `https://delipucashserver.vercel.app/video/{id}` universal links.
+ * `https://delipucash-latest.vercel.app/video/{id}` universal links.
  *
  * Fetches the video by ID and renders it in the full-screen VideoPlayer.
- * Shows a loading skeleton while fetching and an error state if not found.
+ * Shows a loading indicator while fetching and an error state if not found.
  */
 
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ActivityIndicator,
   Pressable,
+  Share,
 } from 'react-native';
-import { useLocalSearchParams, router, Href } from 'expo-router';
+import { useLocalSearchParams, router, Href, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeft, Play } from 'lucide-react-native';
+import { ArrowLeft, Play, RotateCcw } from 'lucide-react-native';
 import {
   useTheme,
   SPACING,
   TYPOGRAPHY,
   RADIUS,
+  COMPONENT_SIZE,
 } from '@/utils/theme';
 import { VideoPlayer } from '@/components/video';
-import { useVideoDetails, useLikeVideo } from '@/services/videoHooks';
-import { useVideoFeedStore, selectLikedVideoIds } from '@/store/VideoFeedStore';
+import { useVideoDetails, useLikeVideo, useShareVideo } from '@/services/videoHooks';
+import { useVideoFeedStore } from '@/store/VideoFeedStore';
+import { generateVideoShareUrl } from '@/utils/share';
 
 export default function VideoDeepLinkScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const [isFocused, setIsFocused] = useState(true);
 
-  const { data: video, isLoading, isError } = useVideoDetails(id || '');
+  useFocusEffect(
+    useCallback(() => {
+      setIsFocused(true);
+      return () => setIsFocused(false);
+    }, []),
+  );
+
+  const { data: video, isLoading, isError, refetch } = useVideoDetails(id || '');
   const { mutate: likeVideoMutate } = useLikeVideo();
-  const likedVideoIds = useVideoFeedStore(selectLikedVideoIds);
-  const toggleLike = useVideoFeedStore(s => s.toggleLike);
+  const { mutate: shareVideoMutate } = useShareVideo();
+  const isLiked = useVideoFeedStore((s) => (video ? s.likedVideoIds.has(video.id) : false));
+  const setVideoLiked = useVideoFeedStore((s) => s.setVideoLiked);
+
+  const safeInsetsStyle = {
+    paddingTop: insets.top + SPACING.md,
+    paddingBottom: insets.bottom + SPACING.md,
+    paddingLeft: insets.left + SPACING.xl,
+    paddingRight: insets.right + SPACING.xl,
+  };
 
   const handleClose = useCallback(() => {
     if (router.canGoBack()) {
@@ -49,20 +68,37 @@ export default function VideoDeepLinkScreen() {
 
   const handleLike = useCallback(() => {
     if (!video) return;
-    // Read liked state fresh from the store so rapid double-taps can't act on a
-    // stale closure value (which would desync the heart from the like count).
     const isCurrentlyLiked = useVideoFeedStore.getState().likedVideoIds.has(video.id);
-    toggleLike(video.id);
+    setVideoLiked(video.id, !isCurrentlyLiked);
     likeVideoMutate(
       { videoId: video.id, isLiked: isCurrentlyLiked },
-      { onError: () => toggleLike(video.id) },
+      { onError: () => setVideoLiked(video.id, isCurrentlyLiked) },
     );
-  }, [video, toggleLike, likeVideoMutate]);
+  }, [video, setVideoLiked, likeVideoMutate]);
+
+  const handleShare = useCallback(async () => {
+    if (!video) return;
+    try {
+      const shareUrl = generateVideoShareUrl(video.id);
+      const title = (video.title || 'Check out this video').slice(0, 200);
+      const result = await Share.share({
+        message: `${title}\n${shareUrl}`,
+        title,
+      });
+      if (result.action === Share.sharedAction) {
+        shareVideoMutate({ videoId: video.id, platform: 'other' });
+      }
+    } catch (error) {
+      if (__DEV__ && (error as Error)?.message !== 'User did not share') {
+        console.warn('[VideoDeepLinkScreen] Share error:', error);
+      }
+    }
+  }, [video, shareVideoMutate]);
 
   // Loading state
   if (isLoading) {
     return (
-      <View style={[styles.center, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+      <View style={[styles.center, safeInsetsStyle, { backgroundColor: colors.background }]}>
         <ActivityIndicator size="large" color={colors.primary} />
         <Text style={[styles.loadingText, { color: colors.textMuted }]}>
           Loading video...
@@ -71,26 +107,41 @@ export default function VideoDeepLinkScreen() {
     );
   }
 
-  // Error / not found state
-  if (isError || !video) {
+  if (isError || !video || !video.videoUrl?.trim()) {
+    const isUnavailable = Boolean(video && !video.videoUrl?.trim());
     return (
-      <View style={[styles.center, { backgroundColor: colors.background, paddingTop: insets.top }]}>
+      <View style={[styles.center, safeInsetsStyle, { backgroundColor: colors.background }]}>
         <Play size={48} color={colors.textMuted} strokeWidth={1.5} />
-        <Text style={[styles.errorTitle, { color: colors.text }]}>
-          Video not found
+        <Text style={[styles.errorTitle, { color: colors.text }]} accessibilityRole="header">
+          {isUnavailable ? 'Video unavailable' : 'Video not found'}
         </Text>
         <Text style={[styles.errorSubtitle, { color: colors.textMuted }]}>
           This video may have been removed or is no longer available.
         </Text>
         <Pressable
           style={[styles.browseButton, { backgroundColor: colors.primary }]}
-          onPress={() => router.replace('/(tabs)/videos-new' as Href)}
+          onPress={() => refetch()}
+          accessibilityRole="button"
+          accessibilityLabel="Retry loading video"
         >
-          <Text style={styles.browseButtonText}>Browse Videos</Text>
+          <RotateCcw size={16} color={colors.primaryText} strokeWidth={2} />
+          <Text style={[styles.browseButtonText, { color: colors.primaryText }]}>
+            Retry
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.backButton, { borderColor: colors.border }]}
+          onPress={() => router.replace('/(tabs)/videos-new' as Href)}
+          accessibilityRole="button"
+          accessibilityLabel="Browse Videos"
+        >
+          <Text style={[styles.backButtonText, { color: colors.text }]}>Browse Videos</Text>
         </Pressable>
         <Pressable
           style={[styles.backButton, { borderColor: colors.border }]}
           onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Go Back"
         >
           <ArrowLeft size={16} color={colors.text} strokeWidth={2} />
           <Text style={[styles.backButtonText, { color: colors.text }]}>Go Back</Text>
@@ -106,7 +157,9 @@ export default function VideoDeepLinkScreen() {
       videoDetails={video}
       onClose={handleClose}
       onLike={handleLike}
-      isLiked={likedVideoIds.has(video.id)}
+      onShare={handleShare}
+      isLiked={isLiked}
+      isFocused={isFocused}
       autoPlay
       loop={false}
       testID="deep-link-video-player"
@@ -141,24 +194,30 @@ const styles = StyleSheet.create({
     maxWidth: 280,
   },
   browseButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
     paddingHorizontal: SPACING.xl,
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.lg,
     marginTop: SPACING.md,
+    minHeight: COMPONENT_SIZE.touchTarget,
   },
   browseButtonText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.base,
-    color: '#FFFFFF',
   },
   backButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: SPACING.xs,
     paddingHorizontal: SPACING.lg,
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.lg,
     borderWidth: 1,
+    minHeight: COMPONENT_SIZE.touchTarget,
   },
   backButtonText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,

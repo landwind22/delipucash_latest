@@ -24,6 +24,8 @@ const SHIMMER_DURATION = 1200;
 export interface VideoFeedSkeletonProps {
   count?: number;
   itemHeight: number;
+  itemWidth?: number;
+  topOffset?: number;
   bottomInset?: number;
   testID?: string;
 }
@@ -76,8 +78,17 @@ const ShimmerOverlay = memo(({ width, height }: { width: number; height: number 
 
 ShimmerOverlay.displayName = 'ShimmerOverlay';
 
-const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: number; bottomInset?: number }) => {
+const SkeletonItem = memo(({
+  itemHeight,
+  itemWidth,
+  bottomInset = 68,
+}: {
+  itemHeight: number;
+  itemWidth?: number;
+  bottomInset?: number;
+}) => {
   const { width: screenWidth } = useWindowDimensions();
+  const resolvedWidth = itemWidth ?? screenWidth;
   const bgColor = withAlpha(DARK_COLORS.skeleton, 0.9);
   const sideActionsLayout = computeSideActionsLayout(itemHeight, bottomInset, true);
 
@@ -85,11 +96,11 @@ const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: numbe
     <View
       style={[
         styles.item,
-        { width: screenWidth, height: itemHeight, backgroundColor: DARK_COLORS.elevated },
+        { width: resolvedWidth, height: itemHeight, backgroundColor: DARK_COLORS.elevated },
       ]}
       accessibilityRole="none"
     >
-      <ShimmerOverlay width={screenWidth} height={itemHeight} />
+      <ShimmerOverlay width={resolvedWidth} height={itemHeight} />
 
       {/* Gradient overlay */}
       <LinearGradient
@@ -127,7 +138,6 @@ const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: numbe
           <View style={styles.creatorInfoSkeleton}>
             <View style={styles.creatorNameRow}>
               <View style={[styles.creatorName, { backgroundColor: bgColor }]} />
-              <View style={[styles.verifiedBadge, { backgroundColor: bgColor }]} />
             </View>
             <View style={[styles.engagementRow, { backgroundColor: bgColor }]} />
           </View>
@@ -157,17 +167,24 @@ SkeletonItem.displayName = 'SkeletonItem';
 function VideoFeedSkeletonComponent({
   count = 3,
   itemHeight,
+  itemWidth,
+  topOffset = 0,
   bottomInset = 68,
   testID,
 }: VideoFeedSkeletonProps): React.ReactElement {
   return (
     <SkeletonGroup
       testID={testID}
-      style={styles.container}
+      style={[styles.container, topOffset > 0 ? { paddingTop: topOffset } : undefined]}
       label="Loading videos"
     >
       {Array.from({ length: count }).map((_, index) => (
-        <SkeletonItem key={index} itemHeight={itemHeight} bottomInset={bottomInset} />
+        <SkeletonItem
+          key={index}
+          itemHeight={itemHeight}
+          itemWidth={itemWidth}
+          bottomInset={bottomInset}
+        />
       ))}
     </SkeletonGroup>
   );
@@ -263,11 +280,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-  },
-  verifiedBadge: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
   },
   engagementRow: {
     width: 60,

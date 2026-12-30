@@ -35,6 +35,7 @@ import React, {
 import {
   View,
   FlatList,
+  type LayoutChangeEvent,
   Pressable,
   StyleSheet,
   useWindowDimensions,
@@ -55,13 +56,19 @@ import {
   useTheme,
   SPACING,
   TYPOGRAPHY,
+  COMPONENT_SIZE,
+  withAlpha,
 } from '@/utils/theme';
 import { Video } from '@/types';
 import {
   useVideoFeedStore,
   selectIsPlaybackAllowed,
 } from '@/store/VideoFeedStore';
-import { computeShouldLoad } from '@/utils/videoPreload';
+import {
+  computeShouldLoad,
+  ANDROID_PRELOAD_AHEAD,
+  ANDROID_PRELOAD_BEHIND,
+} from '@/utils/videoPreload';
 import { VideoFeedItem } from './VideoFeedItem';
 import { VideoFeedSkeleton } from './VideoFeedSkeleton';
 
@@ -76,8 +83,6 @@ const VIEWABILITY_CONFIG = {
   waitForInteraction: false,
 };
 
-/** Base height of the bottom tab bar (excludes safe-area inset) */
-const TAB_BAR_BASE_HEIGHT = 60;
 const ANDROID_DRAG_SNAP_DISTANCE_RATIO = 0.15;
 const ANDROID_DRAG_SNAP_VELOCITY = 0.35;
 
@@ -152,7 +157,7 @@ export interface VerticalVideoFeedProps {
   onShare?: (video: Video) => void;
   /** Callback when user bookmarks a video */
   onBookmark?: (video: Video) => void;
-  /** Callback when user follows a creator (optional — FollowButton is self-contained) */
+  /** Callback when user follows a creator */
   onFollow?: (creatorId: string) => void;
   /** Callback when user expands to full player */
   onExpandPlayer?: (video: Video) => void;
@@ -175,6 +180,8 @@ export interface VerticalVideoFeedProps {
    *  When provided, the feed adjusts its top padding and item sizing so
    *  video content starts below the header instead of behind it. */
   headerHeight?: number;
+  /** Bottom inset inside the feed viewport (defaults to safe-area bottom inset). */
+  bottomInset?: number;
   /** Custom empty state title (per-tab differentiation) */
   emptyTitle?: string;
   /** Custom empty state subtitle (per-tab differentiation) */
@@ -217,6 +224,7 @@ function VerticalVideoFeedComponent({
   isDataSaver = false,
   cellularTrim = false,
   headerHeight,
+  bottomInset: bottomInsetProp,
   emptyTitle,
   emptySubtitle,
   feedKey,
@@ -227,9 +235,10 @@ function VerticalVideoFeedComponent({
   onScroll,
 }: VerticalVideoFeedProps): React.ReactElement {
   const { colors } = useTheme();
-  const { height: screenHeight } = useWindowDimensions();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const flatListRef = useRef<FlatList<Video>>(null);
+  const [layoutSize, setLayoutSize] = useState({ width: 0, height: 0 });
 
   // Scroll speed tracking — classify as fast/normal/slow for telemetry context
   const scrollTrackRef = useRef({ prevY: 0, prevTime: 0, speed: 'normal' as 'fast' | 'normal' | 'slow' });
@@ -255,12 +264,22 @@ function VerticalVideoFeedComponent({
   // Animation values
   const feedOpacity = useSharedValue(1);
 
-  // Calculate item height — if headerHeight is provided, items fill the area
-  // below the header; otherwise fall back to safe-area-only calculation.
   const effectiveTopOffset = headerHeight ?? insets.top;
+  const itemWidth = layoutSize.width > 0 ? layoutSize.width : screenWidth;
   const itemHeight = useMemo(() => {
-    return screenHeight - effectiveTopOffset;
-  }, [screenHeight, effectiveTopOffset]);
+    const baseHeight = layoutSize.height > 0 ? layoutSize.height : screenHeight;
+    return Math.max(1, baseHeight - effectiveTopOffset);
+  }, [layoutSize.height, screenHeight, effectiveTopOffset]);
+
+  const handleContainerLayout = useCallback((e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    if (width <= 0 || height <= 0) return;
+    setLayoutSize((prev) =>
+      Math.abs(prev.width - width) > 1 || Math.abs(prev.height - height) > 1
+        ? { width, height }
+        : prev,
+    );
+  }, []);
 
   const prevItemHeightRef = useRef(itemHeight);
   const activeVideoIndexRef = useRef(activeVideoIndex);
@@ -292,8 +311,7 @@ function VerticalVideoFeedComponent({
     return () => cancelAnimationFrame(frame);
   }, [itemHeight, videos.length]);
 
-  // Bottom tab bar height — used to offset interactive content above the tab bar
-  const bottomInset = TAB_BAR_BASE_HEIGHT + (insets.bottom || 8);
+  const bottomInset = bottomInsetProp ?? insets.bottom;
 
   // ============================================================================
   // EFFECTS
@@ -571,14 +589,13 @@ function VerticalVideoFeedComponent({
   // Key extractor
   const keyExtractor = useCallback((item: Video) => item.id, []);
 
-  // Get item layout for optimization — offset accounts for contentContainer paddingTop
   const getItemLayout = useCallback(
     (_: ArrayLike<Video> | null | undefined, index: number) => ({
       length: itemHeight,
-      offset: effectiveTopOffset + itemHeight * index,
+      offset: itemHeight * index,
       index,
     }),
-    [itemHeight, effectiveTopOffset]
+    [itemHeight]
   );
 
   // Render video item - optimized with granular selectors
@@ -589,12 +606,15 @@ function VerticalVideoFeedComponent({
       <VideoFeedItem
         video={item}
         index={index}
+        itemWidth={itemWidth}
         itemHeight={itemHeight}
         isActive={activeVideoId === item.id && isPlaybackAllowed}
         shouldLoad={computeShouldLoad(index, activeVideoIndex, {
           isActive: activeVideoId === item.id,
           dataSaver: isDataSaver,
           cellularTrim,
+          ahead: Platform.OS === 'android' ? ANDROID_PRELOAD_AHEAD : undefined,
+          behind: Platform.OS === 'android' ? ANDROID_PRELOAD_BEHIND : undefined,
         })}
         isMuted={isMuted}
         onLike={handleLike}
@@ -613,6 +633,7 @@ function VerticalVideoFeedComponent({
       />
     ),
     [
+      itemWidth,
       itemHeight,
       activeVideoId,
       activeVideoIndex,
@@ -639,17 +660,24 @@ function VerticalVideoFeedComponent({
     if (!isLoadingMore) return null;
     return (
       <View style={[styles.footer, { height: itemHeight * 0.3 }]}>
-        <ActivityIndicator size="large" color={colors.primary} />
-        <Text style={[styles.footerText, { color: colors.textMuted }]}>
+        <ActivityIndicator size="large" color="#FFFFFF" />
+        <Text style={[styles.footerText, { color: withAlpha('#FFFFFF', 0.8) }]}>
           Loading more videos...
         </Text>
       </View>
     );
-  }, [isLoadingMore, itemHeight, colors]);
+  }, [isLoadingMore, itemHeight]);
 
   const renderEmpty = useCallback(() => {
     if (isLoading) {
-      return <VideoFeedSkeleton count={3} itemHeight={itemHeight} bottomInset={bottomInset} />;
+      return (
+        <VideoFeedSkeleton
+          count={3}
+          itemWidth={itemWidth}
+          itemHeight={itemHeight}
+          bottomInset={bottomInset}
+        />
+      );
     }
     if (isError) {
       return (
@@ -657,10 +685,10 @@ function VerticalVideoFeedComponent({
           style={[styles.emptyContainer, { height: itemHeight }]}
           accessibilityRole="alert"
         >
-          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+          <Text style={[styles.emptyTitle, { color: '#FFFFFF' }]}>
             Unable to load videos
           </Text>
-          <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>
+          <Text style={[styles.emptySubtitle, { color: withAlpha('#FFFFFF', 0.8) }]}>
             {errorMessage || 'Check your connection and try again.'}
           </Text>
           {onRetry && (
@@ -680,15 +708,15 @@ function VerticalVideoFeedComponent({
     }
     return (
       <View style={[styles.emptyContainer, { height: itemHeight }]}>
-        <Text style={[styles.emptyTitle, { color: colors.text }]}>
+        <Text style={[styles.emptyTitle, { color: '#FFFFFF' }]}>
           {emptyTitle || 'No videos yet'}
         </Text>
-        <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>
+        <Text style={[styles.emptySubtitle, { color: withAlpha('#FFFFFF', 0.8) }]}>
           {emptySubtitle || 'Pull down to refresh or check back later'}
         </Text>
       </View>
     );
-  }, [isLoading, isError, errorMessage, onRetry, itemHeight, bottomInset, colors, emptyTitle, emptySubtitle]);
+  }, [isLoading, isError, errorMessage, onRetry, itemWidth, itemHeight, bottomInset, colors.primary, colors.primaryText, emptyTitle, emptySubtitle]);
 
   // Stable scroll-to-index failure handler (extracted from inline closure)
   const handleScrollToIndexFailed = useCallback(
@@ -716,22 +744,32 @@ function VerticalVideoFeedComponent({
   // RENDER
   // ============================================================================
 
-  // Show skeleton during initial load
   if (isLoading && videos.length === 0) {
-    return <VideoFeedSkeleton count={3} itemHeight={itemHeight} bottomInset={bottomInset} />;
+    return (
+      <View style={styles.container} onLayout={handleContainerLayout}>
+        <VideoFeedSkeleton
+          count={3}
+          itemWidth={itemWidth}
+          itemHeight={itemHeight}
+          topOffset={effectiveTopOffset}
+          bottomInset={bottomInset}
+        />
+      </View>
+    );
   }
 
   return (
     <Animated.View
       testID={testID}
       style={[styles.container, animatedContainerStyle]}
+      onLayout={handleContainerLayout}
     >
       <FlatList
         ref={flatListRef}
         data={videos}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
-        getItemLayout={getItemLayout}
+        getItemLayout={ListHeaderComponent ? undefined : getItemLayout}
         snapToInterval={Platform.OS === 'ios' ? itemHeight : undefined}
         snapToAlignment={Platform.OS === 'ios' ? 'start' : undefined}
         decelerationRate={reducedMotionEnabled ? 'normal' : 'fast'}
@@ -838,7 +876,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.xl,
     paddingVertical: SPACING.sm + 2,
     borderRadius: 999,
-    minHeight: 44,
+    minHeight: COMPONENT_SIZE.touchTarget,
     justifyContent: 'center',
     alignItems: 'center',
   },

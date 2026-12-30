@@ -33,10 +33,10 @@ import {
   Text,
   StyleSheet,
   Pressable,
-  Image,
   useWindowDimensions,
   ActivityIndicator,
 } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -118,13 +118,14 @@ function EnhancedMiniPlayerComponent({
   onClose,
   onExpand,
   onSkipNext,
-  bottomOffset = SPACING.base,
+  bottomOffset,
   testID,
 }: EnhancedMiniPlayerProps): React.ReactElement {
   const { colors } = useTheme();
   const { width: screenWidth } = useWindowDimensions();
   const reducedMotionEnabled = useReducedMotion();
   const insets = useSafeAreaInsets();
+  const resolvedBottom = bottomOffset ?? insets.bottom + SPACING.base;
   const screenWidthSV = useSharedValue(screenWidth);
 
   useEffect(() => {
@@ -147,21 +148,12 @@ function EnhancedMiniPlayerComponent({
   const waveBar2 = useSharedValue(0.6);
   const waveBar3 = useSharedValue(0.4);
 
-  // Lifecycle refs — guard async setState and deferred close/expand timers
   const isMountedRef = useRef(true);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // ============================================================================
-  // EFFECTS
-  // ============================================================================
-
-  // Cancel running animations + clear deferred timers on unmount. The waveform
-  // uses infinite withRepeat loops, so they must be explicitly cancelled.
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
       cancelAnimation(translateY);
       cancelAnimation(translateX);
       cancelAnimation(scale);
@@ -257,16 +249,6 @@ function EnhancedMiniPlayerComponent({
   // HANDLERS
   // ============================================================================
 
-  // Defer onClose until the exit animation finishes (tracked + mount-guarded so
-  // it never fires after unmount and is cleared if the component goes away first).
-  const deferredClose = useCallback(() => {
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      if (isMountedRef.current) onClose();
-    }, 200);
-  }, [onClose]);
-
   const handleClose = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
 
@@ -278,10 +260,10 @@ function EnhancedMiniPlayerComponent({
     }
 
     translateY.value = withTiming(MINI_PLAYER_HEIGHT + 100, { duration: 200 });
-    opacity.value = withTiming(0, { duration: 200 });
-
-    deferredClose();
-  }, [translateY, opacity, deferredClose, reducedMotionEnabled, onClose]);
+    opacity.value = withTiming(0, { duration: 200 }, (finished) => {
+      if (finished) runOnJS(onClose)();
+    });
+  }, [translateY, opacity, reducedMotionEnabled, onClose]);
 
   const handleExpand = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -292,15 +274,12 @@ function EnhancedMiniPlayerComponent({
       return;
     }
 
-    scale.value = withTiming(1.02, { duration: 100 });
-
-    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      if (!isMountedRef.current) return;
-      scale.value = withTiming(1, { duration: 50 });
-      onExpand();
-    }, 100);
+    scale.value = withTiming(1.02, { duration: 100 }, (finished) => {
+      if (finished) {
+        scale.value = withTiming(1, { duration: 50 });
+        runOnJS(onExpand)();
+      }
+    });
   }, [scale, onExpand, reducedMotionEnabled]);
 
   const handlePlayPause = useCallback(() => {
@@ -341,8 +320,9 @@ function EnhancedMiniPlayerComponent({
               runOnJS(onClose)();
             } else {
               translateY.value = withTiming(MINI_PLAYER_HEIGHT + 100, { duration: 200 });
-              opacity.value = withTiming(0, { duration: 200 });
-              runOnJS(deferredClose)();
+              opacity.value = withTiming(0, { duration: 200 }, (finished) => {
+                if (finished) runOnJS(onClose)();
+              });
             }
           } else if (event.translationY < -SWIPE_THRESHOLD || event.velocityY < -DISMISS_VELOCITY) {
             translateY.value = reducedMotionEnabled ? 0 : withSpring(0);
@@ -360,8 +340,9 @@ function EnhancedMiniPlayerComponent({
               runOnJS(onClose)();
             } else {
               translateX.value = withTiming(screenWidthSV.value * direction, { duration: 200 });
-              opacity.value = withTiming(0, { duration: 200 });
-              runOnJS(deferredClose)();
+              opacity.value = withTiming(0, { duration: 200 }, (finished) => {
+                if (finished) runOnJS(onClose)();
+              });
             }
           } else {
             translateY.value = reducedMotionEnabled ? 0 : withSpring(0, { damping: 20 });
@@ -378,7 +359,6 @@ function EnhancedMiniPlayerComponent({
       opacity,
       screenWidthSV,
       reducedMotionEnabled,
-      deferredClose,
       handleExpand,
       onClose,
     ],
@@ -424,8 +404,9 @@ function EnhancedMiniPlayerComponent({
             styles.container,
             containerStyle,
             {
-              bottom: bottomOffset + insets.bottom,
+              bottom: resolvedBottom,
               backgroundColor: colors.card,
+              borderColor: colors.border,
               ...SHADOWS.lg,
             },
           ]}
@@ -437,50 +418,51 @@ function EnhancedMiniPlayerComponent({
           />
         </View>
 
-        <Pressable
-          onPress={handleExpand}
-          style={styles.content}
-          accessibilityRole="button"
-          accessibilityLabel={`Now playing: ${video.title || 'Video'}. Tap to expand, swipe down to dismiss`}
-        >
-          {/* Thumbnail */}
-          <View style={styles.thumbnailContainer}>
-            {isLoadingThumbnail ? (
-              <View style={[styles.thumbnail, styles.loadingContainer, { backgroundColor: colors.border }]}>
-                <ActivityIndicator size="small" color={colors.primary} />
-              </View>
-            ) : (
-              <Image
-                source={{ uri: thumbnailUrl || getPlaceholderImage('video') }}
-                style={styles.thumbnail}
-                accessibilityIgnoresInvertColors
-              />
-            )}
-          </View>
-
-          {/* Info */}
-          <View style={styles.info}>
-            <Text style={[styles.title, { color: colors.text }]} numberOfLines={1}>
-              {video.title || 'Untitled Video'}
-            </Text>
-            <View style={styles.subtitleRow}>
-              {/* 2026: Now-playing waveform indicator */}
-              {isPlaying && (
-                <View style={styles.waveform} accessibilityLabel="Now playing">
-                  <Animated.View style={[styles.waveBar, waveStyle1, { backgroundColor: colors.primary }]} />
-                  <Animated.View style={[styles.waveBar, waveStyle2, { backgroundColor: colors.primary }]} />
-                  <Animated.View style={[styles.waveBar, waveStyle3, { backgroundColor: colors.primary }]} />
+        <View style={styles.content}>
+          <Pressable
+            onPress={handleExpand}
+            style={styles.expandArea}
+            accessibilityRole="button"
+            accessibilityLabel={`Now playing: ${video.title || 'Video'}. Tap to expand, swipe down to dismiss`}
+          >
+            <View style={styles.thumbnailContainer}>
+              {isLoadingThumbnail ? (
+                <View style={[styles.thumbnail, styles.loadingContainer, { backgroundColor: colors.border }]}>
+                  <ActivityIndicator size="small" color={colors.primary} />
                 </View>
+              ) : (
+                <ExpoImage
+                  source={{ uri: thumbnailUrl || getPlaceholderImage('video') }}
+                  style={styles.thumbnail}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                  recyclingKey={video.id}
+                  transition={reducedMotionEnabled ? 0 : 150}
+                  accessibilityIgnoresInvertColors
+                />
               )}
-              <Text style={[styles.subtitle, { color: colors.textMuted }]} numberOfLines={1}>
-                {isPlaying ? 'Now playing' : 'Paused'} • Swipe to dismiss
-              </Text>
             </View>
-          </View>
 
-          {/* Controls */}
+            <View style={styles.info}>
+              <Text style={[styles.title, { color: colors.text }]} numberOfLines={1}>
+                {video.title || 'Untitled Video'}
+              </Text>
+              <View style={styles.subtitleRow}>
+                {isPlaying && (
+                  <View style={styles.waveform} importantForAccessibility="no-hide-descendants">
+                    <Animated.View style={[styles.waveBar, waveStyle1, { backgroundColor: colors.primary }]} />
+                    <Animated.View style={[styles.waveBar, waveStyle2, { backgroundColor: colors.primary }]} />
+                    <Animated.View style={[styles.waveBar, waveStyle3, { backgroundColor: colors.primary }]} />
+                  </View>
+                )}
+                <Text style={[styles.subtitle, { color: colors.textMuted }]} numberOfLines={1}>
+                  {isPlaying ? 'Now playing' : 'Paused'} • Swipe to dismiss
+                </Text>
+              </View>
+            </View>
+          </Pressable>
+
           <View style={styles.controls}>
-            {/* Play/Pause */}
             <Pressable
               onPress={handlePlayPause}
               style={styles.controlButton}
@@ -494,7 +476,6 @@ function EnhancedMiniPlayerComponent({
               )}
             </Pressable>
 
-            {/* Skip Next */}
             {onSkipNext && (
               <Pressable
                 onPress={handleSkipNext}
@@ -506,7 +487,6 @@ function EnhancedMiniPlayerComponent({
               </Pressable>
             )}
 
-            {/* Close */}
             <Pressable
               onPress={handleClose}
               style={styles.controlButton}
@@ -516,10 +496,14 @@ function EnhancedMiniPlayerComponent({
               <X size={ICON_SIZE.md} color={colors.textMuted} />
             </Pressable>
           </View>
-        </Pressable>
+        </View>
 
-        {/* Expand hint indicator */}
-        <View style={styles.expandHint}>
+        <View
+          style={styles.expandHint}
+          pointerEvents="none"
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+        >
           <ChevronUp size={16} color={colors.textMuted} />
         </View>
       </Animated.View>
@@ -541,7 +525,6 @@ const styles = StyleSheet.create({
     zIndex: Z_INDEX.fixed,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: withAlpha('#FFFFFF', 0.08),
   },
   progressContainer: {
     position: 'absolute',
@@ -561,7 +544,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: SPACING.sm,
-    paddingTop: 3, // Account for progress bar
+    paddingTop: 3,
+  },
+  expandArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
   },
   thumbnailContainer: {
     width: 48,

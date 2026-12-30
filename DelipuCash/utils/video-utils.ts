@@ -38,26 +38,12 @@ export interface ResponsiveSize {
 // CONSTANTS
 // ============================================================================
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
-
 // Screen size breakpoints
 export const SCREEN_BREAKPOINTS = {
   small: 375,
   medium: 768,
   large: 1024,
 } as const;
-
-// Device detection (import-time snapshot — prefer useResponsiveLayout() inside components)
-/** @deprecated Prefer useResponsiveLayout().isSmallPhone inside components */
-export const isSmallScreen = SCREEN_WIDTH < SCREEN_BREAKPOINTS.small;
-/** @deprecated Prefer useResponsiveLayout().isPhone && !useResponsiveLayout().isSmallPhone inside components (375–767dp range) */
-export const isMediumScreen = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.small && SCREEN_WIDTH < SCREEN_BREAKPOINTS.medium;
-/** @deprecated Prefer useResponsiveLayout().isTablet inside components */
-export const isTablet = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.medium;
-/** @deprecated Prefer useResponsiveLayout().isLargeTablet inside components */
-export const isLargeScreen = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.large;
-/** @deprecated Prefer useWindowDimensions() inside components */
-export const isLandscape = SCREEN_WIDTH > SCREEN_HEIGHT;
 
 // Video quality presets
 export const VIDEO_QUALITIES: Record<string, VideoQuality> = {
@@ -73,7 +59,7 @@ export const VIDEO_QUALITIES: Record<string, VideoQuality> = {
 export const MAX_RECORDING_DURATION = 300; // 5 minutes for free users
 export const MAX_RECORDING_DURATION_PREMIUM = 1800; // 30 minutes for premium users
 
-// Max livestream duration in seconds (free users: 5 minutes, premium: unlimited)
+// Max livestream duration in seconds (free users: 5 minutes, premium: 2 hours)
 export const MAX_LIVESTREAM_DURATION = 300; // 5 minutes for free users
 export const MAX_LIVESTREAM_DURATION_PREMIUM = 7200; // 2 hours for premium users
 
@@ -377,11 +363,6 @@ export default {
   getResponsivePadding,
   getResponsiveFontSize,
   getOptimalVideoDimensions,
-  isSmallScreen,
-  isMediumScreen,
-  isTablet,
-  isLargeScreen,
-  isLandscape,
   
   // Time formatting
   formatDuration,

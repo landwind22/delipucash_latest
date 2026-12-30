@@ -52,19 +52,21 @@ export interface VideoCardProps {
   testID?: string;
 }
 
-const formatViews = (views: number): string => {
-  if (views >= 1000000) {
-    return `${(views / 1000000).toFixed(1)}M`;
+const formatViews = (views?: number | null): string => {
+  const safe = Number.isFinite(views) ? Math.max(0, Number(views)) : 0;
+  if (safe >= 1000000) {
+    return `${(safe / 1000000).toFixed(1)}M`;
   }
-  if (views >= 1000) {
-    return `${(views / 1000).toFixed(1)}K`;
+  if (safe >= 1000) {
+    return `${(safe / 1000).toFixed(1)}K`;
   }
-  return views.toString();
+  return safe.toString();
 };
 
 const formatDuration = (seconds: number = 0): string => {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 };
 
@@ -101,7 +103,7 @@ function VideoCardComponent({
           });
           if (!cancelled) setThumbnailUrl(generated || getPlaceholderImage('video'));
         } catch (error) {
-          console.error('[VideoCard] Failed to generate thumbnail:', error);
+          if (__DEV__) console.error('[VideoCard] Failed to generate thumbnail:', error);
           if (!cancelled) setThumbnailUrl(getPlaceholderImage('video'));
         } finally {
           if (!cancelled) setIsLoadingThumbnail(false);
@@ -127,7 +129,7 @@ function VideoCardComponent({
     }
   }, [reduceMotion, scale, pressed]);
 
-  const isLive = video.videoUrl?.includes(".m3u8") || video.videoUrl?.includes("live");
+  const isLive = Boolean(video.isLive || video.videoUrl?.includes(".m3u8"));
 
   const handlePressIn = useCallback(() => {
     triggerHaptic('light');

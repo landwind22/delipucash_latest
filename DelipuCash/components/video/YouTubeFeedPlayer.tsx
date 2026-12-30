@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -47,6 +48,31 @@ const YT_STATE_PAUSED = 2;
 const YT_STATE_BUFFERING = 3;
 
 const YOUTUBE_IFRAME_ORIGIN = 'https://www.youtube.com';
+const YOUTUBE_LOAD_TIMEOUT_MS = 12000;
+
+const ALLOWED_EMBED_HOSTS = [
+  'delipucash-latest.vercel.app',
+  'youtube.com',
+  'youtube-nocookie.com',
+  'googlevideo.com',
+  'ytimg.com',
+  'google.com',
+  'gstatic.com',
+] as const;
+
+export function isAllowedYouTubeNavigation(url: string): boolean {
+  if (!url || url === 'about:blank' || url === 'about:srcdoc') return true;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_EMBED_HOSTS.some(
+      (allowed) => host === allowed || host.endsWith(`.${allowed}`),
+    );
+  } catch {
+    return false;
+  }
+}
 
 type YouTubeCommand =
   | { type: 'play' }
@@ -131,14 +157,23 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     const webViewRef = useRef<WebView | null>(null);
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const [reloadKey, setReloadKey] = useState(0);
-    const [initialConfig] = useState(() => ({ autoplay, isMuted }));
+    const [initialConfig, setInitialConfig] = useState(() => ({ autoplay, isMuted }));
+    const latestConfigRef = useRef({ autoplay, isMuted });
     const isBridgeReadyRef = useRef(false);
+    const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingCommandsRef = useRef<YouTubeCommand[]>([]);
     const webDurationRef = useRef(0);
     const webCurrentTimeRef = useRef(0);
     const lastWebStateRef = useRef<number | null>(null);
     const prevMutedRef = useRef(isMuted);
     const iframeId = `${testID}-${videoId}-${reloadKey}`;
+
+    const clearLoadTimeout = useCallback(() => {
+      if (loadTimeoutRef.current) {
+        clearTimeout(loadTimeoutRef.current);
+        loadTimeoutRef.current = null;
+      }
+    }, []);
 
     const callbacksRef = useRef({
       onReady,
@@ -148,14 +183,33 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
       onEnded,
       onError,
     });
-    callbacksRef.current = {
-      onReady,
-      onPlayingChange,
-      onBufferingChange,
-      onProgress,
-      onEnded,
-      onError,
-    };
+    useEffect(() => {
+      callbacksRef.current = {
+        onReady,
+        onPlayingChange,
+        onBufferingChange,
+        onProgress,
+        onEnded,
+        onError,
+      };
+    }, [onReady, onPlayingChange, onBufferingChange, onProgress, onEnded, onError]);
+
+    useLayoutEffect(() => {
+      latestConfigRef.current = { autoplay, isMuted };
+    }, [autoplay, isMuted]);
+
+    useEffect(() => {
+      clearLoadTimeout();
+      loadTimeoutRef.current = setTimeout(() => {
+        loadTimeoutRef.current = null;
+        if (isBridgeReadyRef.current) return;
+        const cbs = callbacksRef.current;
+        cbs.onBufferingChange?.(false);
+        cbs.onPlayingChange?.(false);
+        cbs.onError?.(-101);
+      }, YOUTUBE_LOAD_TIMEOUT_MS);
+      return clearLoadTimeout;
+    }, [videoId, reloadKey, clearLoadTimeout]);
 
     const postWebMessages = useCallback((messages: string[]) => {
       const target = iframeRef.current?.contentWindow;
@@ -196,9 +250,11 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     }, [iframeId, postWebMessages]);
 
     const dispatchCommandRef = useRef(dispatchCommand);
-    dispatchCommandRef.current = dispatchCommand;
     const flushPendingCommandsRef = useRef(flushPendingCommands);
-    flushPendingCommandsRef.current = flushPendingCommands;
+    useEffect(() => {
+      dispatchCommandRef.current = dispatchCommand;
+      flushPendingCommandsRef.current = flushPendingCommands;
+    }, [dispatchCommand, flushPendingCommands]);
 
     useImperativeHandle(
       ref,
@@ -219,15 +275,18 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
           dispatchCommand({ type: 'setPlaybackRate', rate: safe });
         },
         reload: () => {
+          clearLoadTimeout();
           isBridgeReadyRef.current = false;
           pendingCommandsRef.current = [];
           webDurationRef.current = 0;
           webCurrentTimeRef.current = 0;
           lastWebStateRef.current = null;
+          prevMutedRef.current = latestConfigRef.current.isMuted;
+          setInitialConfig({ ...latestConfigRef.current });
           setReloadKey((k) => k + 1);
         },
       }),
-      [dispatchCommand],
+      [dispatchCommand, clearLoadTimeout],
     );
 
     const html = useMemo(
@@ -281,6 +340,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
 
         switch (msg.type) {
           case 'ready':
+            clearLoadTimeout();
             flushPendingCommands();
             cbs.onBufferingChange?.(false);
             cbs.onReady?.(msg.duration);
@@ -292,13 +352,14 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
             cbs.onProgress?.(msg.currentTime, msg.duration);
             break;
           case 'error':
+            clearLoadTimeout();
             cbs.onBufferingChange?.(false);
             cbs.onPlayingChange?.(false);
             cbs.onError?.(msg.code);
             break;
         }
       },
-      [flushPendingCommands, applyPlayerState],
+      [clearLoadTimeout, flushPendingCommands, applyPlayerState],
     );
 
     useEffect(() => {
@@ -325,6 +386,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
         const cbs = callbacksRef.current;
 
         if (msg.event === 'onReady') {
+          clearLoadTimeout();
           flushPendingCommandsRef.current();
           cbs.onBufferingChange?.(false);
           cbs.onReady?.(webDurationRef.current);
@@ -332,6 +394,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
         }
 
         if (msg.event === 'onError') {
+          clearLoadTimeout();
           const code = Number.isFinite(msg.info) ? Number(msg.info) : -1;
           cbs.onBufferingChange?.(false);
           cbs.onPlayingChange?.(false);
@@ -367,7 +430,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
       return () => {
         window.removeEventListener?.('message', handleWebMessage);
       };
-    }, [applyPlayerState]);
+    }, [applyPlayerState, clearLoadTimeout]);
 
     const handleWebIframeLoad = useCallback(() => {
       postWebMessages([
@@ -384,10 +447,10 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
       const embedUrl =
         `${YOUTUBE_IFRAME_ORIGIN}/embed/${encodeURIComponent(videoId)}` +
         `?enablejsapi=1&origin=${encodeURIComponent(webOrigin)}` +
-        `&playsinline=1&rel=0&controls=1&autoplay=${initialConfig.autoplay ? 1 : 0}&mute=${initialConfig.isMuted ? 1 : 0}` +
+        `&playsinline=1&rel=0&controls=0&autoplay=${initialConfig.autoplay ? 1 : 0}&mute=${initialConfig.isMuted ? 1 : 0}` +
         `${loop ? `&loop=1&playlist=${encodeURIComponent(videoId)}` : ''}`;
       return (
-        <View style={styles.container} testID={testID}>
+        <View style={styles.container} pointerEvents="none" testID={testID}>
           {React.createElement('iframe', {
             key: `${videoId}-${reloadKey}`,
             ref: iframeRef,
@@ -416,7 +479,8 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
           key={`${videoId}-${reloadKey}`}
           ref={webViewRef}
           source={{ html, baseUrl: YOUTUBE_EMBED_ORIGIN }}
-          originWhitelist={['https://*', 'http://*']}
+          originWhitelist={['*']}
+          onShouldStartLoadWithRequest={(req) => isAllowedYouTubeNavigation(req.url)}
           javaScriptEnabled
           domStorageEnabled
           allowsInlineMediaPlayback
@@ -433,10 +497,22 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
           overScrollMode="never"
           setSupportMultipleWindows={false}
           onMessage={handleMessage}
-          onError={() => onError?.(-1)}
-          onHttpError={() => onError?.(-2)}
-          onRenderProcessGone={() => onError?.(-3)}
-          onContentProcessDidTerminate={() => onError?.(-3)}
+          onError={() => {
+            clearLoadTimeout();
+            callbacksRef.current.onError?.(-1);
+          }}
+          onHttpError={() => {
+            clearLoadTimeout();
+            callbacksRef.current.onError?.(-2);
+          }}
+          onRenderProcessGone={() => {
+            clearLoadTimeout();
+            callbacksRef.current.onError?.(-3);
+          }}
+          onContentProcessDidTerminate={() => {
+            clearLoadTimeout();
+            callbacksRef.current.onError?.(-3);
+          }}
           style={styles.webView}
         />
       </View>

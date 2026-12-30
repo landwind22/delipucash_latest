@@ -16,7 +16,7 @@ import {
 import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
-  Extrapolate,
+  Extrapolation,
   interpolate,
   runOnJS,
   type SharedValue,
@@ -75,19 +75,12 @@ export const CollapsibleSearchBar = React.memo(
     // ANIMATED STYLES
     // ──────────────────────────────────────────────────────────────
 
-    // Input wrapper: fades out and shrinks as user scrolls
     const inputAnimStyle = useAnimatedStyle(() => ({
       opacity: interpolate(
         scrollProgress.value,
         [0, 0.7],
         [1, 0],
-        Extrapolate.CLAMP
-      ),
-      flex: interpolate(
-        scrollProgress.value,
-        [0, 1],
-        [1, 0],
-        Extrapolate.CLAMP
+        Extrapolation.CLAMP,
       ),
     }));
 
@@ -97,7 +90,7 @@ export const CollapsibleSearchBar = React.memo(
         scrollProgress.value,
         [0, 1],
         [SPACING.md, SPACING.sm],
-        Extrapolate.CLAMP
+        Extrapolation.CLAMP,
       ),
     }));
 
@@ -107,7 +100,7 @@ export const CollapsibleSearchBar = React.memo(
         scrollProgress.value,
         [0, 0.7],
         [query.length > 0 ? 1 : 0, 0],
-        Extrapolate.CLAMP
+        Extrapolation.CLAMP,
       ),
     }));
 
@@ -140,18 +133,14 @@ export const CollapsibleSearchBar = React.memo(
           paddingAnimStyle,
           { backgroundColor: pillBg },
         ]}
-        accessible
-        accessibilityRole="search"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityHint="Tap to search videos"
       >
         {/* Search icon — always visible */}
         <Pressable
           onPress={handlePress}
           style={styles.iconButton}
           accessibilityRole="button"
-          accessibilityLabel="Search"
-          hitSlop={6}
+          accessibilityLabel={accessibilityLabel}
+          accessibilityHint="Tap to search videos"
         >
           <Search
             size={18}
@@ -161,40 +150,36 @@ export const CollapsibleSearchBar = React.memo(
         </Pressable>
 
         {/* Input area — fades on scroll */}
-        <Animated.View
-          style={[styles.inputWrapper, inputAnimStyle]}
-          pointerEvents={isCollapsed ? 'none' : 'auto'}
-        >
-          <Pressable
-            style={styles.inputPressable}
-            onPress={handlePress}
-            accessibilityRole="search"
-            accessibilityLabel="Search input"
-            accessibilityHint="Open search"
-          >
-            <Text
-              style={[
-                styles.inputText,
-                { color: query ? colors.text : withAlpha(colors.text, 0.5) },
-              ]}
-              numberOfLines={1}
+        {!isCollapsed && (
+          <Animated.View style={[styles.inputWrapper, inputAnimStyle]}>
+            <Pressable
+              style={styles.inputPressable}
+              onPress={handlePress}
+              accessibilityRole="search"
+              accessibilityLabel={accessibilityLabel}
+              accessibilityHint="Open search"
             >
-              {query || placeholder}
-            </Text>
-          </Pressable>
-        </Animated.View>
+              <Text
+                style={[
+                  styles.inputText,
+                  { color: query ? colors.text : withAlpha(colors.text, 0.5) },
+                ]}
+                numberOfLines={1}
+              >
+                {query || placeholder}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        )}
 
         {/* Clear button — visible when query exists and expanded */}
-        {query.length > 0 && (
-          <Animated.View
-            style={[styles.clearButton, clearAnimStyle]}
-            pointerEvents={isCollapsed ? 'none' : 'auto'}
-          >
+        {query.length > 0 && !isCollapsed && (
+          <Animated.View style={[styles.clearButton, clearAnimStyle]}>
             <Pressable
               onPress={handleClear}
+              style={styles.clearPressable}
               accessibilityRole="button"
               accessibilityLabel="Clear search"
-              hitSlop={8}
             >
               <X
                 size={16}
@@ -234,6 +219,7 @@ const styles = StyleSheet.create({
   },
 
   inputWrapper: {
+    flex: 1,
     justifyContent: 'center',
     overflow: 'hidden',
   },
@@ -241,6 +227,7 @@ const styles = StyleSheet.create({
   inputPressable: {
     flex: 1,
     justifyContent: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
   },
 
   inputText: {
@@ -253,5 +240,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     width: COMPONENT_SIZE.touchTarget,
     height: COMPONENT_SIZE.touchTarget,
+  },
+
+  clearPressable: {
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
 });

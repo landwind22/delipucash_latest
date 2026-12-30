@@ -618,13 +618,13 @@ describe('major screens hardening', () => {
   });
 
   describe('computeSideActionsLayout', () => {
-    it('reserves the 36dp seek hit area and preserves top clearance across compact and tall heights', () => {
+    it('reserves the 48dp seek hit area and preserves top clearance across compact and tall heights', () => {
       const tight = computeSideActionsLayout(424, 68, true);
-      expect(tight.bottom).toBeGreaterThanOrEqual(68 + 36);
+      expect(tight.bottom).toBeGreaterThanOrEqual(68 + 48);
       expect(424 - tight.bottom - (66 + 229 + 5 * tight.gap)).toBeGreaterThanOrEqual(12);
 
       const compact = computeSideActionsLayout(460, 68, true);
-      expect(compact.bottom).toBeGreaterThanOrEqual(68 + 36);
+      expect(compact.bottom).toBeGreaterThanOrEqual(68 + 48);
       expect(460 - compact.bottom - (66 + 229 + 5 * compact.gap)).toBeGreaterThanOrEqual(12);
 
       const tall = computeSideActionsLayout(740, 68, true);
