@@ -1413,6 +1413,31 @@ function getRefreshReplayGraceMs() {
   return Math.max(0, Math.min(MAX_REFRESH_REPLAY_GRACE_MS, Math.floor(parsed)));
 }
 
+async function revokeTokenFamily(tokenFamily, now = new Date()) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.loginSession.updateMany({
+            where: { tokenFamily },
+            data: {
+              isActive: false,
+              refreshTokenHash: null,
+              refreshTokenExpiresAt: null,
+              logoutTime: now,
+            },
+          });
+        },
+        { isolationLevel: 'Serializable' },
+      );
+      return;
+    } catch (err) {
+      if (err?.code === 'P2034' && attempt < 2) continue;
+      throw err;
+    }
+  }
+}
+
 export const refreshAccessToken = async (req, res) => {
   const { refreshToken } = req.body || {};
   if (!refreshToken || typeof refreshToken !== 'string') {
@@ -1501,7 +1526,7 @@ export const refreshAccessToken = async (req, res) => {
           }
 
           return rotated;
-        });
+        }, { isolationLevel: 'Serializable' });
 
         logger.info({ tokenFamily: staleSession.tokenFamily }, 'refresh_token_grace_recovered');
         return res.status(200).json({
@@ -1517,7 +1542,7 @@ export const refreshAccessToken = async (req, res) => {
           });
           return res.status(401).json({ success: false, message: 'Account unavailable' });
         }
-        if (!(err instanceof GraceRejectedError)) {
+        if (!(err instanceof GraceRejectedError) && err?.code !== 'P2034') {
           throw err;
         }
       }
@@ -1525,15 +1550,7 @@ export const refreshAccessToken = async (req, res) => {
 
     if (staleSession?.tokenFamily) {
       logger.warn({ tokenFamily: staleSession.tokenFamily }, 'refresh_token_reuse_detected');
-      await prisma.loginSession.updateMany({
-        where: { tokenFamily: staleSession.tokenFamily },
-        data: {
-          isActive: false,
-          refreshTokenHash: null,
-          refreshTokenExpiresAt: null,
-          logoutTime: now,
-        },
-      });
+      await revokeTokenFamily(staleSession.tokenFamily, now);
     }
 
     return res.status(401).json({ success: false, message: 'Invalid refresh token' });
@@ -1572,18 +1589,10 @@ export const refreshAccessToken = async (req, res) => {
       refreshToken: newRefreshToken,
     });
   } catch (err) {
-    if (err.statusCode === 401) {
+    if (err.statusCode === 401 || err?.code === 'P2034') {
       if (session.tokenFamily) {
         logger.warn({ tokenFamily: session.tokenFamily }, 'refresh_rotation_race_revoked');
-        await prisma.loginSession.updateMany({
-          where: { tokenFamily: session.tokenFamily },
-          data: {
-            isActive: false,
-            refreshTokenHash: null,
-            refreshTokenExpiresAt: null,
-            logoutTime: now,
-          },
-        });
+        await revokeTokenFamily(session.tokenFamily, now);
       }
       return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }

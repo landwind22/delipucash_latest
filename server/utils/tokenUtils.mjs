@@ -72,7 +72,7 @@ export async function rotateSessionInTx(
         isActive: false,
         id: { not: prev.id },
         refreshTokenHash: { not: null },
-        refreshTokenExpiresAt: { gt: now },
+        refreshTokenExpiresAt: { gt: new Date(0) },
       },
       data: { refreshTokenExpiresAt: new Date(0) },
     });
@@ -117,19 +117,22 @@ export async function rotateSessionInTx(
 
 export async function issueTokenPair(userId, req, existingSessionId) {
   if (existingSessionId) {
-    return prisma.$transaction(async (tx) => {
-      const prev = await tx.loginSession.findUnique({
-        where: { id: existingSessionId },
-        select: { id: true, userId: true, tokenFamily: true, isActive: true, refreshTokenHash: true },
-      });
-      const rotated = await rotateSessionInTx(tx, prev, req);
-      if (!rotated) {
-        const err = new Error('Refresh token already rotated or revoked');
-        err.statusCode = 401;
-        throw err;
-      }
-      return rotated;
-    });
+    return prisma.$transaction(
+      async (tx) => {
+        const prev = await tx.loginSession.findUnique({
+          where: { id: existingSessionId },
+          select: { id: true, userId: true, tokenFamily: true, isActive: true, refreshTokenHash: true },
+        });
+        const rotated = await rotateSessionInTx(tx, prev, req);
+        if (!rotated) {
+          const err = new Error('Refresh token already rotated or revoked');
+          err.statusCode = 401;
+          throw err;
+        }
+        return rotated;
+      },
+      { isolationLevel: 'Serializable' },
+    );
   }
 
   const sessionId = crypto.randomUUID();
