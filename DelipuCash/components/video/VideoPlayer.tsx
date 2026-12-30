@@ -86,6 +86,9 @@ import { ProgressBar } from '../ui/ProgressBar';
 
 // Control visibility timeout (ms)
 const CONTROLS_HIDE_DELAY = 3000;
+const YOUTUBE_PORTRAIT_MIN_HEIGHT = 420;
+const YOUTUBE_TOP_CLEARANCE = 60;
+const YOUTUBE_BOTTOM_CLEARANCE = 210;
 
 // Skip duration in seconds
 const SKIP_DURATION = 10;
@@ -1211,7 +1214,22 @@ function VideoPlayerComponent({
             accessibilityLabel="Video canvas. Tap to toggle playback controls"
           >
             {isYouTube && youtubeVideoId ? (
-              <View style={{ width: screenWidth, height: screenHeight }}>
+              <View
+                testID="modal-youtube-container"
+                style={
+                  !isFullscreen &&
+                  screenHeight >= screenWidth &&
+                  screenHeight - insets.top - insets.bottom >= YOUTUBE_PORTRAIT_MIN_HEIGHT
+                    ? {
+                        position: 'absolute',
+                        top: insets.top + YOUTUBE_TOP_CLEARANCE,
+                        bottom: insets.bottom + YOUTUBE_BOTTOM_CLEARANCE,
+                        left: insets.left,
+                        right: insets.right,
+                      }
+                    : { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }
+                }
+              >
                 <YouTubeFeedPlayer
                   ref={youtubePlayerRef}
                   videoId={youtubeVideoId}

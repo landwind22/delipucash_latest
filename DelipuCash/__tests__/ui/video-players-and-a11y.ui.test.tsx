@@ -9,6 +9,7 @@ import { EnhancedMiniPlayer } from '@/components/video/EnhancedMiniPlayer';
 import { CreatorAvatarButton } from '@/components/video/CreatorAvatarButton';
 import { VideoFeedItem } from '@/components/video/VideoFeedItem';
 import { VideoPlayer } from '@/components/video/VideoPlayer';
+import { FloatingActionButton } from '@/components/ui/FloatingActionButton';
 import VideoSubscriptionScreen from '@/app/video-subscription';
 import { useVideoFeedStore } from '@/store/VideoFeedStore';
 import {
@@ -335,6 +336,49 @@ describe('VideoFeedItem player isolation and a11y', () => {
     expect(screen.getByRole('button', { name: 'Unmute video' })).toBeOnTheScreen();
   });
 
+  it('invokes onComment and onExpand from sideActions Pressables and hides More options on ads', () => {
+    const onComment = jest.fn();
+    const onExpand = jest.fn();
+    const { rerender } = renderWithProviders(
+      <VideoFeedItem
+        video={sampleVideo}
+        index={0}
+        itemWidth={390}
+        itemHeight={700}
+        isActive
+        isMuted
+        onLike={jest.fn()}
+        onComment={onComment}
+        onShare={jest.fn()}
+        onBookmark={jest.fn()}
+        onExpand={onExpand}
+      />,
+    );
+
+    fireEvent.press(screen.getByRole('button', { name: /Comment on video/i }));
+    expect(onComment).toHaveBeenCalledWith(expect.objectContaining({ id: sampleVideo.id }));
+
+    fireEvent.press(screen.getByRole('button', { name: 'More options' }));
+    expect(onExpand).toHaveBeenCalledWith(expect.objectContaining({ id: sampleVideo.id }));
+
+    rerender(
+      <VideoFeedItem
+        video={{ ...sampleVideo, id: 'ad-1', isSponsored: true, sponsorName: 'Acme' }}
+        index={0}
+        itemWidth={390}
+        itemHeight={700}
+        isActive
+        isMuted
+        onLike={jest.fn()}
+        onComment={onComment}
+        onShare={jest.fn()}
+        onBookmark={jest.fn()}
+        onExpand={onExpand}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+  });
+
   it('skips follow-status query on sponsored videos', () => {
     renderWithProviders(
       <VideoFeedItem
@@ -530,5 +574,65 @@ describe('VideoSubscriptionScreen auto-expand gating', () => {
     });
     rerender(<VideoSubscriptionScreen />);
     expect(mockExpandPremium).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('VideoPlayer portrait YouTube insets and FloatingActionButton contrast', () => {
+  it('insets modal YouTube container in portrait only and fills bounds in landscape', () => {
+    const origWindow = RN.Dimensions.get('window');
+    try {
+      RN.Dimensions.set({ window: { ...origWindow, width: 390, height: 844 } });
+      const portrait = renderWithProviders(
+        <VideoPlayer
+          videoSource={sampleVideo.videoUrl}
+          videoDetails={sampleVideo}
+          onClose={jest.fn()}
+          autoPlay={false}
+        />,
+      );
+      const portraitStyle = screen.getByTestId('modal-youtube-container').props.style;
+      expect(portraitStyle.position).toBe('absolute');
+      expect(portraitStyle.top).toBeGreaterThanOrEqual(60);
+      expect(portraitStyle.bottom).toBeGreaterThanOrEqual(210);
+      portrait.unmount();
+
+      RN.Dimensions.set({ window: { ...origWindow, width: 1024, height: 768 } });
+      renderWithProviders(
+        <VideoPlayer
+          videoSource={sampleVideo.videoUrl}
+          videoDetails={sampleVideo}
+          onClose={jest.fn()}
+          autoPlay={false}
+        />,
+      );
+      expect(screen.getByTestId('modal-youtube-container').props.style).toEqual({
+        position: 'absolute',
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+      });
+    } finally {
+      RN.Dimensions.set({ window: origWindow });
+    }
+  });
+
+  it('applies labelColor on colored FloatingActionButton pills', () => {
+    renderWithProviders(
+      <FloatingActionButton
+        defaultExpanded
+        actions={[
+          {
+            icon: <RN.View />,
+            label: 'Record',
+            onPress: jest.fn(),
+            color: '#FBBF24',
+            labelColor: '#111827',
+          },
+        ]}
+      />,
+    );
+    const label = screen.getByText('Record');
+    expect(RN.StyleSheet.flatten(label.props.style)?.color).toBe('#111827');
   });
 });
