@@ -192,10 +192,12 @@ export interface VideoFeedActions {
   
   // Engagement
   toggleLike: (videoId: string) => boolean; // Returns new state
+  setVideoLiked: (videoId: string, liked: boolean) => void;
   toggleBookmark: (videoId: string) => boolean;
+  setVideoBookmarked: (videoId: string, bookmarked: boolean) => void;
   addToWatchHistory: (videoId: string) => void;
   
-  // Lifecycle management (Industry Standard: TikTok/YouTube pattern)
+  // Lifecycle management
   pauseAllPlayback: () => void; // Called when screen loses focus or app backgrounds
   resumePlayback: () => void; // Called when screen regains focus or app foregrounds
   setScreenFocused: (focused: boolean) => void; // Track screen focus state
@@ -220,6 +222,28 @@ export interface VideoFeedActions {
 }
 
 let _doubleTapResetTimer: ReturnType<typeof setTimeout> | null = null;
+let _resetBeforeHydration = false;
+const _pendingLikes = new Map<string, number>();
+const _pendingBookmarks = new Map<string, number>();
+
+export function beginEngagementMutation(kind: 'like' | 'bookmark', videoId: string): number {
+  const map = kind === 'like' ? _pendingLikes : _pendingBookmarks;
+  const next = (map.get(videoId) ?? 0) + 1;
+  map.set(videoId, next);
+  return next;
+}
+
+export function endEngagementMutation(kind: 'like' | 'bookmark', videoId: string): number {
+  const map = kind === 'like' ? _pendingLikes : _pendingBookmarks;
+  const next = Math.max(0, (map.get(videoId) ?? 0) - 1);
+  if (next === 0) map.delete(videoId);
+  else map.set(videoId, next);
+  return next;
+}
+
+export function getEngagementMutationCount(kind: 'like' | 'bookmark', videoId: string): number {
+  return (kind === 'like' ? _pendingLikes : _pendingBookmarks).get(videoId) ?? 0;
+}
 
 // ============================================================================
 // INITIAL STATE
@@ -260,35 +284,67 @@ const initialUI: FeedUIState = {
   fullPlayerVideoId: null,
 };
 
-const initialFeedCursors: Record<FeedTab, FeedCursor> = {
-  'for-you': { page: 1, lastFetchedAt: 0 },
-  following: { page: 1, lastFetchedAt: 0 },
-  trending: { page: 1, lastFetchedAt: 0 },
-  live: { page: 1, lastFetchedAt: 0 },
-};
-
-const initialState: VideoFeedState = {
+const createInitialState = (): VideoFeedState => ({
   feedMode: 'vertical',
   activeTab: 'for-you',
-  feedCursors: initialFeedCursors,
+  feedCursors: {
+    'for-you': { page: 1, lastFetchedAt: 0 },
+    following: { page: 1, lastFetchedAt: 0 },
+    trending: { page: 1, lastFetchedAt: 0 },
+    live: { page: 1, lastFetchedAt: 0 },
+  },
   videos: [],
   videoMap: new Map(),
-  activeVideo: initialActiveVideo,
+  activeVideo: { ...initialActiveVideo },
   visibleVideos: [],
   viewableIndices: [],
-  gesture: initialGesture,
-  preload: initialPreload,
-  ui: initialUI,
+  gesture: { ...initialGesture },
+  preload: { preloadedIds: [], loadingIds: [], failedIds: [] },
+  ui: { ...initialUI },
   likedVideoIds: new Set(),
   bookmarkedVideoIds: new Set(),
-  // Lifecycle state - Industry standard: videos should only play when screen is focused AND app is active
   isScreenFocused: true,
   isAppActive: true,
   previousPlayerStatus: null,
   isExternalOverlayVisible: false,
   watchedVideoIds: [],
   seenVideoIds: new Set<string>(),
-};
+});
+
+function seedEngagementSets(
+  videos: Video[],
+  liked: Set<string>,
+  bookmarked: Set<string>,
+): { likedVideoIds: Set<string>; bookmarkedVideoIds: Set<string>; changed: boolean } {
+  const nextLiked = new Set(liked);
+  const nextBookmarked = new Set(bookmarked);
+  let changed = false;
+  for (const v of videos) {
+    if (typeof v.isLiked === 'boolean' && !_pendingLikes.has(v.id)) {
+      if (v.isLiked && !nextLiked.has(v.id)) {
+        nextLiked.add(v.id);
+        changed = true;
+      } else if (!v.isLiked && nextLiked.has(v.id)) {
+        nextLiked.delete(v.id);
+        changed = true;
+      }
+    }
+    if (typeof v.isBookmarked === 'boolean' && !_pendingBookmarks.has(v.id)) {
+      if (v.isBookmarked && !nextBookmarked.has(v.id)) {
+        nextBookmarked.add(v.id);
+        changed = true;
+      } else if (!v.isBookmarked && nextBookmarked.has(v.id)) {
+        nextBookmarked.delete(v.id);
+        changed = true;
+      }
+    }
+  }
+  return {
+    likedVideoIds: changed ? nextLiked : liked,
+    bookmarkedVideoIds: changed ? nextBookmarked : bookmarked,
+    changed,
+  };
+}
 
 // ============================================================================
 // STORE
@@ -298,7 +354,7 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
   devtools(
   persist(
   subscribeWithSelector((set, get) => ({
-    ...initialState,
+    ...createInitialState(),
 
     // ========================================================================
     // FEED CONFIGURATION
@@ -324,12 +380,9 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
 
     setVideos: (videos) => {
       const videoMap = new Map(videos.map((v) => [v.id, v]));
-      // Preserve preload bookkeeping for videos still present, only pruning ids
-      // that left the feed. Previously this reset preload on EVERY call, and the
-      // blended For-You list changes identity often (watch count, ad spacing),
-      // which effectively disabled preloading by clearing it each re-render.
-      const { preload } = get();
+      const { preload, likedVideoIds, bookmarkedVideoIds } = get();
       const keep = (id: string) => videoMap.has(id);
+      const seeded = seedEngagementSets(videos, likedVideoIds, bookmarkedVideoIds);
       set({
         videos,
         videoMap,
@@ -338,26 +391,48 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
           loadingIds: preload.loadingIds.filter(keep),
           failedIds: preload.failedIds.filter(keep),
         },
+        ...(seeded.changed
+          ? {
+              likedVideoIds: seeded.likedVideoIds,
+              bookmarkedVideoIds: seeded.bookmarkedVideoIds,
+            }
+          : {}),
       });
     },
 
     appendVideos: (newVideos) => {
-      const { videos, videoMap } = get();
+      const { videos, videoMap, likedVideoIds, bookmarkedVideoIds } = get();
       const updatedVideos = [...videos, ...newVideos];
-      newVideos.forEach((v) => videoMap.set(v.id, v));
+      const nextMap = new Map(videoMap);
+      newVideos.forEach((v) => nextMap.set(v.id, v));
+      const seeded = seedEngagementSets(newVideos, likedVideoIds, bookmarkedVideoIds);
       set({
         videos: updatedVideos,
-        videoMap: new Map(videoMap),
+        videoMap: nextMap,
+        ...(seeded.changed
+          ? {
+              likedVideoIds: seeded.likedVideoIds,
+              bookmarkedVideoIds: seeded.bookmarkedVideoIds,
+            }
+          : {}),
       });
     },
 
     prependVideos: (newVideos) => {
-      const { videos, videoMap } = get();
+      const { videos, videoMap, likedVideoIds, bookmarkedVideoIds } = get();
       const updatedVideos = [...newVideos, ...videos];
-      newVideos.forEach((v) => videoMap.set(v.id, v));
+      const nextMap = new Map(videoMap);
+      newVideos.forEach((v) => nextMap.set(v.id, v));
+      const seeded = seedEngagementSets(newVideos, likedVideoIds, bookmarkedVideoIds);
       set({
         videos: updatedVideos,
-        videoMap: new Map(videoMap),
+        videoMap: nextMap,
+        ...(seeded.changed
+          ? {
+              likedVideoIds: seeded.likedVideoIds,
+              bookmarkedVideoIds: seeded.bookmarkedVideoIds,
+            }
+          : {}),
       });
     },
 
@@ -367,11 +442,12 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
       if (!video) return;
 
       const updatedVideo = { ...video, ...updates };
-      videoMap.set(videoId, updatedVideo);
+      const nextMap = new Map(videoMap);
+      nextMap.set(videoId, updatedVideo);
 
       set({
         videos: videos.map((v) => (v.id === videoId ? updatedVideo : v)),
-        videoMap: new Map(videoMap),
+        videoMap: nextMap,
       });
     },
 
@@ -419,7 +495,7 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
         activeVideo: {
           ...state.activeVideo,
           status,
-          error: error ?? state.activeVideo.error,
+          error: status === 'error' ? (error ?? state.activeVideo.error) : undefined,
         },
       }));
     },
@@ -600,8 +676,11 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
       set((state) => ({
         preload: {
           ...state.preload,
-          preloadedIds: [...state.preload.preloadedIds, videoId],
+          preloadedIds: state.preload.preloadedIds.includes(videoId)
+            ? state.preload.preloadedIds
+            : [...state.preload.preloadedIds, videoId],
           loadingIds: state.preload.loadingIds.filter((id) => id !== videoId),
+          failedIds: state.preload.failedIds.filter((id) => id !== videoId),
         },
       }));
     },
@@ -610,7 +689,9 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
       set((state) => ({
         preload: {
           ...state.preload,
-          failedIds: [...state.preload.failedIds, videoId],
+          failedIds: state.preload.failedIds.includes(videoId)
+            ? state.preload.failedIds
+            : [...state.preload.failedIds, videoId],
           loadingIds: state.preload.loadingIds.filter((id) => id !== videoId),
         },
       }));
@@ -761,48 +842,74 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
     // ========================================================================
 
     toggleLike: (videoId) => {
-      const { likedVideoIds, videoMap, videos } = get();
-      const newLikedIds = new Set(likedVideoIds);
-      const isNowLiked = !likedVideoIds.has(videoId);
+      const isNowLiked = !get().likedVideoIds.has(videoId);
+      get().setVideoLiked(videoId, isNowLiked);
+      return isNowLiked;
+    },
 
-      if (isNowLiked) {
+    setVideoLiked: (videoId, liked) => {
+      const { likedVideoIds, videoMap, videos } = get();
+      const wasLiked = likedVideoIds.has(videoId);
+      if (wasLiked === liked) return;
+
+      const newLikedIds = new Set(likedVideoIds);
+      if (liked) {
         newLikedIds.add(videoId);
       } else {
         newLikedIds.delete(videoId);
       }
 
-      // Optimistic update of like count
       const video = videoMap.get(videoId);
       if (video) {
-        const likeDelta = isNowLiked ? 1 : -1;
-        const updatedVideo = { ...video, likes: (video.likes || 0) + likeDelta };
-        videoMap.set(videoId, updatedVideo);
+        const likeDelta = liked ? 1 : -1;
+        const updatedVideo = {
+          ...video,
+          likes: Math.max(0, (video.likes || 0) + likeDelta),
+          isLiked: liked,
+        };
+        const nextMap = new Map(videoMap);
+        nextMap.set(videoId, updatedVideo);
 
         set({
           likedVideoIds: newLikedIds,
           videos: videos.map((v) => (v.id === videoId ? updatedVideo : v)),
-          videoMap: new Map(videoMap),
+          videoMap: nextMap,
         });
       } else {
         set({ likedVideoIds: newLikedIds });
       }
-
-      return isNowLiked;
     },
 
     toggleBookmark: (videoId) => {
-      const { bookmarkedVideoIds } = get();
-      const newBookmarkedIds = new Set(bookmarkedVideoIds);
-      const isNowBookmarked = !bookmarkedVideoIds.has(videoId);
+      const isNowBookmarked = !get().bookmarkedVideoIds.has(videoId);
+      get().setVideoBookmarked(videoId, isNowBookmarked);
+      return isNowBookmarked;
+    },
 
-      if (isNowBookmarked) {
+    setVideoBookmarked: (videoId, bookmarked) => {
+      const { bookmarkedVideoIds, videoMap, videos } = get();
+      if (bookmarkedVideoIds.has(videoId) === bookmarked) return;
+
+      const newBookmarkedIds = new Set(bookmarkedVideoIds);
+      if (bookmarked) {
         newBookmarkedIds.add(videoId);
       } else {
         newBookmarkedIds.delete(videoId);
       }
 
-      set({ bookmarkedVideoIds: newBookmarkedIds });
-      return isNowBookmarked;
+      const video = videoMap.get(videoId);
+      if (video) {
+        const updatedVideo = { ...video, isBookmarked: bookmarked };
+        const nextMap = new Map(videoMap);
+        nextMap.set(videoId, updatedVideo);
+        set({
+          bookmarkedVideoIds: newBookmarkedIds,
+          videos: videos.map((v) => (v.id === videoId ? updatedVideo : v)),
+          videoMap: nextMap,
+        });
+      } else {
+        set({ bookmarkedVideoIds: newBookmarkedIds });
+      }
     },
 
     addToWatchHistory: (videoId) => {
@@ -989,12 +1096,18 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
         clearTimeout(_doubleTapResetTimer);
         _doubleTapResetTimer = null;
       }
-      set(initialState);
+      _resetBeforeHydration = true;
+      _pendingLikes.clear();
+      _pendingBookmarks.clear();
+      set(createInitialState());
     },
   })),
   {
     name: 'video-feed-store',
+    version: 1,
     storage: createJSONStorage(() => AsyncStorage),
+    merge: (persistedState, currentState) =>
+      _resetBeforeHydration ? currentState : { ...currentState, ...(persistedState as object) },
     partialize: (state) => ({
       activeTab: state.activeTab,
       feedMode: state.feedMode,

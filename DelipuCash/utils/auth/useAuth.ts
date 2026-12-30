@@ -213,15 +213,18 @@ export const useAuth = (): UseAuthResult => {
       () => useQuizStore.getState().clearAttemptHistory(),
       () => useInstantRewardStore.getState().resetForUser(null),
       () => useVideoFeedStore.getState().reset(),
+      () => { Promise.resolve(useVideoFeedStore.persist?.clearStorage?.()).catch(() => {}); },
       () => useSurveyAttemptStore.getState().reset(),
       () => useSurveyBuilderStore.getState().resetBuilder(),
       () => useSurveyResponseStore.getState().reset(),
       () => useSurveyUIStore.getState().reset(),
       () => useSurveyResponseUIStore.getState().reset(),
       () => useHiddenContentStore.getState().reset(),
+      () => { Promise.resolve(useHiddenContentStore.persist?.clearStorage?.()).catch(() => {}); },
       () => usePaymentFlowStore.getState().reset(),
       () => useQuestionAnswerStore.getState().reset(),
       () => useVideoStore.getState().reset(),
+      () => { Promise.resolve(useVideoStore.persist?.clearStorage?.()).catch(() => {}); },
     ];
     for (const resetStore of resetStores) {
       try {

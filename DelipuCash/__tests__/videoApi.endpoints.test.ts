@@ -18,6 +18,11 @@ const mockAuthState: { token: string | null; userId: string | null } = {
   token: 'test-token',
   userId: 'u1',
 };
+const mockSetAuth = jest.fn((next: { token: string; user: { id: string } } | null) => {
+  mockAuthState.token = next?.token ?? null;
+  mockAuthState.userId = next?.user?.id ?? null;
+});
+const mockSilentRefresh = jest.fn();
 
 jest.mock('@/utils/auth/store', () => ({
   useAuthStore: {
@@ -25,8 +30,14 @@ jest.mock('@/utils/auth/store', () => ({
       auth: mockAuthState.token
         ? { token: mockAuthState.token, user: { id: mockAuthState.userId } }
         : null,
+      setAuth: mockSetAuth,
     }),
   },
+}));
+
+jest.mock('@/services/tokenRefresh', () => ({
+  isTokenExpiredResponse: (status: number) => status === 401,
+  silentRefresh: (...args: unknown[]) => mockSilentRefresh(...args),
 }));
 
 // videoApi reads the telemetry session id for the view/completion dedup body.
@@ -63,6 +74,8 @@ const video = (over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   mockAuthState.token = 'test-token';
   mockAuthState.userId = 'u1';
+  mockSetAuth.mockClear();
+  mockSilentRefresh.mockReset();
   global.fetch = jest.fn().mockResolvedValue(resp({}));
 });
 
@@ -266,9 +279,11 @@ describe('follow / block error handling', () => {
     await expect(videoApi.followCreator('c1')).resolves.toMatchObject({ success: false });
   });
 
-  it('getFollowStatus tolerates a non-JSON body and returns a safe fallback', async () => {
+  it('getFollowStatus treats a non-JSON HTTP 200 body as success:false with safe fallback', async () => {
     fetchMock().mockResolvedValueOnce(resp(undefined, { ok: true, status: 200, raw: 'not json' }));
     const r = await videoApi.getFollowStatus('c1');
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/invalid/i);
     expect(r.data).toEqual({ isFollowing: false, notificationsEnabled: false });
   });
 
@@ -307,5 +322,103 @@ describe('getAll → getPlayableVideos', () => {
     expect(r.success).toBe(true);
     expect(r.data.map((v) => v.id)).toEqual(['ok']); // unplayable filtered out
     expect(r.data[0].videoUrl).toMatch(/^https?:\/\/.+\/uploads\/a\.mp4$/);
+  });
+});
+
+describe('Phase 1 videoApi hardening', () => {
+  it('refreshes an expired token on 401 and retries once with the new Bearer token', async () => {
+    mockSilentRefresh.mockResolvedValueOnce({ token: 'fresh-token', user: { id: 'u1' } });
+    fetchMock()
+      .mockResolvedValueOnce(resp({ message: 'Token expired' }, { ok: false, status: 401 }))
+      .mockResolvedValueOnce(resp({ data: video({ id: 'v1' }) }));
+
+    const r = await videoApi.getById('v1');
+
+    expect(mockSilentRefresh).toHaveBeenCalledTimes(1);
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+    expect(lastAuthHeader()).toBe('Bearer fresh-token');
+    expect(r.success).toBe(true);
+    expect(r.data.id).toBe('v1');
+  });
+
+  it('clears auth on 403 INVALID_TOKEN', async () => {
+    fetchMock().mockResolvedValueOnce(
+      resp({ message: 'Invalid token', code: 'INVALID_TOKEN' }, { ok: false, status: 403 }),
+    );
+    const r = await videoApi.delete('v1');
+    expect(r.success).toBe(false);
+    expect(mockSetAuth).toHaveBeenCalledWith(null);
+  });
+
+  it('aborts stalled requests after timeout and returns success:false', async () => {
+    jest.useFakeTimers();
+    try {
+      fetchMock().mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('The operation was aborted.');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          }),
+      );
+      const promise = videoApi.delete('v1');
+      jest.advanceTimersByTime(15_000);
+      const r = await promise;
+      expect(r.success).toBe(false);
+      expect(r.error).toMatch(/abort/i);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('unwraps startLivestream { success, data: { sessionId, streamKey } } envelope', async () => {
+    fetchMock().mockResolvedValueOnce(
+      resp({
+        success: true,
+        data: {
+          sessionId: 'sess-123',
+          streamKey: 'key-123',
+          maxDuration: 300,
+          maxDurationFormatted: '5 minutes',
+          hasVideoPremium: false,
+          streamer: { id: 'u1', name: 'Test User' },
+          title: 'Live',
+          description: '',
+          startedAt: '2026-12-30T00:00:00.000Z',
+        },
+      }),
+    );
+
+    const r = await videoApi.startLivestream({ title: 'Live', type: 'livestream' });
+    expect(r.success).toBe(true);
+    expect(r.data.sessionId).toBe('sess-123');
+    expect(r.data.streamKey).toBe('key-123');
+  });
+
+  it.each([
+    ['getUserLimits', () => videoApi.getUserLimits('u1'), '/api/videos/limits/u1'],
+    ['validateUpload', () => videoApi.validateUpload({ userId: 'u1', fileSize: 1024 }), '/api/videos/validate-upload'],
+    ['validateSession', () => videoApi.validateSession({ userId: 'u1', sessionType: 'recording' }), '/api/videos/validate-session'],
+  ])('attaches Bearer auth header on %s', async (_label, call, urlPart) => {
+    fetchMock().mockResolvedValueOnce(resp({ valid: true }));
+    await call();
+    expect(lastAuthHeader()).toBe('Bearer test-token');
+    expect(lastUrl()).toContain(urlPart);
+  });
+
+  it('share returns success:false and shared:false on HTTP error', async () => {
+    fetchMock().mockResolvedValueOnce(resp({ message: 'Server error' }, { ok: false, status: 500 }));
+    const r = await videoApi.share('v1', 'whatsapp');
+    expect(r.success).toBe(false);
+    expect(r.data).toEqual({ shared: false, platform: 'whatsapp' });
+  });
+
+  it('rejects HTTP 200 non-JSON HTML responses in fetchJson', async () => {
+    fetchMock().mockResolvedValueOnce(resp(undefined, { ok: true, status: 200, raw: '<html>Proxy</html>' }));
+    const r = await videoApi.startLivestream({ title: 'Live', type: 'livestream' });
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/invalid/i);
   });
 });

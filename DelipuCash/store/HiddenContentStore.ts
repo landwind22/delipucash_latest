@@ -24,6 +24,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // ============================================================================
 
 const MAX_HIDDEN_ITEMS = 500;
+let _resetBeforeHydration = false;
 
 // ============================================================================
 // TYPES
@@ -132,11 +133,17 @@ export const useHiddenContentStore = create<HiddenContentState & HiddenContentAc
         return hiddenCreatorIds.includes(creatorId);
       },
 
-      reset: () => set(initialState),
+      reset: () => {
+        _resetBeforeHydration = true;
+        set(initialState);
+      },
     }),
     {
       name: 'hidden-content-storage',
+      version: 1,
       storage: createJSONStorage(() => AsyncStorage),
+      merge: (persistedState, currentState) =>
+        _resetBeforeHydration ? currentState : { ...currentState, ...(persistedState as object) },
     },
   ),
   { name: 'HiddenContentStore', enabled: __DEV__ },

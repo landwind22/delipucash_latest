@@ -27,6 +27,11 @@ import { Video, Comment } from '@/types';
 import { videoApi, VideoWithDetails, VideoAnalytics, VideoStats, LivestreamListItem } from './videoApi';
 import { useAuthStore } from '@/utils/auth/store';
 import { useSSEStore, selectNeedsPolling } from '@/store/SSEStore';
+import {
+  beginEngagementMutation,
+  endEngagementMutation,
+  getEngagementMutationCount,
+} from '@/store/VideoFeedStore';
 
 // ============================================================================
 // ADAPTIVE POLLING — SSE fallback for cross-device sync
@@ -136,7 +141,29 @@ export function makeVideoCacheUpdater(videoId: string, transform: (v: Video) => 
   };
 }
 
-/** Restore a previously captured queries snapshot (true rollback, no refetch needed). */
+function makeRemoveFromFeedsUpdater(shouldRemove: (v: Video) => boolean) {
+  return (old: any): any => {
+    if (!old || typeof old !== 'object') return old;
+
+    if (Array.isArray(old.pages)) {
+      return {
+        ...old,
+        pages: old.pages.map((page: any) =>
+          Array.isArray(page?.videos)
+            ? { ...page, videos: page.videos.filter((v: Video) => !v || !shouldRemove(v)) }
+            : page,
+        ),
+      };
+    }
+
+    if (Array.isArray(old)) {
+      return old.filter((v: Video) => !v || !shouldRemove(v));
+    }
+
+    return old;
+  };
+}
+
 function restoreQueriesSnapshot(
   queryClient: ReturnType<typeof useQueryClient>,
   snapshot: QueriesSnapshot | undefined,
@@ -229,7 +256,7 @@ export function useVideos(params: UseVideosParams = {}): UseQueryResult<{
     queryKey: videoQueryKeys.list({ page, limit, category, search, sortBy }),
     queryFn: async () => {
       const response = await videoApi.getAll({ page, limit, category, search, sortBy });
-      if (!response.success) throw new Error('Failed to fetch videos');
+      if (!response.success) throw new Error(response.error || 'Failed to fetch videos');
       return {
         videos: response.data,
         pagination: response.pagination || { page, limit, total: response.data.length, totalPages: 1 },
@@ -259,7 +286,7 @@ export function useInfiniteVideos(params: Omit<UseVideosParams, 'page'> = {}): U
     queryKey: videoQueryKeys.list({ limit, category, search, sortBy }),
     queryFn: async ({ pageParam = 1 }) => {
       const response = await videoApi.getAll({ page: pageParam, limit, category, search, sortBy });
-      if (!response.success) throw new Error('Failed to fetch videos');
+      if (!response.success) throw new Error(response.error || 'Failed to fetch videos');
       
       const hasMore = response.pagination 
         ? pageParam < response.pagination.totalPages 
@@ -376,7 +403,7 @@ export function useLikeVideo(): UseMutationResult<
   Video,
   Error,
   { videoId: string; isLiked: boolean },
-  { previousData: QueriesSnapshot }
+  { appliedDelta: number }
 > {
   const queryClient = useQueryClient();
 
@@ -389,29 +416,43 @@ export function useLikeVideo(): UseMutationResult<
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
-    // Optimistic update across EVERY cached video shape (detail, infinite feeds,
-    // and bare-array lists). We snapshot all matching queries so onError performs
-    // a true rollback rather than relying on invalidation (which won't refetch
-    // inactive/unmounted queries and would leave stale optimistic values on screen).
     onMutate: async ({ videoId, isLiked }) => {
-      await queryClient.cancelQueries({ queryKey: videoQueryKeys.all });
+      beginEngagementMutation('like', videoId);
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: videoQueryKeys.detail(videoId) }),
+        queryClient.cancelQueries({ queryKey: videoQueryKeys.status(videoId) }),
+      ]);
 
-      const previousData = queryClient.getQueriesData({ queryKey: videoQueryKeys.all });
+      const existing = findCachedVideo(queryClient, videoId);
+      const appliedDelta = isLiked ? ((existing?.likes ?? 1) > 0 ? -1 : 0) : 1;
 
       const applyLike = makeVideoCacheUpdater(videoId, (v) => ({
         ...v,
-        // Guard against negative counts on rapid/duplicate toggles
-        likes: Math.max(0, (v.likes ?? 0) + (isLiked ? -1 : 1)),
+        likes: Math.max(0, (v.likes ?? 0) + appliedDelta),
         isLiked: !isLiked,
       }));
       queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, applyLike);
+      queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
+        old ? { ...old, isLiked: !isLiked } : old,
+      );
 
-      return { previousData };
+      return { appliedDelta };
     },
-    onError: (_, __, context) => {
-      restoreQueriesSnapshot(queryClient, context?.previousData);
+    onError: (_, { videoId, isLiked }, context) => {
+      if (getEngagementMutationCount('like', videoId) > 1) return;
+      const appliedDelta = context?.appliedDelta ?? (isLiked ? -1 : 1);
+      const revertLike = makeVideoCacheUpdater(videoId, (v) => ({
+        ...v,
+        likes: Math.max(0, (v.likes ?? 0) - appliedDelta),
+        isLiked,
+      }));
+      queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, revertLike);
+      queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
+        old ? { ...old, isLiked } : old,
+      );
     },
     onSettled: (_, __, { videoId }) => {
+      endEngagementMutation('like', videoId);
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.detail(videoId) });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.status(videoId) });
     },
@@ -430,8 +471,7 @@ export function useLikeVideo(): UseMutationResult<
 export function useBookmarkVideo(): UseMutationResult<
   Video,
   Error,
-  { videoId: string; isBookmarked: boolean },
-  { previousData: QueriesSnapshot }
+  { videoId: string; isBookmarked: boolean }
 > {
   const queryClient = useQueryClient();
 
@@ -442,24 +482,35 @@ export function useBookmarkVideo(): UseMutationResult<
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
-    // Optimistic update across EVERY cached video shape, with snapshot rollback.
     onMutate: async ({ videoId, isBookmarked }) => {
-      await queryClient.cancelQueries({ queryKey: videoQueryKeys.all });
-
-      const previousData = queryClient.getQueriesData({ queryKey: videoQueryKeys.all });
+      beginEngagementMutation('bookmark', videoId);
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: videoQueryKeys.detail(videoId) }),
+        queryClient.cancelQueries({ queryKey: videoQueryKeys.status(videoId) }),
+      ]);
 
       const applyBookmark = makeVideoCacheUpdater(videoId, (v) => ({
         ...v,
         isBookmarked: !isBookmarked,
       }));
       queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, applyBookmark);
-
-      return { previousData };
+      queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
+        old ? { ...old, isBookmarked: !isBookmarked } : old,
+      );
     },
-    onError: (_, __, context) => {
-      restoreQueriesSnapshot(queryClient, context?.previousData);
+    onError: (_, { videoId, isBookmarked }) => {
+      if (getEngagementMutationCount('bookmark', videoId) > 1) return;
+      const revertBookmark = makeVideoCacheUpdater(videoId, (v) => ({
+        ...v,
+        isBookmarked,
+      }));
+      queryClient.setQueriesData({ queryKey: videoQueryKeys.all }, revertBookmark);
+      queryClient.setQueryData(videoQueryKeys.status(videoId), (old: any) =>
+        old ? { ...old, isBookmarked } : old,
+      );
     },
     onSettled: (_, __, { videoId }) => {
+      endEngagementMutation('bookmark', videoId);
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.detail(videoId) });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.bookmarked() });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.status(videoId) });
@@ -516,10 +567,10 @@ export function useRecordVideoView(): UseMutationResult<{ views: number }, Error
       return response.data;
     },
     onSuccess: (data, videoId) => {
-      // Update cache with new view count
+      if (typeof data?.views !== 'number' || data.views <= 0) return;
       queryClient.setQueryData<VideoWithDetails>(
         videoQueryKeys.detail(videoId),
-        (old) => old ? { ...old, views: data.views } : old
+        (old) => old ? { ...old, views: Math.max(old.views ?? 0, data.views) } : old
       );
     },
   });
@@ -567,13 +618,18 @@ export function useVideoCommentsQuery(
  */
 export function useInfiniteVideoComments(videoId: string, limit: number = 20) {
   return useInfiniteQuery({
-    queryKey: [...videoQueryKeys.comments(videoId), 'infinite'],
+    queryKey: [...videoQueryKeys.comments(videoId), 'infinite', { limit }],
     queryFn: async ({ pageParam = 1 }) => {
       const response = await videoApi.getComments(videoId, pageParam, limit);
       if (!response.success) throw new Error(response.error || 'Failed to fetch comments');
+      const pagination = response.pagination;
+      const hasMore = pagination
+        ? pageParam < pagination.totalPages
+        : response.data.length === limit;
       return {
         comments: response.data,
-        nextPage: response.data.length === limit ? pageParam + 1 : null,
+        pagination: pagination ?? { page: pageParam, limit, total: response.data.length, totalPages: hasMore ? pageParam + 1 : pageParam },
+        nextPage: hasMore ? pageParam + 1 : null,
       };
     },
     getNextPageParam: (lastPage) => lastPage.nextPage,
@@ -639,16 +695,27 @@ export function useAddVideoComment(): UseMutationResult<
         { queryKey: baseKey },
         makeCommentCacheUpdater({ add: optimisticComment }),
       );
+      queryClient.setQueriesData(
+        { queryKey: videoQueryKeys.all },
+        makeVideoCacheUpdater(videoId, (v) => ({
+          ...v,
+          commentsCount: (v.commentsCount ?? 0) + 1,
+        })),
+      );
 
       return { previousQueries };
     },
     onError: (_, { videoId }, context) => {
-      // Rollback ALL matching comment queries
       if (context?.previousQueries) {
-        for (const [key, data] of context.previousQueries) {
-          if (data) queryClient.setQueryData(key, data);
-        }
+        restoreQueriesSnapshot(queryClient, context.previousQueries);
       }
+      queryClient.setQueriesData(
+        { queryKey: videoQueryKeys.all },
+        makeVideoCacheUpdater(videoId, (v) => ({
+          ...v,
+          commentsCount: Math.max(0, (v.commentsCount ?? 0) - 1),
+        })),
+      );
     },
     onSettled: (_, __, { videoId }) => {
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.comments(videoId) });
@@ -675,6 +742,7 @@ export function useDeleteVideoComment(): UseMutationResult<
 
   return useMutation({
     mutationKey: ['videos', 'deleteComment'],
+    retry: false,
     mutationFn: async ({ videoId, commentId }) => {
       const response = await videoApi.deleteComment(videoId, commentId);
       if (!response.success) throw new Error(response.error);
@@ -696,12 +764,9 @@ export function useDeleteVideoComment(): UseMutationResult<
 
       return { previousQueries };
     },
-    onError: (_, { videoId }, context) => {
-      // Rollback ALL matching comment queries
+    onError: (_, _vars, context) => {
       if (context?.previousQueries) {
-        for (const [key, data] of context.previousQueries) {
-          if (data) queryClient.setQueryData(key, data);
-        }
+        restoreQueriesSnapshot(queryClient, context.previousQueries);
       }
     },
     onSettled: (_, __, { videoId }) => {
@@ -720,13 +785,13 @@ export function useDeleteVideoComment(): UseMutationResult<
  */
 export function useTrendingVideos(limit: number = 20): UseQueryResult<Video[]> {
   return useQuery({
-    queryKey: videoQueryKeys.trending(),
+    queryKey: [...videoQueryKeys.trending(), { limit }],
     queryFn: async () => {
       const response = await videoApi.getTrending({ limit });
       if (!response.success) throw new Error(response.error || 'Failed to fetch trending videos');
       return response.data;
     },
-    staleTime: 1000 * 60 * 3, // 3 minutes — trending changes faster than general feed
+    staleTime: 1000 * 60 * 3,
   });
 }
 
@@ -762,9 +827,13 @@ export function useInfiniteFollowingVideos(params: { limit?: number; enabled?: b
 }> {
   const { limit = FOLLOWING_FEED_PAGE_LIMIT, enabled = true } = params;
   const refetchInterval = useAdaptiveInterval(VIDEO_FEED_POLL_INTERVAL_MS);
+  const queryKey =
+    limit === FOLLOWING_FEED_PAGE_LIMIT
+      ? videoQueryKeys.following()
+      : ([...videoQueryKeys.following(), { limit }] as const);
 
   return useInfiniteQuery({
-    queryKey: videoQueryKeys.following(),
+    queryKey,
     queryFn: ({ pageParam = 1 }) => fetchFollowingPage(pageParam as number, limit),
     getNextPageParam: (lastPage) => lastPage.nextPage,
     initialPageParam: 1,
@@ -779,6 +848,8 @@ export function useInfiniteFollowingVideos(params: { limit?: number; enabled?: b
  * Hook to fetch live videos
  */
 export function useLiveVideos(): UseQueryResult<LivestreamListItem[]> {
+  const refetchInterval = useAdaptiveInterval(60_000);
+
   return useQuery({
     queryKey: videoQueryKeys.livestreams(),
     queryFn: async () => {
@@ -786,8 +857,9 @@ export function useLiveVideos(): UseQueryResult<LivestreamListItem[]> {
       if (!response.success) throw new Error(response.error || 'Failed to fetch live streams');
       return response.data;
     },
-    staleTime: 1000 * 30, // 30 seconds - live status changes frequently
-    refetchInterval: 1000 * 60, // Refetch every minute
+    staleTime: 1000 * 30,
+    refetchInterval,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -822,8 +894,11 @@ export function useLeaveLivestream() {
  */
 export function useSendLivestreamChat() {
   return useMutation({
-    mutationFn: ({ sessionId, text }: { sessionId: string; text: string }) =>
-      videoApi.sendLivestreamChat(sessionId, text),
+    mutationFn: async ({ sessionId, text }: { sessionId: string; text: string }) => {
+      const response = await videoApi.sendLivestreamChat(sessionId, text);
+      if (!response.success) throw new Error(response.error || 'Failed to send message');
+      return response.data;
+    },
   });
 }
 
@@ -832,7 +907,7 @@ export function useSendLivestreamChat() {
  */
 export function useRecommendedVideos(limit: number = 10): UseQueryResult<Video[]> {
   return useQuery({
-    queryKey: videoQueryKeys.recommended(),
+    queryKey: [...videoQueryKeys.recommended(), { limit }],
     queryFn: async () => {
       const response = await videoApi.getRecommended(limit);
       if (!response.success) throw new Error(response.error || 'Failed to fetch recommended videos');
@@ -848,6 +923,7 @@ export function useRecommendedVideos(limit: number = 10): UseQueryResult<Video[]
 export function useBookmarkedVideos(): UseQueryResult<Video[]> {
   return useQuery({
     queryKey: videoQueryKeys.bookmarked(),
+    retry: false,
     queryFn: async () => {
       const response = await videoApi.getBookmarked();
       if (!response.success) throw new Error(response.error || 'Failed to fetch bookmarked videos');
@@ -943,6 +1019,7 @@ export function useDeleteVideo(): UseMutationResult<{ deleted: boolean }, Error,
 export function useVideoAnalytics(videoId: string): UseQueryResult<VideoAnalytics> {
   return useQuery({
     queryKey: videoQueryKeys.analytics(videoId),
+    retry: false,
     queryFn: async () => {
       const response = await videoApi.getAnalytics(videoId);
       if (!response.success) throw new Error(response.error || 'Failed to fetch analytics');
@@ -959,6 +1036,7 @@ export function useVideoAnalytics(videoId: string): UseQueryResult<VideoAnalytic
 export function useVideoStats(): UseQueryResult<VideoStats> {
   return useQuery({
     queryKey: videoQueryKeys.stats(),
+    retry: false,
     queryFn: async () => {
       const response = await videoApi.getStats();
       if (!response.success) throw new Error(response.error || 'Failed to fetch stats');
@@ -979,9 +1057,12 @@ export function useVideoStats(): UseQueryResult<VideoStats> {
 export function useVideoState(videoId: string) {
   const videoQuery = useVideoDetails(videoId);
   const commentsQuery = useVideoCommentsQuery(videoId);
-  const likeMutation = useLikeVideo();
-  const bookmarkMutation = useBookmarkVideo();
-  const viewMutation = useRecordVideoView();
+  const { mutate: likeMutate, isPending: isLiking } = useLikeVideo();
+  const { mutate: bookmarkMutate, isPending: isBookmarking } = useBookmarkVideo();
+  const { mutate: viewMutate } = useRecordVideoView();
+
+  const { refetch: refetchVideo } = videoQuery;
+  const { refetch: refetchComments } = commentsQuery;
 
   const isLoading = videoQuery.isLoading || commentsQuery.isLoading;
   const isError = videoQuery.isError || commentsQuery.isError;
@@ -990,36 +1071,33 @@ export function useVideoState(videoId: string) {
   const video = videoQuery.data;
   const comments = commentsQuery.data?.comments || [];
 
-  // Actions — derive the like/unlike intent from the real current state so the
-  // mutation always flips correctly (no "assuming not liked" guesswork) and
-  // redundant calls are no-ops.
   const actions = useMemo(() => ({
     like: () => {
       if (video && !video.isLiked) {
-        likeMutation.mutate({ videoId, isLiked: false });
+        likeMutate({ videoId, isLiked: false });
       }
     },
     unlike: () => {
       if (video && video.isLiked) {
-        likeMutation.mutate({ videoId, isLiked: true });
+        likeMutate({ videoId, isLiked: true });
       }
     },
     toggleLike: () => {
       if (video) {
-        likeMutation.mutate({ videoId, isLiked: video.isLiked ?? false });
+        likeMutate({ videoId, isLiked: video.isLiked ?? false });
       }
     },
     bookmark: () => {
       if (video) {
-        bookmarkMutation.mutate({ videoId, isBookmarked: video.isBookmarked ?? false });
+        bookmarkMutate({ videoId, isBookmarked: video.isBookmarked ?? false });
       }
     },
-    recordView: () => viewMutation.mutate(videoId),
+    recordView: () => viewMutate(videoId),
     refetch: () => {
-      videoQuery.refetch();
-      commentsQuery.refetch();
+      refetchVideo();
+      refetchComments();
     },
-  }), [video, videoId, likeMutation, bookmarkMutation, viewMutation, videoQuery, commentsQuery]);
+  }), [video, videoId, likeMutate, bookmarkMutate, viewMutate, refetchVideo, refetchComments]);
 
   return {
     video,
@@ -1027,8 +1105,8 @@ export function useVideoState(videoId: string) {
     isLoading,
     isError,
     error,
-    isLiking: likeMutation.isPending,
-    isBookmarking: bookmarkMutation.isPending,
+    isLiking,
+    isBookmarking,
     ...actions,
   };
 }
@@ -1065,7 +1143,7 @@ export function useSuspenseVideoComments(videoId: string) {
       if (!response.success) throw new Error(response.error || 'Failed to fetch comments');
       return {
         comments: response.data,
-        pagination: { page: 1, limit: 20, total: response.data.length, totalPages: 1 },
+        pagination: response.pagination || { page: 1, limit: 20, total: response.data.length, totalPages: 1 },
       };
     },
     staleTime: 1000 * 30,
@@ -1078,7 +1156,7 @@ export function useSuspenseVideoComments(videoId: string) {
  */
 export function useSuspenseTrendingVideos(limit: number = 10) {
   return useSuspenseQuery({
-    queryKey: videoQueryKeys.trending(),
+    queryKey: [...videoQueryKeys.trending(), { limit }],
     queryFn: async () => {
       const response = await videoApi.getTrending({ limit });
       if (!response.success) throw new Error(response.error || 'Failed to fetch trending videos');
@@ -1107,9 +1185,13 @@ export function usePersonalizedFeed(params: {
 }> {
   const { limit = 15, excludeIds = [], enabled = true } = params;
   const refetchInterval = useAdaptiveInterval(VIDEO_FEED_POLL_INTERVAL_MS);
+  const filters =
+    excludeIds.length > 0
+      ? { limit, excludeIds: excludeIds.slice(-50) }
+      : { limit };
 
   return useInfiniteQuery({
-    queryKey: videoQueryKeys.personalized({ limit }),
+    queryKey: videoQueryKeys.personalized(filters),
     queryFn: async ({ pageParam = 1 }) => {
       const response = await videoApi.getPersonalized({ page: pageParam, limit, excludeIds });
       if (!response.success) throw new Error(response.error || 'Failed to fetch personalized feed');
@@ -1271,9 +1353,20 @@ export function useVideoFeedback(): UseMutationResult<
       if (!response.success) throw new Error(response.error || 'Failed to submit feedback');
       return response.data;
     },
-    onSettled: () => {
-      // Invalidate ALL feed queries so hidden content is filtered out everywhere
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.all });
+    onSuccess: (data, params) => {
+      if (params.action === 'not_interested') {
+        queryClient.setQueriesData(
+          { queryKey: videoQueryKeys.all },
+          makeRemoveFromFeedsUpdater((v) => v.id === params.videoId),
+        );
+      } else if (params.action === 'hide_creator' && data.creatorId) {
+        const hiddenCreatorId = data.creatorId;
+        queryClient.setQueriesData(
+          { queryKey: videoQueryKeys.all },
+          makeRemoveFromFeedsUpdater((v) => v.userId === hiddenCreatorId),
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: videoQueryKeys.all, refetchType: 'inactive' });
     },
   });
 }
@@ -1307,14 +1400,14 @@ export function useExploreVideos(params: {
   const { limit = 10, enabled = true } = params;
 
   return useQuery({
-    queryKey: videoQueryKeys.explore(),
+    queryKey: [...videoQueryKeys.explore(), { limit }],
     queryFn: async () => {
       const response = await videoApi.getExplore({ limit });
       if (!response.success) throw new Error(response.error || 'Failed to fetch explore videos');
       return response.data;
     },
     enabled,
-    staleTime: 1000 * 60 * 5, // 5 minutes
+    staleTime: 1000 * 60 * 5,
   });
 }
 
@@ -1386,14 +1479,18 @@ export function useFollowCreator() {
       return { prev };
     },
     onError: (_err, creatorId, context) => {
-      if (context?.prev) queryClient.setQueryData(videoQueryKeys.followStatus(creatorId), context.prev);
+      if (context && 'prev' in context) {
+        queryClient.setQueryData(videoQueryKeys.followStatus(creatorId), context.prev);
+      }
     },
     onSettled: (_data, _err, creatorId) => {
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.followStatus(creatorId) });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.followCounts(creatorId) });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.following() });
-      // Refresh all feeds — follow graph affects personalized + following tabs
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.all });
+      queryClient.invalidateQueries({
+        queryKey: [...videoQueryKeys.all, 'personalized'],
+        refetchType: 'inactive',
+      });
     },
   });
 }
@@ -1414,14 +1511,18 @@ export function useUnfollowCreator() {
       return { prev };
     },
     onError: (_err, creatorId, context) => {
-      if (context?.prev) queryClient.setQueryData(videoQueryKeys.followStatus(creatorId), context.prev);
+      if (context && 'prev' in context) {
+        queryClient.setQueryData(videoQueryKeys.followStatus(creatorId), context.prev);
+      }
     },
     onSettled: (_data, _err, creatorId) => {
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.followStatus(creatorId) });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.followCounts(creatorId) });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.following() });
-      // Refresh all feeds — unfollow affects personalized + following tabs
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.all });
+      queryClient.invalidateQueries({
+        queryKey: [...videoQueryKeys.all, 'personalized'],
+        refetchType: 'inactive',
+      });
     },
   });
 }
@@ -1435,11 +1536,11 @@ export function useFollowStatus(creatorId: string | undefined) {
     queryFn: async () => {
       if (!creatorId) return { isFollowing: false, notificationsEnabled: false };
       const response = await videoApi.getFollowStatus(creatorId);
-      if (!response.success) return { isFollowing: false, notificationsEnabled: false };
+      if (!response.success) throw new Error(response.error || 'Failed to fetch follow status');
       return response.data;
     },
     enabled: !!creatorId,
-    staleTime: 1000 * 60, // 1 minute
+    staleTime: 1000 * 60,
     refetchInterval,
     refetchIntervalInBackground: false,
   });
@@ -1454,17 +1555,17 @@ export function useFollowCounts(userId: string | undefined) {
     queryFn: async () => {
       if (!userId) return { followersCount: 0, followingCount: 0 };
       const response = await videoApi.getFollowCounts(userId);
-      if (!response.success) return { followersCount: 0, followingCount: 0 };
+      if (!response.success) throw new Error(response.error || 'Failed to fetch follow counts');
       return response.data;
     },
     enabled: !!userId,
-    staleTime: 1000 * 60 * 2, // 2 minutes
+    staleTime: 1000 * 60 * 2,
     refetchInterval,
     refetchIntervalInBackground: false,
   });
 }
 
-/** Block a user — invalidates all feed queries */
+/** Block a user — removes cached videos immediately and marks inactive feeds stale */
 export function useBlockUser() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -1473,9 +1574,12 @@ export function useBlockUser() {
       if (!response.success) throw new Error(response.error || 'Failed to block user');
       return response.data;
     },
-    onSuccess: () => {
-      // Invalidate all feed queries since blocked content should be removed
-      queryClient.invalidateQueries({ queryKey: videoQueryKeys.all });
+    onSuccess: (_data, userId) => {
+      queryClient.setQueriesData(
+        { queryKey: videoQueryKeys.all },
+        makeRemoveFromFeedsUpdater((v) => v.userId === userId),
+      );
+      queryClient.invalidateQueries({ queryKey: videoQueryKeys.all, refetchType: 'inactive' });
       queryClient.invalidateQueries({ queryKey: videoQueryKeys.follows() });
     },
   });

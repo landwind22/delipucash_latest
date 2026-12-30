@@ -9,10 +9,18 @@
  * corrupted the infinite-comments cache. These tests lock in that EVERY shape is
  * handled correctly and that unrelated shapes pass through untouched.
  */
+import React from 'react';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   makeVideoCacheUpdater,
   makeCommentCacheUpdater,
+  useAddVideoComment,
+  useFollowCreator,
+  useLikeVideo,
+  videoQueryKeys,
 } from '@/services/videoHooks';
+import { videoApi } from '@/services/videoApi';
 
 const v = (id: string, extra: Record<string, unknown> = {}) =>
   ({ id, likes: 10, isLiked: false, isBookmarked: false, ...extra } as any);
@@ -93,5 +101,136 @@ describe('makeCommentCacheUpdater', () => {
     const next = makeCommentCacheUpdater({ add: c('new') })(cache);
     expect(next.pages).toBeDefined();
     expect(next.comments).toBeUndefined();
+  });
+});
+
+describe('videoHooks concurrent optimistic rollback & scoped invalidations', () => {
+  const createWrapper = (client: QueryClient) =>
+    function Wrapper({ children }: { children: React.ReactNode }) {
+      return React.createElement(QueryClientProvider, { client }, children);
+    };
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rolls back only the failed video when two likes run concurrently', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('a', { likes: 10, isLiked: false }), v('b', { likes: 20, isLiked: false })] }],
+      pageParams: [1],
+    });
+
+    let rejectA!: (err: Error) => void;
+    let resolveB!: (res: any) => void;
+    jest.spyOn(videoApi, 'like').mockImplementation((videoId) => {
+      if (videoId === 'a') {
+        return new Promise((_res, rej) => { rejectA = rej; });
+      }
+      return new Promise((res) => { resolveB = res; });
+    });
+
+    const { result } = renderHook(() => useLikeVideo(), { wrapper: createWrapper(client) });
+
+    act(() => {
+      result.current.mutate({ videoId: 'a', isLiked: false });
+      result.current.mutate({ videoId: 'b', isLiked: false });
+    });
+
+    await waitFor(() => {
+      const state = client.getQueryData<any>(feedKey);
+      expect(state.pages[0].videos[0]).toMatchObject({ id: 'a', likes: 11, isLiked: true });
+      expect(state.pages[0].videos[1]).toMatchObject({ id: 'b', likes: 21, isLiked: true });
+    });
+
+    await act(async () => {
+      rejectA(new Error('network error'));
+      resolveB({ success: true, data: v('b', { likes: 21, isLiked: true }) });
+    });
+
+    await waitFor(() => {
+      const state = client.getQueryData<any>(feedKey);
+      expect(state.pages[0].videos[0]).toMatchObject({ id: 'a', likes: 10, isLiked: false });
+      expect(state.pages[0].videos[1]).toMatchObject({ id: 'b', likes: 21, isLiked: true });
+    });
+  });
+
+  it('useAddVideoComment bumps commentsCount optimistically and reverts on failure', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('v1', { commentsCount: 2 })] }],
+      pageParams: [1],
+    });
+    client.setQueryData([...videoQueryKeys.comments('v1'), { page: 1, limit: 20 }], {
+      comments: [],
+      pagination: { page: 1, limit: 20, total: 2, totalPages: 1 },
+    });
+
+    jest.spyOn(videoApi, 'addComment').mockResolvedValueOnce({
+      success: false,
+      data: {} as any,
+      error: 'server failed',
+    });
+
+    const { result } = renderHook(() => useAddVideoComment(), { wrapper: createWrapper(client) });
+
+    await act(async () => {
+      result.current.mutate({ videoId: 'v1', text: 'Hello' });
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    const feedState = client.getQueryData<any>(feedKey);
+    expect(feedState.pages[0].videos[0].commentsCount).toBe(2);
+  });
+
+  it('useFollowCreator does not invalidate active personalized or trending queries', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const invalidateSpy = jest.spyOn(client, 'invalidateQueries');
+    jest.spyOn(videoApi, 'followCreator').mockResolvedValueOnce({
+      success: true,
+      data: { isFollowing: true },
+    });
+
+    const { result } = renderHook(() => useFollowCreator(), { wrapper: createWrapper(client) });
+
+    await act(async () => {
+      await result.current.mutateAsync('creator-1');
+    });
+
+    const calls = invalidateSpy.mock.calls.map(([opts]) => opts);
+    expect(calls.some((o) => JSON.stringify(o?.queryKey) === JSON.stringify(videoQueryKeys.all))).toBe(false);
+    expect(
+      calls.some(
+        (o) =>
+          JSON.stringify(o?.queryKey) === JSON.stringify([...videoQueryKeys.all, 'personalized']) &&
+          o?.refetchType === 'inactive',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps likes at 0 when unliking a 0-like video fails', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const feedKey = videoQueryKeys.personalized({ limit: 15 });
+    client.setQueryData(feedKey, {
+      pages: [{ videos: [v('z', { likes: 0, isLiked: true })] }],
+      pageParams: [1],
+    });
+    jest.spyOn(videoApi, 'unlike').mockResolvedValueOnce({
+      success: false,
+      data: {} as any,
+      error: 'failed',
+    });
+
+    const { result } = renderHook(() => useLikeVideo(), { wrapper: createWrapper(client) });
+
+    await act(async () => {
+      result.current.mutate({ videoId: 'z', isLiked: true });
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    const state = client.getQueryData<any>(feedKey);
+    expect(state.pages[0].videos[0]).toMatchObject({ id: 'z', likes: 0, isLiked: true });
   });
 });

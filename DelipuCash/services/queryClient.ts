@@ -29,6 +29,9 @@ import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
 import { useSurveyBuilderStore } from '@/store/SurveyBuilderStore';
 import { useSurveyResponseUIStore } from '@/store/SurveyResponseUIStore';
 import { useSurveyUIStore } from '@/store/SurveyUIStore';
+import { useVideoFeedStore } from '@/store/VideoFeedStore';
+import { useVideoStore } from '@/store/VideoStore';
+import { useHiddenContentStore } from '@/store/HiddenContentStore';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import { resetQuizAdCounter } from '@/hooks/useQuizAdPlacement';
 
@@ -125,6 +128,12 @@ useAuthStore.subscribe((state) => {
     useSurveyBuilderStore.getState().resetBuilder();
     useSurveyResponseUIStore.getState().reset();
     useSurveyUIStore.getState().reset();
+    useVideoFeedStore.getState().reset();
+    useVideoStore.getState().reset();
+    useHiddenContentStore.getState().reset();
+    Promise.resolve(useVideoFeedStore.persist?.clearStorage?.()).catch(() => {});
+    Promise.resolve(useVideoStore.persist?.clearStorage?.()).catch(() => {});
+    Promise.resolve(useHiddenContentStore.persist?.clearStorage?.()).catch(() => {});
     AdFrequencyManager.reset().catch(() => {});
     resetQuizAdCounter();
   }
