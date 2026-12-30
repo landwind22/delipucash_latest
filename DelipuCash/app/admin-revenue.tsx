@@ -9,7 +9,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { router, type Href } from 'expo-router';
 import {
   ArrowLeft,
@@ -64,6 +64,7 @@ function formatUgx(amount: number): string {
 
 export default function AdminRevenueScreen() {
   const { colors, isDark } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const kpiCardWidthStyle = useMemo(
@@ -99,7 +100,6 @@ export default function AdminRevenueScreen() {
   if (!isStrictAdmin) {
     return (
       <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
-        <StatusBar style={isDark ? 'light' : 'dark'} />
         <View style={styles.header}>
           <Pressable
             onPress={handleBack}
@@ -129,7 +129,6 @@ export default function AdminRevenueScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
 
       <View style={styles.header}>
         <Pressable

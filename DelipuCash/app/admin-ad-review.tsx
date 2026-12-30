@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeOut, SlideInDown, SlideOutDown } from 'react-native-reanimated';
 import {
@@ -80,7 +80,8 @@ function AdminAdReviewContent(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { isTablet, contentMaxWidth, sheetMaxWidth } = useResponsiveLayout();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const { data: user, loading: userLoading } = useUser();
   const { showToast } = useToast();
 
@@ -398,7 +399,6 @@ function AdminAdReviewContent(): React.ReactElement {
   if (userLoading) {
     return (
       <View style={[styles.centered, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
@@ -407,7 +407,6 @@ function AdminAdReviewContent(): React.ReactElement {
   if (!canModerate) {
     return (
       <View style={[styles.centered, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <ShieldCheck size={40} color={colors.textMuted} strokeWidth={1.5} />
         <Text style={[styles.accessTitle, { color: colors.text }]}>Access Denied</Text>
         <Text style={[styles.accessSubtitle, { color: colors.textMuted }]}>
@@ -428,7 +427,6 @@ function AdminAdReviewContent(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <View
         style={[
           styles.header,

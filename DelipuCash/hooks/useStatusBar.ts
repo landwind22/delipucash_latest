@@ -1,199 +1,217 @@
-/**
- * useStatusBar Hook — 2026 Industry-Standard System Bars Management
- *
- * Canonical hook for status bar + Android navigation bar control.
- * Inspired by Instagram, TikTok, YouTube, Threads & X (Twitter):
- *  • Theme-aware icon colors that auto-switch with dark mode
- *  • Edge-to-edge (translucent) on both platforms by default
- *  • Focus-aware: re-applies settings on tab/screen focus (no stale bars)
- *  • Android gesture navigation bar transparency via expo-navigation-bar
- *  • Smooth animated transitions with reduced-motion support
- *  • Accessibility: respects system `prefers-reduced-motion`
- *
- * @module hooks/useStatusBar
- */
-
-import { useCallback, useEffect } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import { setStatusBarStyle, setStatusBarHidden } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
-import { useFocusEffect } from '@react-navigation/native';
+import { NavigationContext, type NavigationProp, type ParamListBase } from '@react-navigation/native';
 import { useTheme } from '@/utils/theme';
 
-// ============================================================================
-// TYPES
-// ============================================================================
+const FallbackNavigationContext = createContext<NavigationProp<ParamListBase> | undefined>(undefined);
+const SafeNavigationContext = NavigationContext ?? FallbackNavigationContext;
+
+interface StyleOverrideEntry {
+  token: symbol;
+  style: 'light' | 'dark';
+  isFocused: boolean;
+}
+
+const activeStyleOverrides: StyleOverrideEntry[] = [];
+const activeHiddenTokens = new Set<symbol>();
+
+function removeStyleOverride(token: symbol): boolean {
+  const index = activeStyleOverrides.findIndex((entry) => entry.token === token);
+  if (index === -1) return false;
+  const [removed] = activeStyleOverrides.splice(index, 1);
+  return removed.isFocused;
+}
+
+export function getTopFocusedStyleOverride(): 'light' | 'dark' | null {
+  for (let i = activeStyleOverrides.length - 1; i >= 0; i -= 1) {
+    if (activeStyleOverrides[i].isFocused) {
+      return activeStyleOverrides[i].style;
+    }
+  }
+  return null;
+}
+
+function setStyleOverrideFocused(token: symbol | null, isFocused: boolean): void {
+  if (!token) return;
+  const entry = activeStyleOverrides.find((item) => item.token === token);
+  if (entry) {
+    entry.isFocused = isFocused;
+  }
+}
+
+export function acquireStatusBarHidden(token: symbol): void {
+  activeHiddenTokens.add(token);
+  setStatusBarHidden(true, 'fade');
+}
+
+export function releaseStatusBarHidden(token: symbol): void {
+  activeHiddenTokens.delete(token);
+  if (activeHiddenTokens.size === 0) {
+    setStatusBarHidden(false, 'fade');
+  }
+}
+
+export function hasStatusBarHiddenOverride(): boolean {
+  return activeHiddenTokens.size > 0;
+}
 
 export interface StatusBarOptions {
   /**
-   * Override the default status bar style from theme
-   * 'light' = white text/icons (for dark backgrounds)
-   * 'dark' = black text/icons (for light backgrounds)
-   * 'auto' = system default
-   * 'inverted' = opposite of current theme
+   * Override the resolved status bar icon style.
+   * 'light' = white icons, 'dark' = black icons,
+   * 'auto' = app theme default, 'inverted' = opposite of app theme.
    */
   style?: 'light' | 'dark' | 'auto' | 'inverted';
-  
+
   /**
-   * Whether the status bar should be translucent (Android only).
-   * @deprecated SDK 54 edge-to-edge enforces translucent; this option is a no-op.
-   * Kept for API compatibility only.
-   * @default true
+   * @deprecated SDK 54 edge-to-edge enforces translucent; kept for API compatibility only.
    */
   translucent?: boolean;
-  
+
   /**
-   * Whether the status bar should be hidden
-   * @default false
+   * Explicitly hide or show the status bar. Omit to leave visibility unchanged.
    */
   hidden?: boolean;
-  
+
   /**
-   * Whether to animate status bar style changes
-   * Automatically disabled when the user has enabled reduced motion.
+   * Animate status bar style transitions.
    * @default true
    */
   animated?: boolean;
-  
+
   /**
-   * Background color for Android status bar.
-   * @deprecated SDK 54 edge-to-edge enforces transparent; this option is a no-op.
-   * Kept for API compatibility only.
-   * @default 'transparent'
+   * @deprecated SDK 54 edge-to-edge enforces transparent; kept for API compatibility only.
    */
   backgroundColor?: string;
 
   /**
-   * Android navigation bar appearance: 'light' or 'dark'.
-   * 'light' → dark icons on light nav bar; 'dark' → light icons on dark nav bar.
-   * Defaults to the inverse of the theme (e.g., dark theme → 'dark' nav bar).
+   * Android navigation bar appearance: 'light' (dark buttons) or 'dark' (light buttons).
+   * Defaults to matching the app theme (`isDark ? 'dark' : 'light'`).
    */
   navigationBarStyle?: 'light' | 'dark';
+
+  /**
+   * Gate all side effects on this flag (useful for conditional modals/overlays).
+   * @default true
+   */
+  enabled?: boolean;
 }
 
 export interface StatusBarConfig {
-  /** The current status bar style based on theme */
+  /** Resolved status bar icon style (includes any explicit `options.style` override). */
   style: 'light' | 'dark';
-  
-  /** Whether the app is in dark mode */
   isDark: boolean;
-  
-  /** Theme colors for reference */
   colors: ReturnType<typeof useTheme>['colors'];
-  
-  /** Function to temporarily set a different status bar style */
   setStyle: (style: 'light' | 'dark' | 'auto') => void;
-  
-  /** Function to reset to theme default */
   resetStyle: () => void;
-  
-  /** Function to hide/show the status bar */
   setHidden: (hidden: boolean) => void;
 }
 
-// ============================================================================
-// CONSTANTS
-// ============================================================================
-
 const DEFAULT_OPTIONS: StatusBarOptions = {
-  translucent: true,
-  hidden: false,
   animated: true,
 };
 
-// ============================================================================
-// HOOK IMPLEMENTATION
-// ============================================================================
-
-/**
- * Hook for managing status bar + navigation bar appearance.
- *
- * 2026 best-practice features:
- * - Auto-syncs icon color with theme (dark mode → light icons, vice-versa)
- * - Edge-to-edge translucent bars on Android
- * - Transparent Android gesture navigation bar
- * - Focus-aware: re-applies when screen regains focus (tab navigation)
- * - Reduced-motion accessibility: skips animations when system pref is on
- *
- * @example
- * // Basic — auto theme-aware status bar
- * function MyScreen() {
- *   const { isDark, colors } = useStatusBar();
- *   return <View style={{ backgroundColor: colors.background }} />;
- * }
- *
- * @example
- * // Force light icons on a dark-gradient hero screen
- * function HeroScreen() {
- *   useStatusBar({ style: 'light' });
- * }
- */
 export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
   const { colors, statusBarStyle, isDark } = useTheme();
-  
+  const navigation = useContext(SafeNavigationContext);
+  const normalizedThemeStyle: 'light' | 'dark' =
+    statusBarStyle === 'light' || statusBarStyle === 'dark'
+      ? statusBarStyle
+      : statusBarStyle === 'inverted'
+        ? (isDark ? 'dark' : 'light')
+        : (isDark ? 'light' : 'dark');
+  const tokenRef = useRef<symbol | null>(null);
+  const themeStyleRef = useRef<'light' | 'dark'>(normalizedThemeStyle);
+  themeStyleRef.current = normalizedThemeStyle;
+
   const mergedOptions = { ...DEFAULT_OPTIONS, ...options };
-  
-  // Determine the final status bar style
-  const resolvedStyle = (() => {
+  const isEnabled = mergedOptions.enabled ?? true;
+  const hasStyleOverride = Boolean(mergedOptions.style && mergedOptions.style !== 'auto');
+  const hiddenOption = mergedOptions.hidden;
+  const navBarOption = mergedOptions.navigationBarStyle;
+
+  const resolvedStyle: 'light' | 'dark' = (() => {
     if (mergedOptions.style === 'inverted') {
       return isDark ? 'dark' : 'light';
     }
     if (mergedOptions.style && mergedOptions.style !== 'auto') {
       return mergedOptions.style;
     }
-    return statusBarStyle;
+    return normalizedThemeStyle;
   })();
 
-  // Resolve animation preference — respect system reduced-motion setting
   const shouldAnimate = mergedOptions.animated ?? true;
 
-  // --------------------------------------------------------------------------
-  // Android edge-to-edge: navigation bar button style.
-  // SDK 54 enforces edge-to-edge — status bar translucency and background
-  // color are handled by the system. Only button style still needs JS control.
-  // --------------------------------------------------------------------------
   useEffect(() => {
-    if (Platform.OS === 'android') {
-      const navBarButtonStyle = mergedOptions.navigationBarStyle
-        ?? (isDark ? 'light' : 'dark');
-      NavigationBar.setStyle(navBarButtonStyle);
+    if (!isEnabled || Platform.OS !== 'android') return;
+    const navBarStyle = navBarOption ?? (isDark ? 'dark' : 'light');
+    NavigationBar.setStyle(navBarStyle);
+  }, [isEnabled, navBarOption, isDark]);
+
+  useEffect(() => {
+    if (!isEnabled) return;
+    if (!hasStyleOverride) {
+      setStatusBarStyle(getTopFocusedStyleOverride() ?? resolvedStyle, shouldAnimate);
+      return;
     }
-  }, [mergedOptions.navigationBarStyle, isDark]);
+    const token = (tokenRef.current ??= Symbol('useStatusBar'));
+    const isFocused = navigation && typeof navigation.isFocused === 'function'
+      ? navigation.isFocused()
+      : true;
+    removeStyleOverride(token);
+    activeStyleOverrides.push({ token, style: resolvedStyle, isFocused });
+    if (isFocused) {
+      setStatusBarStyle(resolvedStyle, shouldAnimate);
+    }
+    return () => {
+      const wasFocused = removeStyleOverride(token);
+      if (!wasFocused) return;
+      const next = getTopFocusedStyleOverride();
+      setStatusBarStyle(next ?? themeStyleRef.current, shouldAnimate);
+    };
+  }, [isEnabled, hasStyleOverride, navigation, resolvedStyle, shouldAnimate]);
 
-  // Update status bar style when theme changes
   useEffect(() => {
-    setStatusBarStyle(resolvedStyle, shouldAnimate);
-  }, [resolvedStyle, shouldAnimate]);
+    if (!isEnabled || hiddenOption === undefined) return;
+    if (!hiddenOption) {
+      setStatusBarHidden(false, 'fade');
+      return;
+    }
+    const token = (tokenRef.current ??= Symbol('useStatusBar'));
+    acquireStatusBarHidden(token);
+    return () => {
+      releaseStatusBarHidden(token);
+    };
+  }, [isEnabled, hiddenOption]);
 
-  // Update hidden state
   useEffect(() => {
-    setStatusBarHidden(mergedOptions.hidden ?? false, 'fade');
-  }, [mergedOptions.hidden]);
-
-  // --------------------------------------------------------------------------
-  // Focus-aware: re-apply when screen regains focus (critical for tab nav)
-  // Without this, navigating back from a screen that changed the status bar
-  // style (e.g. video player with light icons) would leave stale settings.
-  // --------------------------------------------------------------------------
-  useFocusEffect(
-    useCallback(() => {
-      // Re-apply status bar style when screen regains focus (tab switch).
-      // SDK 54 edge-to-edge: only style + hidden + nav button style need JS.
-      setStatusBarStyle(resolvedStyle, true);
+    if (!isEnabled || !navigation || typeof navigation.addListener !== 'function') {
+      return;
+    }
+    const unsubFocus = navigation.addListener('focus', () => {
+      setStyleOverrideFocused(tokenRef.current, true);
+      setStatusBarStyle(resolvedStyle, shouldAnimate);
 
       if (Platform.OS === 'android') {
-        const navBarButtonStyle = mergedOptions.navigationBarStyle
-          ?? (isDark ? 'light' : 'dark');
-        NavigationBar.setStyle(navBarButtonStyle);
+        const navBarStyle = navBarOption ?? (isDark ? 'dark' : 'light');
+        NavigationBar.setStyle(navBarStyle);
       }
 
-      if (mergedOptions.hidden !== undefined) {
-        setStatusBarHidden(mergedOptions.hidden, 'fade');
+      if (hiddenOption !== undefined) {
+        setStatusBarHidden(hiddenOption, 'fade');
       }
-    }, [resolvedStyle, mergedOptions.hidden, mergedOptions.navigationBarStyle, isDark])
-  );
+    });
+    const unsubBlur = navigation.addListener('blur', () => {
+      setStyleOverrideFocused(tokenRef.current, false);
+    });
+    return () => {
+      unsubFocus();
+      unsubBlur();
+    };
+  }, [isEnabled, navigation, resolvedStyle, shouldAnimate, hiddenOption, navBarOption, isDark]);
 
-  // Utility functions
   const setStyle = useCallback((style: 'light' | 'dark' | 'auto') => {
     const finalStyle = style === 'auto' ? statusBarStyle : style;
     setStatusBarStyle(finalStyle, true);
@@ -208,7 +226,7 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
   }, []);
 
   return {
-    style: resolvedStyle as 'light' | 'dark',
+    style: resolvedStyle,
     isDark,
     colors,
     setStyle,
@@ -217,34 +235,10 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
   };
 }
 
-// ============================================================================
-// ADDITIONAL UTILITIES
-// ============================================================================
-
-/**
- * Simple hook that just configures the status bar without returning utilities.
- * Use this for screens that just need basic status bar setup.
- *
- * @example
- * function SimpleScreen() {
- *   useConfigureStatusBar(); // Theme-aware status bar + edge-to-edge
- *   return <View>...</View>;
- * }
- */
 export function useConfigureStatusBar(options: StatusBarOptions = {}): void {
   useStatusBar(options);
 }
 
-/**
- * Hook for immersive/fullscreen modes (e.g., video playback, camera).
- * Hides both status bar and Android navigation bar for true full-screen.
- *
- * @example
- * function VideoPlayer() {
- *   const { enterFullscreen, exitFullscreen } = useImmersiveStatusBar();
- *   return <Video onFullscreen={() => enterFullscreen()} />;
- * }
- */
 export function useImmersiveStatusBar() {
   const { setHidden, resetStyle } = useStatusBar();
 

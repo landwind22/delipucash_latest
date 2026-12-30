@@ -10,7 +10,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { CircleCheck, AlertCircle } from 'lucide-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, {
@@ -32,7 +32,8 @@ import * as Haptics from '@/utils/haptics';
 
 export default function VerifyLoginScreen(): React.ReactElement {
   const { token, email } = useLocalSearchParams<{ token?: string; email?: string }>();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { mutate: verifyMagicLink } = useVerifyMagicLinkMutation();
@@ -128,7 +129,6 @@ export default function VerifyLoginScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>
-      <StatusBar style={statusBarStyle} />
 
       <View style={styles.content}>
         {status === 'loading' && (

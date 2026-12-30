@@ -78,6 +78,7 @@ import {
 } from '@/utils/theme';
 import { AccessibleText } from './AccessibleText';
 import { useReducedMotion } from '@/utils/accessibility';
+import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 
 export type OTPModalVariant = 'enable2FA' | 'disable2FA' | 'verification' | 'passwordReset';
 
@@ -170,6 +171,7 @@ export function OTPVerificationModal({
   const [showSuccess, setShowSuccess] = useState(false);
 
   const reduceMotion = useReducedMotion();
+  const isKeyboardVisible = useKeyboardVisible(visible);
   // Animation values
   const shakeX = useSharedValue(0);
   const iconPulse = useSharedValue(1);
@@ -605,7 +607,8 @@ export function OTPVerificationModal({
       testID={testID}
     >
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === 'ios' ? 'padding' : isKeyboardVisible ? 'padding' : undefined}
+        enabled={Platform.OS === 'ios' || isKeyboardVisible}
         style={styles.overlay}
       >
         <TouchableOpacity

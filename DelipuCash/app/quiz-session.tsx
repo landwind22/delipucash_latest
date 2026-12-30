@@ -26,7 +26,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import {
   X,
   Check,
@@ -299,7 +299,8 @@ export default function QuizSessionScreen({
   category,
   questionsLimit = QUESTIONS_PER_SESSION,
 }: QuizSessionScreenProps): React.ReactElement {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
 
   // Lock to portrait — quiz layouts are designed exclusively for portrait orientation
@@ -835,7 +836,6 @@ export default function QuizSessionScreen({
 
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         {renderCloseHeader()}
         <View
           style={[styles.errorContainer, { paddingBottom: insets.bottom + SPACING.xl }]}
@@ -895,7 +895,6 @@ export default function QuizSessionScreen({
 
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         
         {/* Header */}
         <View style={[styles.header, { paddingTop: insets.top + SPACING.md }]}>
@@ -1138,7 +1137,6 @@ export default function QuizSessionScreen({
   if (shouldShowLoading) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         {renderCloseHeader()}
         <View style={[styles.loadingContainer, { paddingBottom: insets.bottom + SPACING.xl }]}>
           <ActivityIndicator size="large" color={colors.primary} />
@@ -1160,7 +1158,6 @@ export default function QuizSessionScreen({
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       
       {/* Header */}
       <View style={[styles.header, { paddingTop: insets.top + SPACING.md }]}>

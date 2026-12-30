@@ -10,7 +10,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import { ArrowLeft, Mail, CheckCircle } from "lucide-react-native";
 import { useTheme, ThemeColors, SPACING, TYPOGRAPHY, RADIUS } from "@/utils/theme";
 import { FormInput } from "@/components/FormInput";
@@ -34,16 +35,14 @@ const validationSchema: ValidationSchema = {
 interface SuccessScreenProps {
   email: string;
   colors: ThemeColors;
-  statusBarStyle: "light" | "dark" | "auto" | "inverted";
   insets: { top: number; bottom: number };
   onBackToLogin: () => void;
   onTryAgain: () => void;
 }
 
 const SuccessScreen = memo<SuccessScreenProps>(
-  ({ email, colors, statusBarStyle, insets, onBackToLogin, onTryAgain }) => (
+  ({ email, colors, insets, onBackToLogin, onTryAgain }) => (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <View
         style={[
           styles.successContainer,
@@ -91,7 +90,9 @@ SuccessScreen.displayName = "SuccessScreen";
  */
 export default function ForgotPasswordScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
+  const isKeyboardVisible = useKeyboardVisible();
 
   const forgotPasswordMutation = useForgotPasswordMutation();
 
@@ -170,7 +171,6 @@ export default function ForgotPasswordScreen(): React.ReactElement {
       <SuccessScreen
         email={email}
         colors={colors}
-        statusBarStyle={statusBarStyle}
         insets={{ top: insets.top, bottom: insets.bottom }}
         onBackToLogin={handleBackToLogin}
         onTryAgain={handleTryAgain}
@@ -180,10 +180,10 @@ export default function ForgotPasswordScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : isKeyboardVisible ? "padding" : undefined}
+        enabled={Platform.OS === "ios" || isKeyboardVisible}
         style={styles.keyboardView}
       >
         <ScrollView

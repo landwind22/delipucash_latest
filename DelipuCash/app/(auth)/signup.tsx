@@ -16,7 +16,8 @@ import {
 } from "@/utils/theme";
 import { FormFieldValue, validateForm, ValidationSchema, validators } from "@/utils/validation";
 import { router, useLocalSearchParams } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import { ArrowLeft, Lock, Mail, User, Users } from "lucide-react-native";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -94,7 +95,9 @@ const createValidationSchema = (formData: FormData): ValidationSchema => ({
  */
 export default function SignupScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
+  const isKeyboardVisible = useKeyboardVisible();
   const { register, isLoading, isReady: authReady, isAuthenticated } = useAuth();
   const { showToast } = useToast();
 
@@ -258,10 +261,10 @@ export default function SignupScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : isKeyboardVisible ? "padding" : undefined}
+        enabled={Platform.OS === "ios" || isKeyboardVisible}
         style={styles.keyboardView}
       >
         <ScrollView

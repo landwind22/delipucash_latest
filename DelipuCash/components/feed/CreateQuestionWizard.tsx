@@ -66,6 +66,7 @@ import {
   withAlpha,
 } from "@/utils/theme";
 import { useReducedMotion } from "@/utils/accessibility";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import * as Haptics from "@/utils/haptics";
 
@@ -690,6 +691,7 @@ function CreateQuestionWizardComponent({
 }: CreateQuestionWizardProps): React.ReactElement | null {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
+  const isKeyboardVisible = useKeyboardVisible(visible);
   const [currentStep, setCurrentStep] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -846,10 +848,13 @@ function CreateQuestionWizardComponent({
       visible={visible}
       animationType={reduceMotion ? "none" : "slide"}
       presentationStyle="formSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
       onRequestClose={handleClose}
     >
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : isKeyboardVisible ? "padding" : undefined}
+        enabled={Platform.OS === "ios" || isKeyboardVisible}
         style={[styles.container, { backgroundColor: colors.background }]}
       >
         {/* Header */}

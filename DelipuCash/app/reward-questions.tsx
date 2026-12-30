@@ -40,7 +40,7 @@ import {
 import useUser from "@/utils/useUser";
 import { LinearGradient } from "expo-linear-gradient";
 import { Href, router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -349,7 +349,8 @@ const AvailableQuestionItem = memo(function AvailableQuestionItem({
 // ─── Main Screen ─────────────────────────────────────────────────────────────
 
 export default function RewardQuestionsScreen(): React.ReactElement {
-  const { colors, isDark, statusBarStyle } = useTheme();
+  const { colors, isDark } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const { data: user } = useUser();
   const { isReady: authReady, isAuthenticated, auth } = useAuth();
@@ -858,7 +859,6 @@ export default function RewardQuestionsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       {/* Header */}
       <View style={[styles.header, { paddingTop: insets.top + SPACING.sm }]}>

@@ -1,8 +1,5 @@
 /**
- * Web stub for native-only modules (RevenueCat, react-native-maps, webview, expo-video,
- * expo-camera) that the `@/components` barrel transitively imports. Storybook never renders
- * the payment/livestream components, so these only need to satisfy the import graph — every
- * named import used across the codebase is exported here as an inert value/component.
+ * Web stub for native/bar modules transitively imported by Storybook stories.
  */
 const NullComponent = (_props: any) => null;
 const noop = () => undefined;
@@ -54,8 +51,7 @@ export const CameraType = { back: 'back', front: 'front' } as any;
 export const useCameraPermissions = () => [{ granted: true, status: 'granted' }, noop] as const;
 export const useMicrophonePermissions = () => [{ granted: true, status: 'granted' }, noop] as const;
 
-// expo-router (ships CJS — stubbed so the presentational components' `router.back()` etc.
-// resolve without dragging the routing runtime into the web bundle).
+// expo-router
 export const router = {
   back: noop,
   push: noop,
@@ -82,6 +78,10 @@ export const StatusBar = NullComponent;
 export const setStatusBarStyle = noop;
 export const setStatusBarBackgroundColor = noop;
 export const setStatusBarHidden = noop;
+
+// expo-navigation-bar
+export const setStyle = noop;
+export const setVisibilityAsync = async () => undefined;
 
 // expo-video-thumbnails (VideoCard → thumbnail-utils imports it; only called when no thumbnail)
 export const getThumbnailAsync = async () => ({ uri: '', width: 0, height: 0 });

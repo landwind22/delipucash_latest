@@ -22,7 +22,7 @@ const config: StorybookConfig = {
     cfg.resolve = cfg.resolve ?? {};
     cfg.resolve.alias = [
       ...(Array.isArray(cfg.resolve.alias) ? cfg.resolve.alias : []),
-      // Native-only modules with no web build — stub them.
+      // Stub native modules (and bar APIs) so stories render cleanly in Vite.
       { find: 'react-native-purchases-ui', replacement: nativeOnlyStub },
       { find: 'react-native-purchases', replacement: nativeOnlyStub },
       { find: 'react-native-maps', replacement: nativeOnlyStub },
@@ -34,6 +34,7 @@ const config: StorybookConfig = {
       // expo-router ships CJS and leaks `exports` into the web bundle — stub it.
       { find: 'expo-router', replacement: nativeOnlyStub },
       { find: 'expo-status-bar', replacement: nativeOnlyStub },
+      { find: 'expo-navigation-bar', replacement: nativeOnlyStub },
       { find: 'expo-haptics', replacement: nativeOnlyStub },
       // The bare `@/services` barrel pulls ad/purchases/SSE hooks — stub it (SurveyCard
       // only needs formatCurrency). Must precede the general `@/` alias.

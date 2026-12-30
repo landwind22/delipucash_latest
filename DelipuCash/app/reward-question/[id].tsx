@@ -58,7 +58,8 @@ import { normalizeText, triggerHaptic } from "@/utils/quiz-utils";
 import { lockPortrait } from "@/hooks/useScreenOrientation";
 import { LinearGradient } from "expo-linear-gradient";
 import { Href, router, useLocalSearchParams } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import {
   AlertCircle,
   ArrowLeft,
@@ -185,7 +186,9 @@ const OptionItem = memo(function OptionItem({
 
 export default function RewardQuestionAnswerScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
+  const isKeyboardVisible = useKeyboardVisible();
   const insets = useSafeAreaInsets();
 
   // Lock to portrait — quiz layouts are designed exclusively for portrait orientation
@@ -949,7 +952,6 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
       <View
         style={[styles.loadingContainer, { backgroundColor: colors.background }]}
       >
-        <StatusBar style={statusBarStyle} />
         <RewardQuestionSkeleton />
       </View>
     );
@@ -961,7 +963,6 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
       <View
         style={[styles.loadingContainer, { backgroundColor: colors.background }]}
       >
-        <StatusBar style={statusBarStyle} />
         <AlertCircle
           size={ICON_SIZE["5xl"]}
           color={colors.error}
@@ -991,7 +992,6 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       {/* ── Header ── */}
       <View
@@ -1074,7 +1074,8 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
       {/* ── Content (animated for transitions) ── */}
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : isKeyboardVisible ? "padding" : undefined}
+        enabled={Platform.OS === "ios" || isKeyboardVisible}
         keyboardVerticalOffset={Platform.OS === "ios" ? insets.top + 60 : 0}
       >
       <Animated.View style={[{ flex: 1 }, transitionStyle]}>

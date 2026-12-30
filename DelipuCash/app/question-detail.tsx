@@ -21,7 +21,7 @@ import {
   useTheme,
 } from "@/utils/theme";
 import { router, useLocalSearchParams } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import { MessageSquare, Send } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -38,7 +38,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 export default function QuestionCommentsScreen(): React.ReactElement {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
 
@@ -152,7 +153,6 @@ export default function QuestionCommentsScreen(): React.ReactElement {
   if (isLoading) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <QuestionDetailSkeleton />
       </View>
     );
@@ -169,7 +169,6 @@ export default function QuestionCommentsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       <QuestionDetailHeader
         title="Discussion"

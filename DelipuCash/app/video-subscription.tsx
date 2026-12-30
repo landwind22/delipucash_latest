@@ -15,7 +15,7 @@
 import React, { useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { router } from 'expo-router';
 import { ArrowLeft, Upload, Wifi, Camera, Crown } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
@@ -34,7 +34,8 @@ import {
 import { useVideoPremium } from '@/services/purchasesHooks';
 
 export default function VideoSubscriptionScreen() {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const premiumRef = useRef<InlinePremiumSectionRef>(null);
   const navBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -50,7 +51,6 @@ export default function VideoSubscriptionScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
 
       {/* Header */}
       <View style={styles.header}>

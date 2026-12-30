@@ -7,7 +7,8 @@ import {
   View,
   type ViewStyle,
 } from 'react-native';
-import { StatusBar, type StatusBarStyle } from 'expo-status-bar';
+import { type StatusBarStyle } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { SafeAreaView, useSafeAreaInsets, type Edge } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import * as Haptics from '@/utils/haptics';
@@ -132,6 +133,7 @@ function ScreenWrapperComponent({
 }: ScreenWrapperProps): React.ReactElement {
   const router = useRouter();
   const { colors } = useTheme();
+  useStatusBar({ style: statusBarStyle, enabled: Boolean(statusBarStyle) });
   const { contentMaxWidth, isTablet } = useResponsiveLayout();
   const insets = useSafeAreaInsets();
 
@@ -153,8 +155,6 @@ function ScreenWrapperComponent({
       edges={safeAreaEdges}
       testID={testID}
     >
-      {statusBarStyle ? <StatusBar style={statusBarStyle} animated /> : null}
-
       {showHeader && (
         <Header
           title={headerTitle}

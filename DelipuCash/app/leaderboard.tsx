@@ -29,7 +29,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Image as ExpoImage } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
 import * as Haptics from "@/utils/haptics";
 import {
   ArrowLeft,
@@ -300,7 +300,8 @@ const RankedRow = memo(function RankedRow({
 
 // ─── Main Screen ────────────────────────────────────────────────────────────
 export default function LeaderboardScreen() {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
 
   const [selectedTab, setSelectedTab] = useState<TimePeriod>("all");
@@ -450,7 +451,6 @@ export default function LeaderboardScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       {/* Header */}
       <Animated.View

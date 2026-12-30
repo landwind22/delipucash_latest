@@ -12,7 +12,8 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
-import { StatusBar } from "expo-status-bar";
+import { useStatusBar } from "@/hooks/useStatusBar";
+import { useKeyboardVisible } from "@/hooks/useKeyboardVisible";
 import { ArrowLeft, Lock, CheckCircle, AlertCircle } from "lucide-react-native";
 import { useTheme, ThemeColors, SPACING, TYPOGRAPHY, RADIUS } from "@/utils/theme";
 import { FormInput } from "@/components/FormInput";
@@ -46,15 +47,13 @@ const validationSchema: ValidationSchema = {
 
 interface SuccessScreenProps {
   colors: ThemeColors;
-  statusBarStyle: "light" | "dark" | "auto" | "inverted";
   insets: { top: number; bottom: number };
   onBackToLogin: () => void;
 }
 
 const SuccessScreen = memo<SuccessScreenProps>(
-  ({ colors, statusBarStyle, insets, onBackToLogin }) => (
+  ({ colors, insets, onBackToLogin }) => (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <View
         style={[
           styles.successContainer,
@@ -91,16 +90,14 @@ SuccessScreen.displayName = "SuccessScreen";
 
 interface InvalidTokenScreenProps {
   colors: ThemeColors;
-  statusBarStyle: "light" | "dark" | "auto" | "inverted";
   insets: { top: number; bottom: number };
   onRequestNew: () => void;
   onBackToLogin: () => void;
 }
 
 const InvalidTokenScreen = memo<InvalidTokenScreenProps>(
-  ({ colors, statusBarStyle, insets, onRequestNew, onBackToLogin }) => (
+  ({ colors, insets, onRequestNew, onBackToLogin }) => (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
       <View
         style={[
           styles.successContainer,
@@ -148,7 +145,9 @@ InvalidTokenScreen.displayName = "InvalidTokenScreen";
  */
 export default function ResetPasswordScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
+  const isKeyboardVisible = useKeyboardVisible();
   const params = useLocalSearchParams<{ token?: string; email?: string }>();
 
   const { mutateAsync: validateResetToken } = useValidateResetTokenMutation();
@@ -290,7 +289,6 @@ export default function ResetPasswordScreen(): React.ReactElement {
   if (validatingToken) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color={colors.primary} style={{ marginBottom: SPACING.md }} />
           <Text style={[styles.loadingText, { color: colors.textSecondary }]}>
@@ -306,7 +304,6 @@ export default function ResetPasswordScreen(): React.ReactElement {
     return (
       <InvalidTokenScreen
         colors={colors}
-        statusBarStyle={statusBarStyle}
         insets={{ top: insets.top, bottom: insets.bottom }}
         onRequestNew={handleRequestNew}
         onBackToLogin={handleBackToLogin}
@@ -319,7 +316,6 @@ export default function ResetPasswordScreen(): React.ReactElement {
     return (
       <SuccessScreen
         colors={colors}
-        statusBarStyle={statusBarStyle}
         insets={{ top: insets.top, bottom: insets.bottom }}
         onBackToLogin={handleBackToLogin}
       />
@@ -328,10 +324,10 @@ export default function ResetPasswordScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} />
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : isKeyboardVisible ? "padding" : undefined}
+        enabled={Platform.OS === "ios" || isKeyboardVisible}
         style={styles.keyboardView}
       >
         <ScrollView

@@ -9,7 +9,7 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { router, type Href } from 'expo-router';
 import {
   ArrowLeft,
@@ -195,7 +195,8 @@ function SubscriptionStatusCard({
 }
 
 export default function SubscriptionScreen() {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const insets = useSafeAreaInsets();
   const { contentMaxWidth } = useResponsiveLayout();
   const isAuthenticated = useAuthStore((s) => Boolean(s.auth?.token));
@@ -247,7 +248,6 @@ export default function SubscriptionScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]} edges={['top']}>
-      <StatusBar style={isDark ? 'light' : 'dark'} />
 
       <View style={styles.header}>
         <Pressable

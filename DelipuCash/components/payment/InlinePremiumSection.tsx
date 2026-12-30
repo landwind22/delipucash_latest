@@ -672,7 +672,10 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
               )}
 
               {momoStep === 'enter_phone' && (
-                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+                <KeyboardAvoidingView
+                  behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                  enabled={Platform.OS === 'ios'}
+                >
                   <Text style={[styles.sectionLabel, { color: colors.text }]}>
                     Enter your {selectedProvider} number
                   </Text>

@@ -24,7 +24,7 @@ import Animated, {
   FadeIn,
   FadeInDown,
 } from 'react-native-reanimated';
-import { StatusBar } from 'expo-status-bar';
+import { useStatusBar } from '@/hooks/useStatusBar';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -346,7 +346,8 @@ SupportErrorState.displayName = 'SupportErrorState';
 // ---------------------------------------------------------------------------
 
 export default function HelpSupportScreen() {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors } = useTheme();
+  useStatusBar();
   const router = useRouter();
   const { showToast } = useToast();
 
@@ -768,7 +769,6 @@ export default function HelpSupportScreen() {
       style={[styles.container, { backgroundColor: colors.background }]}
       edges={['top', 'bottom']}
     >
-      <StatusBar style={statusBarStyle} />
 
       {/* Header */}
       <View

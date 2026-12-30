@@ -36,7 +36,6 @@ import * as Haptics from '@/utils/haptics';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import * as VideoThumbnails from 'expo-video-thumbnails';
-import { StatusBar } from 'expo-status-bar';
 import { router, Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
@@ -118,7 +117,7 @@ function UploadModalComponent({
 }: UploadModalProps): React.ReactElement {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
-  const { style: statusBarStyle } = useStatusBar();
+  useStatusBar({ enabled: visible });
   const insets = useSafeAreaInsets();
   const { hasVideoPremium, maxUploadSize } = useVideoPremiumAccess();
 
@@ -632,7 +631,6 @@ function UploadModalComponent({
         style={[styles.container, { backgroundColor: colors.background }]}
         behavior="padding"
       >
-        <StatusBar style={statusBarStyle} animated />
         {/* Header */}
         <View style={[styles.header, { borderBottomColor: colors.border, paddingTop: insets.top + SPACING.base }]}>
           <TouchableOpacity

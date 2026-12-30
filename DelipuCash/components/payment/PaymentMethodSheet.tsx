@@ -51,6 +51,7 @@ import { MoMoProcessingStatus } from './MoMoProcessingStatus';
 import { useMoMoPaymentFlow, useMoMoPlans, type FeatureType } from '@/services/subscriptionPaymentHooks';
 import { isDirectMoMoEnabled } from '@/utils/billingConfig';
 import { useReducedMotion } from '@/utils/accessibility';
+import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
@@ -112,6 +113,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
+  const isKeyboardVisible = useKeyboardVisible(visible);
   const { isTablet, sheetMaxWidth } = useResponsiveLayout();
   const momoFlow = useMoMoPaymentFlow(featureType);
   const { reset: resetMoMoFlow } = momoFlow;
@@ -264,7 +266,8 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
         accessibilityLabel={step === 'PROCESSING' ? 'Processing payment, please wait' : 'Close payment sheet'}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior={Platform.OS === 'ios' ? 'padding' : isKeyboardVisible ? 'padding' : undefined}
+          enabled={Platform.OS === 'ios' || isKeyboardVisible}
           style={styles.keyboardAvoid}
         >
           <Pressable
