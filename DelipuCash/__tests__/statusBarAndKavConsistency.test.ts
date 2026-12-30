@@ -1,5 +1,6 @@
 import React from 'react';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
 import { Keyboard, Platform } from 'react-native';
@@ -107,8 +108,19 @@ function resolveRelativeTsFile(fromFile: string, specifier: string): string | nu
   return null;
 }
 
-function collectLocalImports(sourceFile: ts.SourceFile, fileName: string): Map<string, string> {
-  const imports = new Map<string, string>();
+interface LocalImportTarget {
+  filePath: string;
+  exportName: string;
+}
+
+type FunctionLikeNode =
+  | ts.FunctionDeclaration
+  | ts.FunctionExpression
+  | ts.ArrowFunction
+  | ts.MethodDeclaration;
+
+function collectLocalImports(sourceFile: ts.SourceFile, fileName: string): Map<string, LocalImportTarget> {
+  const imports = new Map<string, LocalImportTarget>();
   for (const stmt of sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
     const spec = stmt.moduleSpecifier.text;
@@ -118,54 +130,175 @@ function collectLocalImports(sourceFile: ts.SourceFile, fileName: string): Map<s
     const clause = stmt.importClause;
     if (!clause) continue;
     if (clause.name) {
-      imports.set(clause.name.text, resolved);
+      imports.set(clause.name.text, { filePath: resolved, exportName: 'default' });
     }
     if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
       for (const el of clause.namedBindings.elements) {
-        imports.set(el.name.text, resolved);
+        const exportName = el.propertyName ? el.propertyName.text : el.name.text;
+        imports.set(el.name.text, { filePath: resolved, exportName });
       }
     }
   }
   return imports;
 }
 
-function fileHandlesSafeArea(filePath: string): boolean {
-  const content = fs.readFileSync(filePath, 'utf8');
-  const sourceFile = ts.createSourceFile(
-    filePath,
-    content,
-    ts.ScriptTarget.Latest,
-    true,
-    filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-  let handled = false;
-  const visit = (node: ts.Node) => {
-    if (handled) return;
-    if (
-      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-      ts.isIdentifier(node.tagName) &&
-      node.tagName.text === 'SafeAreaView'
-    ) {
-      handled = true;
+function unwrapComponentFunction(expr: ts.Expression): FunctionLikeNode | undefined {
+  let current = unwrapParens(expr);
+  while (ts.isCallExpression(current) && current.arguments.length > 0) {
+    current = unwrapParens(current.arguments[0]);
+  }
+  if (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) {
+    return current;
+  }
+  return undefined;
+}
+
+function findExportedComponentFunction(
+  sourceFile: ts.SourceFile,
+  exportName: string,
+): FunctionLikeNode | undefined {
+  const hasExportModifier = (node: ts.HasModifiers) =>
+    node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+  const hasDefaultModifier = (node: ts.HasModifiers) =>
+    node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword) ?? false;
+
+  for (const stmt of sourceFile.statements) {
+    if (exportName === 'default') {
+      if (ts.isExportAssignment(stmt)) {
+        const fn = unwrapComponentFunction(stmt.expression);
+        if (fn) return fn;
+        if (ts.isIdentifier(stmt.expression)) {
+          return findExportedComponentFunction(sourceFile, stmt.expression.text);
+        }
+      }
+      if (ts.isFunctionDeclaration(stmt) && hasExportModifier(stmt) && hasDefaultModifier(stmt)) {
+        return stmt;
+      }
+      continue;
+    }
+
+    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === exportName) {
+      return stmt;
+    }
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === exportName && decl.initializer) {
+          const fn = unwrapComponentFunction(decl.initializer);
+          if (fn) return fn;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function nodeReferencesAnyIdentifier(node: ts.Node, names: Set<string>): boolean {
+  let found = false;
+  const visit = (current: ts.Node) => {
+    if (found) return;
+    if (ts.isIdentifier(current) && names.has(current.text)) {
+      found = true;
       return;
     }
+    ts.forEachChild(current, visit);
+  };
+  visit(node);
+  return found;
+}
+
+function functionAppliesSafeAreaInsets(fn: FunctionLikeNode): boolean {
+  if (!fn.body) return false;
+  const trackedVars = new Set<string>();
+  const findInsetsVar = (node: ts.Node) => {
     if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === 'useSafeAreaInsets'
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      ts.isIdentifier(node.initializer.expression) &&
+      node.initializer.expression.text === 'useSafeAreaInsets'
     ) {
-      handled = true;
+      trackedVars.add(node.name.text);
+    }
+    ts.forEachChild(node, findInsetsVar);
+  };
+  findInsetsVar(fn.body);
+  if (trackedVars.size === 0) return false;
+
+  // One propagation pass handles derived padding constants (e.g. headerTopPadding).
+  let added = true;
+  while (added) {
+    added = false;
+    const propagate = (node: ts.Node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        !trackedVars.has(node.name.text) &&
+        node.initializer &&
+        nodeReferencesAnyIdentifier(node.initializer, trackedVars)
+      ) {
+        trackedVars.add(node.name.text);
+        added = true;
+      }
+      ts.forEachChild(node, propagate);
+    };
+    propagate(fn.body);
+  }
+
+  let appliedInJsx = false;
+  const findInJsx = (node: ts.Node) => {
+    if (appliedInJsx) return;
+    if (
+      ts.isJsxAttribute(node) &&
+      ts.isIdentifier(node.name) &&
+      (node.name.text === 'style' || node.name.text === 'contentContainerStyle') &&
+      node.initializer &&
+      nodeReferencesAnyIdentifier(node.initializer, trackedVars)
+    ) {
+      appliedInJsx = true;
+      return;
+    }
+    ts.forEachChild(node, findInJsx);
+  };
+  findInJsx(fn.body);
+  return appliedInJsx;
+}
+
+function functionReturnsAllSafeAreaViews(fn: FunctionLikeNode): boolean {
+  if (!fn.body) return false;
+  if (!ts.isBlock(fn.body)) {
+    return subtreeHasSafeAreaView(fn.body);
+  }
+  const returnExprs: ts.Expression[] = [];
+  const visit = (node: ts.Node) => {
+    if (node !== fn && ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && node.expression) {
+      returnExprs.push(node.expression);
       return;
     }
     ts.forEachChild(node, visit);
   };
-  visit(sourceFile);
-  return handled;
+  visit(fn.body);
+  return returnExprs.length > 0 && returnExprs.every((expr) => subtreeHasSafeAreaView(expr));
+}
+
+function exportedComponentHandlesSafeArea(target: LocalImportTarget): boolean {
+  const content = fs.readFileSync(target.filePath, 'utf8');
+  const sourceFile = ts.createSourceFile(
+    target.filePath,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    target.filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const fn = findExportedComponentFunction(sourceFile, target.exportName);
+  if (!fn) return false;
+  return functionReturnsAllSafeAreaViews(fn) || functionAppliesSafeAreaInsets(fn);
 }
 
 function exprIsSafeAreaHandled(
   expr: ts.Expression,
-  localImports: Map<string, string>,
+  localImports: Map<string, LocalImportTarget>,
 ): boolean {
   const unwrapped = unwrapParens(expr);
   if (subtreeHasSafeAreaView(unwrapped)) return true;
@@ -175,16 +308,16 @@ function exprIsSafeAreaHandled(
       ? unwrapped.tagName
       : undefined;
   if (tagName && ts.isIdentifier(tagName)) {
-    const resolved = localImports.get(tagName.text);
-    if (resolved) return fileHandlesSafeArea(resolved);
+    const target = localImports.get(tagName.text);
+    if (target) return exportedComponentHandlesSafeArea(target);
   }
   return false;
 }
 
 function identifierAssignmentsAllSafeInFunction(
-  fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration,
+  fn: FunctionLikeNode,
   name: string,
-  localImports: Map<string, string>,
+  localImports: Map<string, LocalImportTarget>,
 ): boolean {
   const assignments: ts.Expression[] = [];
   const visit = (current: ts.Node) => {
@@ -211,7 +344,7 @@ function identifierAssignmentsAllSafeInFunction(
 
 function modalSubtreeHasSafeAreaView(
   modalScope: ts.Node,
-  localImports: Map<string, string>,
+  localImports: Map<string, LocalImportTarget>,
 ): boolean {
   if (subtreeHasSafeAreaView(modalScope)) return true;
   const fn = getEnclosingFunction(modalScope);
@@ -240,21 +373,7 @@ function enclosingFunctionCallsUseSafeAreaInsets(node: ts.Node): boolean {
       ts.isArrowFunction(current) ||
       ts.isMethodDeclaration(current)
     ) {
-      let called = false;
-      const visit = (child: ts.Node) => {
-        if (called) return;
-        if (
-          ts.isCallExpression(child) &&
-          ts.isIdentifier(child.expression) &&
-          child.expression.text === 'useSafeAreaInsets'
-        ) {
-          called = true;
-          return;
-        }
-        ts.forEachChild(child, visit);
-      };
-      if (current.body) visit(current.body);
-      if (called) return true;
+      if (functionAppliesSafeAreaInsets(current)) return true;
     }
     current = current.parent;
   }
@@ -430,6 +549,40 @@ describe('StatusBar and KeyboardAvoidingView consistency', () => {
         'function C() { let content; return <Modal statusBarTranslucent>{content}</Modal>; }',
       ),
     ).toBe(true);
+    expect(
+      hasUnsafeTranslucentModal(
+        'unused-insets-hook.tsx',
+        'function C() { const insets = useSafeAreaInsets(); return <Modal statusBarTranslucent><View /></Modal>; }',
+      ),
+    ).toBe(true);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'modal-guard-'));
+    try {
+      const mixedPath = path.join(tmpDir, 'MixedExports.tsx');
+      fs.writeFileSync(
+        mixedPath,
+        [
+          'export const Safe = () => <SafeAreaView><View /></SafeAreaView>;',
+          'export const Unsafe = () => { const insets = useSafeAreaInsets(); return <View />; };',
+          'export const SafeHook = () => { const insets = useSafeAreaInsets(); return <View style={{ paddingBottom: insets.bottom }} />; };',
+        ].join('\n'),
+      );
+      const consumerPath = path.join(tmpDir, 'Consumer.tsx');
+      expect(
+        hasUnsafeTranslucentModal(
+          consumerPath,
+          "import { Unsafe } from './MixedExports'; function C() { const content = <Unsafe />; return <Modal statusBarTranslucent>{content}</Modal>; }",
+        ),
+      ).toBe(true);
+      expect(
+        hasUnsafeTranslucentModal(
+          consumerPath,
+          "import { SafeHook } from './MixedExports'; function C() { const content = <SafeHook />; return <Modal statusBarTranslucent>{content}</Modal>; }",
+        ),
+      ).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

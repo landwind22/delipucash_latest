@@ -86,7 +86,11 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingBottom: Math.max(SPACING['2xl'], insets.bottom + SPACING.md) },
+            {
+              paddingBottom: Math.max(SPACING['2xl'], insets.bottom + SPACING.md),
+              paddingLeft: Math.max(SPACING.lg, insets.left),
+              paddingRight: Math.max(SPACING.lg, insets.right),
+            },
           ]}
         >
           {/* Header */}
