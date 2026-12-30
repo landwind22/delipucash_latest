@@ -56,53 +56,91 @@ function buildDeviceInfo(req) {
   };
 }
 
+export async function rotateSessionInTx(
+  tx,
+  prev,
+  req,
+  now = new Date(),
+  { expirePrevForRevocationOnly = false } = {},
+) {
+  if (!prev || !prev.isActive) return null;
+
+  if (prev.tokenFamily) {
+    await tx.loginSession.updateMany({
+      where: {
+        tokenFamily: prev.tokenFamily,
+        isActive: false,
+        id: { not: prev.id },
+        refreshTokenHash: { not: null },
+        refreshTokenExpiresAt: { gt: new Date(0) },
+      },
+      data: { refreshTokenExpiresAt: new Date(0) },
+    });
+  }
+
+  const revoked = await tx.loginSession.updateMany({
+    where: { id: prev.id, isActive: true, refreshTokenHash: prev.refreshTokenHash },
+    data: {
+      isActive: false,
+      logoutTime: now,
+      lastActivity: now,
+      ...(expirePrevForRevocationOnly ? { refreshTokenExpiresAt: new Date(0) } : {}),
+    },
+  });
+  if (revoked.count !== 1) return null;
+
+  const sessionId = crypto.randomUUID();
+  const accessToken = generateAccessToken(prev.userId, sessionId);
+  const accessTokenHash = hashToken(accessToken);
+  const rawRefreshToken = generateRefreshToken();
+  const refreshTokenHash = hashToken(rawRefreshToken);
+  const expiresAt = new Date(now.getTime() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
+
+  await tx.loginSession.create({
+    data: {
+      id: sessionId,
+      userId: prev.userId,
+      deviceInfo: buildDeviceInfo(req),
+      ipAddress: req?.ip || null,
+      userAgent: req?.headers?.['user-agent'] || null,
+      sessionToken: accessTokenHash,
+      refreshTokenHash,
+      refreshTokenExpiresAt: expiresAt,
+      tokenFamily: prev.tokenFamily || crypto.randomUUID(),
+      isActive: true,
+      createdAt: now,
+    },
+  });
+
+  return { accessToken, refreshToken: rawRefreshToken, sessionId };
+}
+
 export async function issueTokenPair(userId, req, existingSessionId) {
+  if (existingSessionId) {
+    return prisma.$transaction(
+      async (tx) => {
+        const prev = await tx.loginSession.findUnique({
+          where: { id: existingSessionId },
+          select: { id: true, userId: true, tokenFamily: true, isActive: true, refreshTokenHash: true },
+        });
+        const rotated = await rotateSessionInTx(tx, prev, req);
+        if (!rotated) {
+          const err = new Error('Refresh token already rotated or revoked');
+          err.statusCode = 401;
+          throw err;
+        }
+        return rotated;
+      },
+      { isolationLevel: 'Serializable' },
+    );
+  }
+
   const sessionId = crypto.randomUUID();
   const accessToken = generateAccessToken(userId, sessionId);
   const accessTokenHash = hashToken(accessToken);
   const rawRefreshToken = generateRefreshToken();
   const refreshTokenHash = hashToken(rawRefreshToken);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
-
-  if (existingSessionId) {
-    const rotated = await prisma.$transaction(async (tx) => {
-      const prev = await tx.loginSession.findUnique({
-        where: { id: existingSessionId },
-        select: { id: true, userId: true, tokenFamily: true, isActive: true, refreshTokenHash: true },
-      });
-      if (!prev || !prev.isActive) return null;
-
-      const revoked = await tx.loginSession.updateMany({
-        where: { id: prev.id, isActive: true, refreshTokenHash: prev.refreshTokenHash },
-        data: { isActive: false, logoutTime: new Date(), lastActivity: new Date() },
-      });
-      if (revoked.count !== 1) return null;
-
-      await tx.loginSession.create({
-        data: {
-          id: sessionId,
-          userId: prev.userId,
-          deviceInfo: buildDeviceInfo(req),
-          ipAddress: req?.ip || null,
-          userAgent: req?.headers?.['user-agent'] || null,
-          sessionToken: accessTokenHash,
-          refreshTokenHash,
-          refreshTokenExpiresAt: expiresAt,
-          tokenFamily: prev.tokenFamily || crypto.randomUUID(),
-          isActive: true,
-        },
-      });
-      return true;
-    });
-
-    if (!rotated) {
-      const err = new Error('Refresh token already rotated or revoked');
-      err.statusCode = 401;
-      throw err;
-    }
-
-    return { accessToken, refreshToken: rawRefreshToken, sessionId };
-  }
 
   await prisma.loginSession.create({
     data: {

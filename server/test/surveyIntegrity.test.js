@@ -37,6 +37,7 @@ mock.module('../lib/rewardConfig.mjs', {
   },
 });
 
+const { validateConditionalLogic } = await import('../lib/surveyConditionalLogic.mjs');
 const {
   submitSurveyResponse,
   getSurveyById,
@@ -312,4 +313,24 @@ test('submitSurveyResponse invalidates cached survey lists', async () => {
 
   await getSurveysByStatus({ params: { status: 'running' }, query: { page: '9', limit: '20' } }, makeRes());
   assert.equal(listCalls, 2);
+});
+
+test('validateConditionalLogic rejects blank, boolean, and non-numeric rule values', () => {
+  const base = [{ id: 'q1', text: 'Score' }];
+  const withRule = (operator, value) => [
+    ...base,
+    { id: 'q2', text: 'Why', conditionalLogic: { logicType: 'all', rules: [{ sourceQuestionId: 'q1', operator, value }] } },
+  ];
+
+  assert.match(validateConditionalLogic(withRule('equals', '   '))[0]?.message || '', /comparison value/i);
+  assert.match(validateConditionalLogic(withRule('contains', ''))[0]?.message || '', /comparison value/i);
+  assert.match(validateConditionalLogic(withRule('equals', []))[0]?.message || '', /comparison value/i);
+  assert.match(validateConditionalLogic(withRule('greater_than', []))[0]?.message || '', /comparison value/i);
+  assert.match(validateConditionalLogic(withRule('greater_than', true))[0]?.message || '', /valid number/i);
+  assert.match(validateConditionalLogic(withRule('less_than', 'abc'))[0]?.message || '', /valid number/i);
+  assert.match(validateConditionalLogic(withRule('greater_than', { toString: null }))[0]?.message || '', /valid number/i);
+  assert.deepEqual(validateConditionalLogic(withRule('greater_than', [5])), []);
+  assert.deepEqual(validateConditionalLogic(withRule('greater_than', '5')), []);
+  assert.deepEqual(validateConditionalLogic(withRule('greater_than', 0)), []);
+  assert.deepEqual(validateConditionalLogic(withRule('is_empty', undefined)), []);
 });

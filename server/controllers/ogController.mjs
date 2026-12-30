@@ -20,7 +20,7 @@ function applyHtmlSecurityHeaders(res) {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
+    "default-src 'none'; base-uri 'none'; form-action 'none'; img-src https: http: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'",
   );
 }
 
@@ -224,18 +224,200 @@ function generateVideoOgPage({
 </html>`;
 }
 
-function generateErrorPage(message) {
+export const surveyOgRedirect = async (req, res) => {
+  const { id } = req.params;
+  applyHtmlSecurityHeaders(res);
+
+  if (!isValidUuid(id)) {
+    return res.status(400).send(generateErrorPage('Invalid survey link.', 'Survey Not Found'));
+  }
+
+  try {
+    const survey = await prisma.survey.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        rewardAmount: true,
+        maxResponses: true,
+        responsesSubmitted: true,
+        createdAt: true,
+        user: { select: { firstName: true, lastName: true } },
+        _count: { select: { uploads: true } },
+      },
+    });
+    if (!survey) {
+      res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300');
+      return res.status(404).send(generateErrorPage('This survey is no longer available.', 'Survey Not Found'));
+    }
+
+    const rawTitle = (survey.title || 'Untitled Survey').slice(0, 200);
+    const rawDescription = survey.description
+      ? survey.description.slice(0, 200)
+      : `Take this survey and earn rewards on ${APP_NAME}!`;
+    const safeTitle = escapeHtml(rawTitle);
+    const creatorName = survey.user
+      ? escapeHtml(`${survey.user.firstName || ''} ${survey.user.lastName || ''}`.trim())
+      : '';
+    const questionCount = survey._count?.uploads || 0;
+    const rewardAmount = Number.isFinite(survey.rewardAmount) ? survey.rewardAmount : 0;
+    const pageUrl = `${OG_BASE_URL}/survey/${encodeURIComponent(id)}`;
+    const deepLink = `${APP_SCHEME}://survey/${encodeURIComponent(id)}`;
+    const ogTitle = `${safeTitle} | ${APP_NAME}`;
+    const ogDescription = escapeHtml(
+      survey.description ? `${rawDescription} — Earn rewards on ${APP_NAME}!` : rawDescription,
+    );
+
+    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600');
+    return res.send(
+      generateSurveyOgPage({
+        ogTitle,
+        ogDescription,
+        rawTitle,
+        rawDescription,
+        thumbnailUrl: FALLBACK_OG_IMAGE,
+        pageUrl,
+        deepLink,
+        safeTitle,
+        creatorName,
+        questionCount,
+        rewardAmount,
+        responsesSubmitted: survey.responsesSubmitted || 0,
+        maxResponses: survey.maxResponses ?? null,
+        createdAt: survey.createdAt,
+      }),
+    );
+  } catch (error) {
+    console.error('[OG] Error generating survey OG page:', error);
+    return res.status(500).send(generateErrorPage('Something went wrong. Please try again.', 'Survey Not Found'));
+  }
+};
+
+function generateSurveyOgPage({
+  ogTitle,
+  ogDescription,
+  rawTitle,
+  rawDescription,
+  thumbnailUrl,
+  pageUrl,
+  deepLink,
+  safeTitle,
+  creatorName,
+  questionCount,
+  rewardAmount,
+  responsesSubmitted,
+  maxResponses,
+  createdAt,
+}) {
+  const safeSupportEmail = escapeHtml(SUPPORT_EMAIL);
+  const jsonLdObj = {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    name: rawTitle,
+    description: rawDescription,
+    url: pageUrl,
+    image: thumbnailUrl,
+  };
+  if (createdAt) jsonLdObj.datePublished = new Date(createdAt).toISOString();
+  const jsonLd = safeJsonForHtmlScript(jsonLdObj, 2);
+  const questionsLabel = `${questionCount} ${questionCount === 1 ? 'question' : 'questions'}`;
+  const responseLabel = maxResponses
+    ? `${formatCount(responsesSubmitted)} / ${formatCount(maxResponses)} responses`
+    : `${formatCount(responsesSubmitted)} responses`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>${ogTitle}</title>
+  <link rel="canonical" href="${escapeHtml(pageUrl)}">
+  <meta property="og:title" content="${ogTitle}">
+  <meta property="og:description" content="${ogDescription}">
+  <meta property="og:image" content="${escapeHtml(thumbnailUrl)}">
+  <meta property="og:image:alt" content="${ogDescription}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="${escapeHtml(pageUrl)}">
+  <meta property="og:site_name" content="${APP_NAME}">
+  <meta property="og:locale" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${ogTitle}">
+  <meta name="twitter:description" content="${ogDescription}">
+  <meta name="twitter:image" content="${escapeHtml(thumbnailUrl)}">
+  <script type="application/ld+json">${jsonLd}</script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: linear-gradient(135deg, #0f0f1a 0%, #1a1a2e 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; color: #fff; }
+    .card { background: #1e1e30; border-radius: 20px; max-width: 400px; width: 100%; overflow: hidden; border: 1px solid rgba(255,255,255,0.08); }
+    .content { padding: 24px 20px 20px; }
+    .badge { display: inline-block; background: rgba(99,102,241,0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.35); border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; margin-bottom: 12px; }
+    .title { font-size: 20px; font-weight: 700; color: #fff; margin-bottom: 8px; }
+    .description { font-size: 14px; line-height: 1.45; color: rgba(255,255,255,0.72); margin-bottom: 14px; }
+    .creator { font-size: 13px; color: rgba(255,255,255,0.58); margin-bottom: 12px; }
+    .stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; font-size: 13px; color: rgba(255,255,255,0.65); }
+    .btn { display: block; width: 100%; padding: 14px; border: none; border-radius: 12px; font-size: 16px; font-weight: 600; text-align: center; text-decoration: none; margin-bottom: 10px; }
+    .btn-primary { background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%); color: #fff; }
+    .btn-secondary { background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.7); }
+    .hidden { display: none; }
+    .branding { text-align: center; padding: 16px 20px 20px; border-top: 1px solid rgba(255,255,255,0.06); color: rgba(255,255,255,0.35); font-size: 12px; }
+    .branding a { color: #6366f1; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="content">
+      <span class="badge">Survey</span>
+      <h1 class="title">${safeTitle}</h1>
+      <p class="description">${escapeHtml(rawDescription)}</p>
+      ${creatorName ? `<p class="creator">by ${creatorName}</p>` : ''}
+      <div class="stats">
+        <span>${escapeHtml(questionsLabel)}</span>
+        <span>${escapeHtml(responseLabel)}</span>
+        ${rewardAmount > 0 ? `<span>Reward: UGX ${escapeHtml(String(Math.round(rewardAmount)))}</span>` : ''}
+      </div>
+      <div id="phase-loading"><p>Opening in ${APP_NAME} app&hellip;</p></div>
+      <div id="phase-fallback" class="hidden">
+        <a href="${escapeHtml(deepLink)}" class="btn btn-primary">Open in ${APP_NAME} App</a>
+        <a id="store-link" href="${escapeHtml(GOOGLE_PLAY_URL)}" class="btn btn-secondary">Get the App</a>
+      </div>
+    </div>
+    <div class="branding"><p>${APP_NAME} — Share feedback &amp; earn.<br>Need help? <a href="mailto:${safeSupportEmail}">${safeSupportEmail}</a></p></div>
+  </div>
+  <script>
+    (function() {
+      var deepLink = ${safeJsonForHtmlScript(deepLink)};
+      var fallback = document.getElementById('phase-fallback');
+      var loading = document.getElementById('phase-loading');
+      var storeLink = document.getElementById('store-link');
+      if (/iPhone|iPad|iPod/i.test(navigator.userAgent || '')) {
+        storeLink.href = ${safeJsonForHtmlScript(APP_STORE_URL)};
+        storeLink.textContent = 'Get on App Store';
+      } else {
+        storeLink.textContent = 'Get on Google Play';
+      }
+      setTimeout(function() { window.location.href = deepLink; }, 300);
+      setTimeout(function() { loading.classList.add('hidden'); fallback.classList.remove('hidden'); }, 2500);
+      document.addEventListener('visibilitychange', function() { if (document.hidden) loading.classList.add('hidden'); });
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+function generateErrorPage(message, heading = 'Video Not Found') {
+  const safeHeading = escapeHtml(heading);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Video Not Found – ${APP_NAME}</title>
+  <title>${safeHeading} – ${APP_NAME}</title>
   <style>body{font-family:sans-serif;background:#0f0f1a;color:#fff;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px;margin:0}.card{background:#1e1e30;border-radius:20px;padding:40px 24px;max-width:400px;width:100%;text-align:center}h1{color:#ef4444;font-size:20px;margin-bottom:12px}p{color:rgba(255,255,255,0.6);font-size:15px}.btn{display:inline-block;margin-top:20px;padding:12px 24px;background:#6366f1;color:#fff;border-radius:10px;text-decoration:none}</style>
 </head>
 <body>
   <div class="card">
-    <h1>Video Not Found</h1>
+    <h1>${safeHeading}</h1>
     <p>${escapeHtml(message)}</p>
     <a href="${escapeHtml(APP_SCHEME)}://" class="btn">Open ${APP_NAME}</a>
   </div>
