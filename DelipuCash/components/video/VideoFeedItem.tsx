@@ -63,6 +63,7 @@ import {
   Clock,
   ExternalLink,
   Info,
+  MoreVertical,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 import {
@@ -993,7 +994,6 @@ function VideoFeedItemComponent({
 
   const lastTapRef = useRef<number>(0);
   const wasDoubleTapRef = useRef(false);
-  const buttonTappedRef = useRef(false);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const thumbnailFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seekHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1305,12 +1305,7 @@ function VideoFeedItemComponent({
     };
   }, [showControls, isPlaying]);
 
-  // ============================================================================
-  // HANDLERS
-  // ============================================================================
-
   const handleSeek = useCallback((time: number) => {
-    buttonTappedRef.current = true;
     if (!isMountedRef.current || duration <= 0) return;
     const clampedTime = Math.max(0, Math.min(time, duration));
     if (clampedTime < duration - 0.5) hasEndedRef.current = false;
@@ -1323,7 +1318,6 @@ function VideoFeedItemComponent({
   }, [isYouTube, duration]);
 
   const handleScrubStart = useCallback(() => {
-    buttonTappedRef.current = true;
     isScrubbingRef.current = true;
   }, []);
 
@@ -1331,9 +1325,7 @@ function VideoFeedItemComponent({
     isScrubbingRef.current = false;
   }, []);
 
-  // 2026: Ad CTA press handler — opens ad URL or delegates to parent
   const handleAdCtaPress = useCallback(() => {
-    buttonTappedRef.current = true;
     if (!video.isSponsored) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (onAdCtaPress) {
@@ -1343,9 +1335,7 @@ function VideoFeedItemComponent({
     }
   }, [video, onAdCtaPress]);
 
-  // 2026: "Why this ad?" feedback handler
   const handleAdFeedback = useCallback(() => {
-    buttonTappedRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
     onAdFeedback?.(video);
   }, [video, onAdFeedback]);
@@ -1504,13 +1494,11 @@ function VideoFeedItemComponent({
   }, [onExpand, video]);
 
   const handleToggleMute = useCallback(() => {
-    buttonTappedRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     toggleMute();
   }, [toggleMute]);
 
   const handleCreatorProfile = useCallback((_creatorId: string) => {
-    buttonTappedRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     // Profile route placeholder — wire when creator profile screen exists
   }, []);
@@ -1520,12 +1508,10 @@ function VideoFeedItemComponent({
     : 'creator';
 
   const handleCreatorFollow = useCallback((cid: string) => {
-    buttonTappedRef.current = true;
     followMutation.mutate(cid);
   }, [followMutation]);
 
   const handleCreatorUnfollow = useCallback((cid: string) => {
-    buttonTappedRef.current = true;
     unfollowMutation.mutate(cid, {
       onSuccess: () => {
         showToast({
@@ -1567,14 +1553,10 @@ function VideoFeedItemComponent({
       return;
     }
     scheduleTimeout(() => {
-      if (buttonTappedRef.current) {
-        buttonTappedRef.current = false;
+      if (lastTapRef.current === 0 || Date.now() - lastTapRef.current < DOUBLE_TAP_DELAY) {
         return;
       }
-
-      if (Date.now() - lastTapRef.current >= DOUBLE_TAP_DELAY) {
-        handlePlayPause();
-      }
+      handlePlayPause();
     }, DOUBLE_TAP_DELAY);
   }, [handlePlayPause, scheduleTimeout]);
 
@@ -1611,11 +1593,9 @@ function VideoFeedItemComponent({
     [handleLongPress, reducedMotion, scale]
   );
 
-  const nativeGesture = useMemo(() => Gesture.Native(), []);
-
   const composedGesture = useMemo(
-    () => Gesture.Simultaneous(nativeGesture, Gesture.Exclusive(longPressGesture, tapGesture)),
-    [nativeGesture, longPressGesture, tapGesture],
+    () => Gesture.Exclusive(longPressGesture, tapGesture),
+    [longPressGesture, tapGesture],
   );
 
   // ============================================================================
@@ -1653,17 +1633,16 @@ function VideoFeedItemComponent({
     itemHeight,
     bottomInset,
     showCreatorAvatar,
-    video.isSponsored ? 1 : 5,
+    video.isSponsored ? 1 : 6,
   );
 
   return (
     <View style={{ width: resolvedWidth, height: itemHeight }}>
-      <GestureDetector gesture={composedGesture}>
-        <Animated.View
-          testID={testID}
-          style={[styles.container, { width: resolvedWidth, height: itemHeight }, containerStyle]}
-        >
-          <View style={styles.videoLayer}>
+      <Animated.View
+        testID={testID}
+        style={[styles.container, { width: resolvedWidth, height: itemHeight }, containerStyle]}
+      >
+        <View style={styles.videoLayer} pointerEvents="none">
             {isYouTube && youtubeVideoId ? (
               <YouTubeFeedPlayer
                 ref={youtubePlayerRef}
@@ -1727,9 +1706,12 @@ function VideoFeedItemComponent({
             pointerEvents="none"
           />
 
-          {/* Buffering Indicator */}
+          <GestureDetector gesture={composedGesture}>
+            <View style={styles.gestureLayer} collapsable={false} />
+          </GestureDetector>
+
           {isBuffering && isActive && (
-            <View style={styles.bufferingContainer}>
+            <View style={styles.bufferingContainer} pointerEvents="none">
               <ActivityIndicator size="large" color="#FFFFFF" />
             </View>
           )}
@@ -1747,7 +1729,6 @@ function VideoFeedItemComponent({
                   accessibilityRole="button"
                   accessibilityLabel="Retry loading video"
                   onPress={async () => {
-                    buttonTappedRef.current = true;
                     setHasError(false);
                     setIsBuffering(true);
                     if (isYouTube) {
@@ -1769,7 +1750,6 @@ function VideoFeedItemComponent({
                   <Pressable
                     style={styles.retryButton}
                     onPress={() => {
-                      buttonTappedRef.current = true;
                       Linking.openURL(getYouTubeWatchUrl(youtubeVideoId)).catch(() => {});
                     }}
                     accessibilityRole="link"
@@ -1790,10 +1770,7 @@ function VideoFeedItemComponent({
               exiting={reducedMotion ? undefined : FadeOut.duration(150)}
             >
               <Pressable
-                onPress={() => {
-                  buttonTappedRef.current = true;
-                  handlePlayPause();
-                }}
+                onPress={handlePlayPause}
                 accessibilityRole="button"
                 accessibilityLabel={isPlaying ? 'Pause video' : 'Play video'}
                 accessibilityHint="Double tap to toggle playback"
@@ -1814,10 +1791,7 @@ function VideoFeedItemComponent({
           {screenReaderEnabled && isPlaying && !showControls && !isBuffering && !hasError && (
             <Pressable
               style={styles.centerPlayButton}
-              onPress={() => {
-                buttonTappedRef.current = true;
-                handlePlayPause();
-              }}
+              onPress={handlePlayPause}
               accessibilityRole="button"
               accessibilityLabel="Pause video"
               accessibilityHint="Double tap to pause playback"
@@ -1841,10 +1815,6 @@ function VideoFeedItemComponent({
             </View>
           )}
 
-          {/* Side Action Bar — TikTok-style vertical action column
-              Order: Avatar → Volume → Like → Comment → Bookmark → Share
-              Bottom offset keeps the column above the tab bar while ensuring
-              the avatar never overflows behind the header tabs. */}
           <View style={[styles.sideActions, sideActionsLayout]}>
             {!video.isSponsored && video.userId && (
               <CreatorAvatarButton
@@ -1859,7 +1829,6 @@ function VideoFeedItemComponent({
               />
             )}
 
-            {/* Volume — Right after avatar for quick access */}
             <Pressable
               onPress={handleToggleMute}
               style={styles.actionButton}
@@ -1878,7 +1847,6 @@ function VideoFeedItemComponent({
               <>
                 <Pressable
                   onPress={() => {
-                    buttonTappedRef.current = true;
                     Haptics.notificationAsync(
                       isLiked ? Haptics.NotificationFeedbackType.Warning : Haptics.NotificationFeedbackType.Success
                     );
@@ -1910,7 +1878,6 @@ function VideoFeedItemComponent({
 
                 <Pressable
                   onPress={() => {
-                    buttonTappedRef.current = true;
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
                     onComment(video);
                   }}
@@ -1926,7 +1893,6 @@ function VideoFeedItemComponent({
 
                 <Pressable
                   onPress={() => {
-                    buttonTappedRef.current = true;
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
                     onBookmark(video);
                     if (!reducedMotion) {
@@ -1953,7 +1919,6 @@ function VideoFeedItemComponent({
 
                 <Pressable
                   onPress={() => {
-                    buttonTappedRef.current = true;
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
                     onShare(video);
                   }}
@@ -1963,6 +1928,18 @@ function VideoFeedItemComponent({
                 >
                   <Share2 size={26} color="#FFFFFF" strokeWidth={2} />
                   <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>Share</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    onExpand(video);
+                  }}
+                  style={styles.actionButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="More options"
+                >
+                  <MoreVertical size={24} color="#FFFFFF" strokeWidth={2} />
                 </Pressable>
               </>
             )}
@@ -2072,8 +2049,7 @@ function VideoFeedItemComponent({
             containerWidth={resolvedWidth}
             reducedMotion={reducedMotion}
           />
-        </Animated.View>
-      </GestureDetector>
+      </Animated.View>
     </View>
   );
 }
@@ -2104,6 +2080,11 @@ const styles = StyleSheet.create({
   gradient: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 2,
+  },
+  gestureLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 3,
+    backgroundColor: 'transparent',
   },
   bufferingContainer: {
     ...StyleSheet.absoluteFillObject,
@@ -2163,6 +2144,7 @@ const styles = StyleSheet.create({
   srPlayButtonTarget: {
     width: 80,
     height: 80,
+    backgroundColor: 'rgba(0, 0, 0, 0.01)',
   },
   liveBadge: {
     position: 'absolute',
@@ -2199,7 +2181,6 @@ const styles = StyleSheet.create({
   sideActions: {
     position: 'absolute',
     right: SPACING.sm,
-    // bottom is set dynamically via inline style: bottomInset + SPACING.xl
     alignItems: 'center',
     gap: SPACING.md,
     zIndex: 10,
@@ -2207,9 +2188,10 @@ const styles = StyleSheet.create({
   actionButton: {
     alignItems: 'center',
     gap: 3,
-    minWidth: 44, // 2026: WCAG 2.2 AAA minimum touch target
+    minWidth: 44,
     minHeight: 44,
     justifyContent: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.01)',
   },
   actionCount: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
@@ -2223,7 +2205,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: SPACING.md,
     right: 72,
-    // bottom is set dynamically via inline style: SPACING.xl + bottomInset
     zIndex: 10,
   },
   creatorRow: {
@@ -2326,6 +2307,7 @@ const styles = StyleSheet.create({
     gap: 4,
     minHeight: COMPONENT_SIZE.touchTarget,
     paddingHorizontal: SPACING.xs,
+    backgroundColor: 'rgba(0, 0, 0, 0.01)',
   },
   whyThisAdText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -2369,7 +2351,6 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    // bottom is set dynamically via inline style: bottomInset
     zIndex: 20,
   },
   durationRow: {

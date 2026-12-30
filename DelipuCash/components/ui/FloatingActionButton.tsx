@@ -36,6 +36,7 @@ export interface FABAction {
   label: string;
   onPress: () => void;
   color?: string;
+  labelColor?: string;
   accessibilityLabel?: string;
 }
 
@@ -203,7 +204,7 @@ function FloatingActionButtonComponent({
                   maxFontSizeMultiplier={FONT_SCALE.button}
                   style={[
                     styles.actionLabel,
-                    { color: action.color ? colors.primaryText : colors.text },
+                    { color: action.labelColor ?? (action.color ? colors.primaryText : colors.text) },
                   ]}
                 >
                   {action.label}

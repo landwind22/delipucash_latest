@@ -1487,22 +1487,24 @@ export default function VideosScreen(): React.ReactElement {
 
   const fabActions = useMemo(() => [
     {
-      icon: <Wifi size={20} color={colors.primaryText} />,
+      icon: <Wifi size={20} color={colors.onError} />,
       label: 'Go Live',
       onPress: () => {
         setFabExpanded(false);
         openLiveStream('live');
       },
       color: colors.error,
+      labelColor: colors.onError,
     },
     {
-      icon: <Camera size={20} color={colors.primaryText} />,
+      icon: <Camera size={20} color={colors.onWarning} />,
       label: 'Record',
       onPress: () => {
         setFabExpanded(false);
         openLiveStream('record');
       },
       color: colors.warning,
+      labelColor: colors.onWarning,
     },
     {
       icon: <Upload size={20} color={colors.primaryText} />,
@@ -1954,7 +1956,7 @@ const styles = StyleSheet.create({
   tabPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 36,
+    minHeight: 40,
     paddingVertical: SPACING.xs + 2,
     paddingHorizontal: SPACING.sm + 2,
     borderRadius: RADIUS.full,
