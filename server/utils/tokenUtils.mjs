@@ -72,6 +72,7 @@ export async function rotateSessionInTx(
         isActive: false,
         id: { not: prev.id },
         refreshTokenHash: { not: null },
+        refreshTokenExpiresAt: { gt: now },
       },
       data: { refreshTokenExpiresAt: new Date(0) },
     });

@@ -1573,6 +1573,18 @@ export const refreshAccessToken = async (req, res) => {
     });
   } catch (err) {
     if (err.statusCode === 401) {
+      if (session.tokenFamily) {
+        logger.warn({ tokenFamily: session.tokenFamily }, 'refresh_rotation_race_revoked');
+        await prisma.loginSession.updateMany({
+          where: { tokenFamily: session.tokenFamily },
+          data: {
+            isActive: false,
+            refreshTokenHash: null,
+            refreshTokenExpiresAt: null,
+            logoutTime: now,
+          },
+        });
+      }
       return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }
     throw err;

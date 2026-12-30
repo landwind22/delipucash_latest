@@ -448,6 +448,7 @@ test('refreshAccessToken recovers one-shot replay inside grace window by rotatin
   assert.equal(updateCalls[1].where.tokenFamily, 'fam-grace');
   assert.equal(updateCalls[1].where.isActive, false);
   assert.equal(updateCalls[1].where.id?.not, 'succ-1');
+  assert.ok(updateCalls[1].where.refreshTokenExpiresAt?.gt instanceof Date);
   assert.deepEqual(updateCalls[1].data, { refreshTokenExpiresAt: new Date(0) });
   assert.equal(updateCalls[2].where.id, 'succ-1');
   assert.equal(updateCalls[2].data.isActive, false);
@@ -585,6 +586,44 @@ test('refreshAccessToken revokes family including active head when displaced suc
 
   assert.equal(res.statusCode, 401);
   assert.deepEqual(revokedWhere, { tokenFamily: 'fam-displaced' });
+});
+
+test('refreshAccessToken revokes tokenFamily when concurrent rotation causes lost race', async () => {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const hashed = hashToken(rawToken);
+  prismaMock.loginSession.findFirst = mock.fn(async ({ where }) => {
+    if (where.isActive === true && where.refreshTokenHash === hashed) {
+      return {
+        id: 'active-b',
+        userId: USER_ID,
+        tokenFamily: 'fam-race',
+        refreshTokenExpiresAt: new Date(Date.now() + 60_000),
+      };
+    }
+    return null;
+  });
+  prismaMock.loginSession.findUnique = mock.fn(async () => ({
+    id: 'active-b',
+    userId: USER_ID,
+    tokenFamily: 'fam-race',
+    isActive: true,
+    refreshTokenHash: hashed,
+  }));
+
+  let revokedWhere = null;
+  prismaMock.loginSession.updateMany = mock.fn(async (args) => {
+    if (args.where.id === 'active-b') return { count: 0 };
+    if (args.where.tokenFamily === 'fam-race' && args.data?.isActive === false) {
+      revokedWhere = args.where;
+    }
+    return { count: 1 };
+  });
+
+  const res = makeRes();
+  await refreshAccessToken({ body: { refreshToken: rawToken }, headers: {} }, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(revokedWhere, { tokenFamily: 'fam-race' });
 });
 
 test('refreshAccessToken rejects soft-deleted user inside grace window without issuing tokens', async () => {
