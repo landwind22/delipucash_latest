@@ -56,8 +56,26 @@ function buildDeviceInfo(req) {
   };
 }
 
-export async function rotateSessionInTx(tx, prev, req, now = new Date(), { clearPrevHash = false } = {}) {
+export async function rotateSessionInTx(
+  tx,
+  prev,
+  req,
+  now = new Date(),
+  { expirePrevForRevocationOnly = false } = {},
+) {
   if (!prev || !prev.isActive) return null;
+
+  if (prev.tokenFamily) {
+    await tx.loginSession.updateMany({
+      where: {
+        tokenFamily: prev.tokenFamily,
+        isActive: false,
+        id: { not: prev.id },
+        refreshTokenHash: { not: null },
+      },
+      data: { refreshTokenExpiresAt: new Date(0) },
+    });
+  }
 
   const revoked = await tx.loginSession.updateMany({
     where: { id: prev.id, isActive: true, refreshTokenHash: prev.refreshTokenHash },
@@ -65,7 +83,7 @@ export async function rotateSessionInTx(tx, prev, req, now = new Date(), { clear
       isActive: false,
       logoutTime: now,
       lastActivity: now,
-      ...(clearPrevHash ? { refreshTokenHash: null } : {}),
+      ...(expirePrevForRevocationOnly ? { refreshTokenExpiresAt: new Date(0) } : {}),
     },
   });
   if (revoked.count !== 1) return null;
@@ -98,21 +116,19 @@ export async function rotateSessionInTx(tx, prev, req, now = new Date(), { clear
 
 export async function issueTokenPair(userId, req, existingSessionId) {
   if (existingSessionId) {
-    const rotated = await prisma.$transaction(async (tx) => {
+    return prisma.$transaction(async (tx) => {
       const prev = await tx.loginSession.findUnique({
         where: { id: existingSessionId },
         select: { id: true, userId: true, tokenFamily: true, isActive: true, refreshTokenHash: true },
       });
-      return rotateSessionInTx(tx, prev, req);
+      const rotated = await rotateSessionInTx(tx, prev, req);
+      if (!rotated) {
+        const err = new Error('Refresh token already rotated or revoked');
+        err.statusCode = 401;
+        throw err;
+      }
+      return rotated;
     });
-
-    if (!rotated) {
-      const err = new Error('Refresh token already rotated or revoked');
-      err.statusCode = 401;
-      throw err;
-    }
-
-    return rotated;
   }
 
   const sessionId = crypto.randomUUID();

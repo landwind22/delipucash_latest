@@ -438,12 +438,21 @@ test('refreshAccessToken recovers one-shot replay inside grace window by rotatin
   assert.equal(res.body.success, true);
   assert.ok(res.body.token);
   assert.ok(res.body.refreshToken);
-  assert.equal(updateCalls.length, 2);
-  assert.deepEqual(updateCalls[0].where, { id: 'stale-1', isActive: false, refreshTokenHash: staleHash });
-  assert.deepEqual(updateCalls[0].data, { refreshTokenHash: null });
-  assert.equal(updateCalls[1].where.id, 'succ-1');
-  assert.equal(updateCalls[1].data.isActive, false);
-  assert.equal(updateCalls[1].data.refreshTokenHash, null);
+  assert.equal(updateCalls.length, 3);
+  assert.equal(updateCalls[0].where.id, 'stale-1');
+  assert.equal(updateCalls[0].where.isActive, false);
+  assert.equal(updateCalls[0].where.refreshTokenHash, staleHash);
+  assert.ok(updateCalls[0].where.refreshTokenExpiresAt?.gt instanceof Date);
+  assert.deepEqual(updateCalls[0].data, { refreshTokenExpiresAt: new Date(0) });
+  assert.equal('refreshTokenHash' in updateCalls[0].data, false);
+  assert.equal(updateCalls[1].where.tokenFamily, 'fam-grace');
+  assert.equal(updateCalls[1].where.isActive, false);
+  assert.equal(updateCalls[1].where.id?.not, 'succ-1');
+  assert.deepEqual(updateCalls[1].data, { refreshTokenExpiresAt: new Date(0) });
+  assert.equal(updateCalls[2].where.id, 'succ-1');
+  assert.equal(updateCalls[2].data.isActive, false);
+  assert.deepEqual(updateCalls[2].data.refreshTokenExpiresAt, new Date(0));
+  assert.equal('refreshTokenHash' in updateCalls[2].data, false);
   assert.equal(createdSession.tokenFamily, 'fam-grace');
 });
 
@@ -462,9 +471,6 @@ test('refreshAccessToken revokes family on second replay after grace consumption
         refreshTokenExpiresAt: new Date(Date.now() + 60_000),
       };
     }
-    if (where.tokenFamily === 'fam-twice' && where.isActive === false && where.id?.not === 'stale-2') {
-      return null;
-    }
     if (where.tokenFamily === 'fam-twice' && where.isActive === true) {
       return {
         id: 'succ-2',
@@ -472,7 +478,6 @@ test('refreshAccessToken revokes family on second replay after grace consumption
         tokenFamily: 'fam-twice',
         isActive: true,
         refreshTokenHash: 'succ-hash',
-        createdAt: new Date(logoutTime.getTime() + 50),
       };
     }
     return null;
@@ -522,10 +527,9 @@ test('refreshAccessToken revokes family when replay is outside grace window', as
   assert.deepEqual(revokedWhere, { tokenFamily: 'fam-expired' });
 });
 
-test('refreshAccessToken revokes family when stale token is 2+ generations behind', async () => {
+test('refreshAccessToken revokes family when stale token was expired by a later rotation even inside grace window', async () => {
   const staleRaw = crypto.randomBytes(32).toString('hex');
   const staleHash = hashToken(staleRaw);
-  const logoutTime = new Date(Date.now() - 3_000);
 
   prismaMock.loginSession.findFirst = mock.fn(async ({ where }) => {
     if (where.isActive === false && where.refreshTokenHash === staleHash) {
@@ -533,12 +537,9 @@ test('refreshAccessToken revokes family when stale token is 2+ generations behin
         id: 'gen-1',
         userId: USER_ID,
         tokenFamily: 'fam-behind',
-        logoutTime,
-        refreshTokenExpiresAt: new Date(Date.now() + 60_000),
+        logoutTime: new Date(Date.now() - 1_000),
+        refreshTokenExpiresAt: new Date(0),
       };
-    }
-    if (where.tokenFamily === 'fam-behind' && where.isActive === false && where.id?.not === 'gen-1') {
-      return { id: 'gen-2' };
     }
     return null;
   });
@@ -554,6 +555,36 @@ test('refreshAccessToken revokes family when stale token is 2+ generations behin
 
   assert.equal(res.statusCode, 401);
   assert.deepEqual(revokedWhere, { tokenFamily: 'fam-behind' });
+});
+
+test('refreshAccessToken revokes family including active head when displaced successor B is replayed', async () => {
+  const displacedRaw = crypto.randomBytes(32).toString('hex');
+  const displacedHash = hashToken(displacedRaw);
+
+  prismaMock.loginSession.findFirst = mock.fn(async ({ where }) => {
+    if (where.isActive === false && where.refreshTokenHash === displacedHash) {
+      return {
+        id: 'succ-b',
+        userId: USER_ID,
+        tokenFamily: 'fam-displaced',
+        logoutTime: new Date(Date.now() - 500),
+        refreshTokenExpiresAt: new Date(0),
+      };
+    }
+    return null;
+  });
+
+  let revokedWhere = null;
+  prismaMock.loginSession.updateMany = mock.fn(async (args) => {
+    revokedWhere = args.where;
+    return { count: 3 };
+  });
+
+  const res = makeRes();
+  await refreshAccessToken({ body: { refreshToken: displacedRaw }, headers: {} }, res);
+
+  assert.equal(res.statusCode, 401);
+  assert.deepEqual(revokedWhere, { tokenFamily: 'fam-displaced' });
 });
 
 test('refreshAccessToken rejects soft-deleted user inside grace window without issuing tokens', async () => {

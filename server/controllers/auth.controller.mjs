@@ -1448,10 +1448,9 @@ export const refreshAccessToken = async (req, res) => {
       Number.isFinite(logoutMs) &&
       elapsedMs >= -CLOCK_SKEW_TOLERANCE_MS &&
       elapsedMs <= graceMs &&
-      (!staleSession.refreshTokenExpiresAt || staleSession.refreshTokenExpiresAt > now);
+      Boolean(staleSession.refreshTokenExpiresAt && staleSession.refreshTokenExpiresAt > now);
 
     if (withinGrace) {
-      const logoutDate = new Date(logoutMs);
       try {
         const recovered = await prisma.$transaction(async (tx) => {
           const user = await tx.appUser.findUnique({
@@ -1462,25 +1461,11 @@ export const refreshAccessToken = async (req, res) => {
             throw new AccountUnavailableError('Account unavailable');
           }
 
-          const newerInactive = await tx.loginSession.findFirst({
-            where: {
-              tokenFamily: staleSession.tokenFamily,
-              isActive: false,
-              id: { not: staleSession.id },
-              logoutTime: { gte: logoutDate },
-            },
-            select: { id: true },
-          });
-          if (newerInactive) {
-            throw new GraceRejectedError('Stale token behind newer rotation');
-          }
-
           const successor = await tx.loginSession.findFirst({
             where: {
               tokenFamily: staleSession.tokenFamily,
               isActive: true,
               refreshTokenHash: { not: null },
-              createdAt: { gte: new Date(logoutMs - CLOCK_SKEW_TOLERANCE_MS) },
             },
             orderBy: { createdAt: 'desc' },
             select: {
@@ -1489,7 +1474,6 @@ export const refreshAccessToken = async (req, res) => {
               tokenFamily: true,
               isActive: true,
               refreshTokenHash: true,
-              createdAt: true,
             },
           });
           if (!successor || successor.userId !== staleSession.userId) {
@@ -1497,14 +1481,21 @@ export const refreshAccessToken = async (req, res) => {
           }
 
           const consumed = await tx.loginSession.updateMany({
-            where: { id: staleSession.id, isActive: false, refreshTokenHash: hashed },
-            data: { refreshTokenHash: null },
+            where: {
+              id: staleSession.id,
+              isActive: false,
+              refreshTokenHash: hashed,
+              refreshTokenExpiresAt: { gt: now },
+            },
+            data: { refreshTokenExpiresAt: new Date(0) },
           });
           if (consumed.count !== 1) {
             throw new GraceRejectedError('Grace replay already consumed');
           }
 
-          const rotated = await rotateSessionInTx(tx, successor, req, now, { clearPrevHash: true });
+          const rotated = await rotateSessionInTx(tx, successor, req, now, {
+            expirePrevForRevocationOnly: true,
+          });
           if (!rotated) {
             throw new GraceRejectedError('Successor rotation failed');
           }

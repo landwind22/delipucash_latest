@@ -328,6 +328,8 @@ test('validateConditionalLogic rejects blank, boolean, and non-numeric rule valu
   assert.match(validateConditionalLogic(withRule('greater_than', []))[0]?.message || '', /comparison value/i);
   assert.match(validateConditionalLogic(withRule('greater_than', true))[0]?.message || '', /valid number/i);
   assert.match(validateConditionalLogic(withRule('less_than', 'abc'))[0]?.message || '', /valid number/i);
+  assert.match(validateConditionalLogic(withRule('greater_than', { toString: null }))[0]?.message || '', /valid number/i);
+  assert.deepEqual(validateConditionalLogic(withRule('greater_than', [5])), []);
   assert.deepEqual(validateConditionalLogic(withRule('greater_than', '5')), []);
   assert.deepEqual(validateConditionalLogic(withRule('greater_than', 0)), []);
   assert.deepEqual(validateConditionalLogic(withRule('is_empty', undefined)), []);

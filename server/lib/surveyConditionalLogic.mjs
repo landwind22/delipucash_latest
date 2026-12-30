@@ -34,6 +34,15 @@ const VALUE_REQUIRED_OPERATORS = new Set([
 const NUMERIC_OPERATORS = new Set(['greater_than', 'less_than']);
 const MAX_RULES_PER_QUESTION = 50;
 
+function isValidNumericRuleValue(value) {
+  if (typeof value === 'boolean') return false;
+  try {
+    return Number.isFinite(Number(value));
+  } catch {
+    return false;
+  }
+}
+
 export function validateConditionalLogic(questions) {
   if (!Array.isArray(questions)) {
     return [{ questionIndex: -1, ruleIndex: -1, message: 'Questions must be an array' }];
@@ -119,10 +128,7 @@ export function validateConditionalLogic(questions) {
           });
           return;
         }
-        if (
-          NUMERIC_OPERATORS.has(rule.operator) &&
-          (typeof rule.value === 'boolean' || !Number.isFinite(Number(rule.value)))
-        ) {
+        if (NUMERIC_OPERATORS.has(rule.operator) && !isValidNumericRuleValue(rule.value)) {
           errors.push({
             questionIndex,
             ruleIndex,
