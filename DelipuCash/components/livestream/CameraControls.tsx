@@ -1,16 +1,10 @@
-/**
- * CameraControls Component
- * Top camera controls bar with flip, flash, zoom
- * Design System Compliant - Inspired by TikTok/Instagram
- */
-
 import React, { memo } from 'react';
 import {
   View,
   StyleSheet,
   Animated,
-  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   RefreshCw,
   Zap,
@@ -20,44 +14,25 @@ import {
   X,
   Settings,
 } from 'lucide-react-native';
-import { SPACING, Z_INDEX } from '@/utils/theme';
+import { DARK_COLORS, SPACING, Z_INDEX } from '@/utils/theme';
 import { CameraControlButton } from './CameraControlButton';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
 export interface CameraControlsProps {
-  /** Whether camera is facing front */
   isFrontCamera: boolean;
-  /** Toggle camera facing */
   onToggleCamera: () => void;
-  /** Whether torch/flash is on */
   isTorchOn: boolean;
-  /** Toggle torch */
   onToggleTorch: () => void;
-  /** Current zoom level (0-1) */
   zoomLevel: number;
-  /** Zoom in handler */
   onZoomIn: () => void;
-  /** Zoom out handler */
   onZoomOut: () => void;
-  /** Close/exit handler */
   onClose: () => void;
-  /** Settings handler */
   onSettings?: () => void;
-  /** Fade animation value */
   fadeAnim?: Animated.Value;
-  /** Whether controls are visible */
   visible?: boolean;
-  /** Whether recording is in progress */
   isRecording?: boolean;
+  isConnecting?: boolean;
 }
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
 
 export const CameraControls = memo<CameraControlsProps>(({
   isFrontCamera,
@@ -72,44 +47,52 @@ export const CameraControls = memo<CameraControlsProps>(({
   fadeAnim,
   visible = true,
   isRecording = false,
+  isConnecting = false,
 }) => {
+  const insets = useSafeAreaInsets();
   const { responsiveValue, contentPadding } = useResponsiveLayout();
   if (!visible) return null;
 
   const responsiveSize = responsiveValue(36, 44, 52);
-  const buttonSize: 'small' | 'medium' | 'large' = responsiveSize <= 36 ? 'small' : responsiveSize <= 44 ? 'medium' : 'large';
+  const buttonSize: 'small' | 'medium' | 'large' =
+    responsiveSize <= 36 ? 'small' : responsiveSize <= 44 ? 'medium' : 'large';
   const iconSize = responsiveValue(20, 24, 28);
-  const padding = contentPadding;
 
   const content = (
-    <View style={[styles.container, { paddingHorizontal: padding }]}>
-      {/* Left Controls */}
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.container,
+        {
+          paddingLeft: Math.max(contentPadding, insets.left + SPACING.sm),
+          paddingRight: Math.max(contentPadding, insets.right + SPACING.sm),
+        },
+      ]}
+    >
       <View style={styles.leftControls}>
         <CameraControlButton
-          icon={<X size={iconSize} color="white" />}
+          icon={<X size={iconSize} color="#FFFFFF" />}
           onPress={onClose}
           size={buttonSize}
           accessibilityLabel="Close camera"
         />
       </View>
 
-      {/* Right Controls */}
       <View style={styles.rightControls}>
         <CameraControlButton
-          icon={<RefreshCw size={iconSize} color="white" />}
+          icon={<RefreshCw size={iconSize} color="#FFFFFF" />}
           onPress={onToggleCamera}
           size={buttonSize}
           accessibilityLabel={isFrontCamera ? 'Switch to back camera' : 'Switch to front camera'}
-          disabled={isRecording}
+          disabled={isRecording || isConnecting}
         />
 
-        {/* Only show torch for back camera */}
         {!isFrontCamera && (
           <CameraControlButton
             icon={
-              isTorchOn 
-                ? <Zap size={iconSize} color="#FFD700" />
-                : <ZapOff size={iconSize} color="white" />
+              isTorchOn
+                ? <Zap size={iconSize} color={DARK_COLORS.warning} />
+                : <ZapOff size={iconSize} color="#FFFFFF" />
             }
             onPress={onToggleTorch}
             size={buttonSize}
@@ -119,7 +102,7 @@ export const CameraControls = memo<CameraControlsProps>(({
         )}
 
         <CameraControlButton
-          icon={<ZoomIn size={iconSize} color={zoomLevel >= 0.8 ? 'rgba(255,255,255,0.5)' : 'white'} />}
+          icon={<ZoomIn size={iconSize} color={zoomLevel >= 0.8 ? 'rgba(255,255,255,0.5)' : '#FFFFFF'} />}
           onPress={onZoomIn}
           size={buttonSize}
           accessibilityLabel="Zoom in"
@@ -128,7 +111,7 @@ export const CameraControls = memo<CameraControlsProps>(({
         />
 
         <CameraControlButton
-          icon={<ZoomOut size={iconSize} color={zoomLevel <= 0 ? 'rgba(255,255,255,0.5)' : 'white'} />}
+          icon={<ZoomOut size={iconSize} color={zoomLevel <= 0 ? 'rgba(255,255,255,0.5)' : '#FFFFFF'} />}
           onPress={onZoomOut}
           size={buttonSize}
           accessibilityLabel="Zoom out"
@@ -138,7 +121,7 @@ export const CameraControls = memo<CameraControlsProps>(({
 
         {onSettings && (
           <CameraControlButton
-            icon={<Settings size={iconSize} color="white" />}
+            icon={<Settings size={iconSize} color="#FFFFFF" />}
             onPress={onSettings}
             size={buttonSize}
             accessibilityLabel="Camera settings"
@@ -152,9 +135,10 @@ export const CameraControls = memo<CameraControlsProps>(({
   if (fadeAnim) {
     return (
       <Animated.View
+        pointerEvents="box-none"
         style={[
           styles.animatedContainer,
-          { opacity: fadeAnim },
+          { top: insets.top + SPACING.sm, opacity: fadeAnim },
         ]}
       >
         {content}
@@ -162,19 +146,18 @@ export const CameraControls = memo<CameraControlsProps>(({
     );
   }
 
-  return content;
+  return (
+    <View pointerEvents="box-none" style={[styles.animatedContainer, { top: insets.top + SPACING.sm }]}>
+      {content}
+    </View>
+  );
 });
 
 CameraControls.displayName = 'CameraControls';
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   animatedContainer: {
     position: 'absolute',
-    top: Platform.OS === 'ios' ? 50 : 30,
     left: 0,
     right: 0,
     zIndex: Z_INDEX.fixed,
@@ -193,7 +176,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   controlButton: {
-    marginLeft: SPACING.sm,
+    marginLeft: SPACING.md,
   },
 });
 

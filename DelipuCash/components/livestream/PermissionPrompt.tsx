@@ -1,32 +1,17 @@
-/**
- * PermissionPrompt Component
- * Camera/microphone permission request screen
- * Design System Compliant - Clean permission UX
- *
- * Handles three permission states per item:
- * - Not yet requested (null) — no badge
- * - Denied but can ask again — orange AlertCircle
- * - Permanently denied — red XCircle + "Open Settings" button
- * - Granted — green Check
- */
-
 import React, { memo } from 'react';
 import {
   View,
   Text,
+  ScrollView,
   StyleSheet,
-  Platform,
+  TouchableOpacity,
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Video, Mic, Image as ImageIcon, Check, XCircle, AlertCircle, ExternalLink } from 'lucide-react-native';
+import { Video, Mic, Image as ImageIcon, Check, XCircle, AlertCircle, ExternalLink, X } from 'lucide-react-native';
 import { SPACING, TYPOGRAPHY, RADIUS, useTheme, withAlpha } from '@/utils/theme';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
-
-// ============================================================================
-// TYPES
-// ============================================================================
 
 export interface PermissionStatus {
   granted: boolean | null;
@@ -34,44 +19,33 @@ export interface PermissionStatus {
 }
 
 export interface PermissionPromptProps {
-  /** Type of permission screen */
   type: 'loading' | 'request';
-  /** Handler for requesting permissions */
   onRequestPermissions?: () => void;
-  /** Open device settings (for permanently denied permissions) */
   onOpenSettings?: () => void;
-  /** Whether a permission request is currently in progress */
+  onClose?: () => void;
   isRequesting?: boolean;
-  /** Per-permission status for visual indicators */
   permissionStatuses?: {
     camera: PermissionStatus;
     microphone: PermissionStatus;
     mediaLibrary: PermissionStatus;
   };
-  /** Whether any permission is permanently denied */
   hasPermanentlyDenied?: boolean;
-  /** Loading message */
   loadingMessage?: string;
-  /** Custom title */
   title?: string;
-  /** Custom description */
   description?: string;
 }
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
 
 export const PermissionPrompt = memo<PermissionPromptProps>(({
   type,
   onRequestPermissions,
   onOpenSettings,
+  onClose,
   isRequesting = false,
   permissionStatuses,
   hasPermanentlyDenied = false,
   loadingMessage = 'Initializing camera...',
   title = 'Camera Access Required',
-  description = 'We need permissions to access your camera, microphone, and media library to enable recording.',
+  description = 'We need permissions to access your camera and microphone to enable recording.',
 }) => {
   const { colors } = useTheme();
   const { responsiveValue, modalMaxWidth } = useResponsiveLayout();
@@ -82,7 +56,7 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
   if (type === 'loading') {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
-        <View style={[styles.container, { maxWidth: modalMaxWidth, alignSelf: 'center', width: '100%' }]}>
+        <View style={[styles.loadingContainer, { maxWidth: modalMaxWidth }]}>
           <ActivityIndicator size="large" color={colors.primary} />
           <Text
             allowFontScaling
@@ -102,28 +76,74 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
     );
   }
 
-  // Determine which buttons to show
-  const someCanStillAsk = permissionStatuses ? (
+  const someRequiredCanStillAsk = permissionStatuses ? (
     (!permissionStatuses.camera.granted && permissionStatuses.camera.canAskAgain) ||
-    (!permissionStatuses.microphone.granted && permissionStatuses.microphone.canAskAgain) ||
-    (!permissionStatuses.mediaLibrary.granted && permissionStatuses.mediaLibrary.canAskAgain)
+    (!permissionStatuses.microphone.granted && permissionStatuses.microphone.canAskAgain)
   ) : false;
 
-  const showGrantButton = !!onRequestPermissions && (!hasPermanentlyDenied || someCanStillAsk);
+  const showGrantButton = !!onRequestPermissions && (!hasPermanentlyDenied || someRequiredCanStillAsk);
   const showSettingsButton = hasPermanentlyDenied && !!onOpenSettings;
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
-      <View style={[styles.container, { maxWidth: modalMaxWidth, alignSelf: 'center', width: '100%' }]}>
-        {/* Permission Icons */}
-        <View style={styles.iconsContainer}>
-          <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
+      {onClose && (
+        <View style={styles.header}>
+          <TouchableOpacity
+            onPress={onClose}
+            style={styles.closeButton}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+          >
+            <X size={24} color={colors.text} strokeWidth={2} />
+          </TouchableOpacity>
+        </View>
+      )}
+      <ScrollView
+        contentContainerStyle={[styles.scrollContainer, { maxWidth: modalMaxWidth }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View
+          style={styles.iconsContainer}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <View
+            style={[
+              styles.iconCircle,
+              {
+                width: iconSize,
+                height: iconSize,
+                borderRadius: iconSize / 2,
+                backgroundColor: withAlpha(colors.primary, 0.1),
+              },
+            ]}
+          >
             <Video size={iconSize * 0.5} color={colors.primary} />
           </View>
-          <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.error, 0.1) }]}>
+          <View
+            style={[
+              styles.iconCircle,
+              {
+                width: iconSize,
+                height: iconSize,
+                borderRadius: iconSize / 2,
+                backgroundColor: withAlpha(colors.error, 0.1),
+              },
+            ]}
+          >
             <Mic size={iconSize * 0.5} color={colors.error} />
           </View>
-          <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
+          <View
+            style={[
+              styles.iconCircle,
+              {
+                width: iconSize,
+                height: iconSize,
+                borderRadius: iconSize / 2,
+                backgroundColor: withAlpha(colors.success, 0.1),
+              },
+            ]}
+          >
             <ImageIcon size={iconSize * 0.5} color={colors.success} />
           </View>
         </View>
@@ -131,6 +151,7 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
         <Text
           allowFontScaling
           maxFontSizeMultiplier={FONT_SCALE.heading}
+          accessibilityRole="header"
           style={[
             styles.title,
             {
@@ -156,7 +177,6 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
           {description}
         </Text>
 
-        {/* Permission items with status badges */}
         <View style={styles.permissionList}>
           <PermissionItem
             icon={<Video size={20} color={colors.primary} />}
@@ -175,13 +195,12 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
           <PermissionItem
             icon={<ImageIcon size={20} color={colors.success} />}
             label="Media Library"
-            description="Save recordings"
+            description="Save copies to gallery (optional)"
             colors={colors}
             status={permissionStatuses?.mediaLibrary}
           />
         </View>
 
-        {/* Grant Permissions button */}
         {showGrantButton && (
           <PrimaryButton
             title={hasPermanentlyDenied ? 'Grant Remaining Permissions' : 'Grant Permissions'}
@@ -194,8 +213,12 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
 
         {showSettingsButton && (
           <>
-            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.settingsHint, { color: colors.textMuted }]}>
-              {someCanStillAsk
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={[styles.settingsHint, { color: colors.textMuted }]}
+            >
+              {someRequiredCanStillAsk
                 ? 'Some permissions were permanently denied and need to be enabled in settings.'
                 : 'Permissions were permanently denied. Please enable them in your device settings.'}
             </Text>
@@ -209,7 +232,6 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
           </>
         )}
 
-        {/* Initial state — no statuses yet, just the standard button */}
         {!showGrantButton && !showSettingsButton && onRequestPermissions && (
           <PrimaryButton
             title="Grant Permissions"
@@ -219,14 +241,10 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
             style={styles.button}
           />
         )}
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 });
-
-// ============================================================================
-// SUB-COMPONENTS
-// ============================================================================
 
 interface PermissionItemProps {
   icon: React.ReactNode;
@@ -244,12 +262,28 @@ const PermissionItem = memo<PermissionItemProps>(({
   status,
 }) => (
   <View style={styles.permissionItem}>
-    <View style={[styles.permissionIcon, { backgroundColor: withAlpha(colors.border, 0.5) }]}>
+    <View
+      style={[styles.permissionIcon, { backgroundColor: withAlpha(colors.border, 0.5) }]}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
       {icon}
     </View>
     <View style={styles.permissionText}>
-      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.permissionLabel, { color: colors.text }]}>{label}</Text>
-      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.permissionDesc, { color: colors.textMuted }]}>{description}</Text>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
+        style={[styles.permissionLabel, { color: colors.text }]}
+      >
+        {label}
+      </Text>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.body}
+        style={[styles.permissionDesc, { color: colors.textMuted }]}
+      >
+        {description}
+      </Text>
     </View>
     {status && status.granted !== null && (
       <View
@@ -278,49 +312,62 @@ const PermissionItem = memo<PermissionItemProps>(({
 PermissionPrompt.displayName = 'PermissionPrompt';
 PermissionItem.displayName = 'PermissionItem';
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    paddingTop: Platform.OS === 'android' ? 24 : 0,
   },
-  container: {
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.sm,
+    paddingTop: SPACING.xs,
+  },
+  closeButton: {
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loadingContainer: {
     flex: 1,
+    width: '100%',
+    alignSelf: 'center',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: SPACING['2xl'],
+  },
+  scrollContainer: {
+    flexGrow: 1,
+    width: '100%',
+    alignSelf: 'center',
     justifyContent: 'center',
     alignItems: 'center',
     padding: SPACING['2xl'],
   },
   loadingText: {
     marginTop: SPACING.lg,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
   iconsContainer: {
     flexDirection: 'row',
     marginBottom: SPACING['2xl'],
   },
   iconCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
     justifyContent: 'center',
     alignItems: 'center',
     marginHorizontal: SPACING.sm,
   },
   title: {
-    fontWeight: 'bold',
     marginBottom: SPACING.md,
     textAlign: 'center',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
   },
   description: {
     textAlign: 'center',
     marginBottom: SPACING['2xl'],
     lineHeight: 24,
     paddingHorizontal: SPACING.lg,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
   permissionList: {
     width: '100%',
@@ -345,13 +392,12 @@ const styles = StyleSheet.create({
   },
   permissionLabel: {
     fontSize: TYPOGRAPHY.fontSize.lg,
-    fontWeight: '600',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
   },
   permissionDesc: {
     fontSize: TYPOGRAPHY.fontSize.sm,
     marginTop: 2,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
   statusBadge: {
     marginLeft: SPACING.sm,
@@ -364,7 +410,7 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.md,
     paddingHorizontal: SPACING.lg,
     lineHeight: 20,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
   button: {
     width: '100%',

@@ -43,3 +43,6 @@ export type { StreamHealthBadgeProps, UploadHealth } from './StreamHealthBadge';
 
 export { LiveChat } from './LiveChat';
 export type { LiveChatProps } from './LiveChat';
+
+export { PostCaptureDraft } from './PostCaptureDraft';
+export type { PostCaptureDraftProps } from './PostCaptureDraft';

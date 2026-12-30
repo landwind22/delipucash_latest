@@ -1,27 +1,16 @@
-/**
- * StreamHealthBadge Component
- * Shows a colored indicator for livestream/recording health
- */
-
 import React, { memo } from 'react';
-import { View, Text, StyleSheet, Platform } from 'react-native';
-import { SPACING, TYPOGRAPHY } from '@/utils/theme';
+import { View, Text, StyleSheet } from 'react-native';
+import { AlertTriangle, Loader, Pause, Radio, WifiOff } from 'lucide-react-native';
+import { DARK_COLORS, RADIUS, SPACING, TYPOGRAPHY } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import type { LivestreamStatus } from '@/store/VideoStore';
 
 export type UploadHealth = 'good' | 'slow' | 'error';
 
 export interface StreamHealthBadgeProps {
-  /** Current livestream status */
   status: LivestreamStatus;
-  /** Upload health indicator */
   uploadHealth?: UploadHealth;
 }
-
-const HEALTH_COLORS: Record<UploadHealth, string> = {
-  good: '#22c55e',   // green
-  slow: '#eab308',   // yellow
-  error: '#ef4444',  // red
-};
 
 const STATUS_LABELS: Partial<Record<LivestreamStatus, string>> = {
   connecting: 'Connecting...',
@@ -36,13 +25,52 @@ export const StreamHealthBadge = memo<StreamHealthBadgeProps>(({
 }) => {
   if (status === 'idle' || status === 'ended' || status === 'error') return null;
 
-  const dotColor = status === 'connecting' ? HEALTH_COLORS.slow : HEALTH_COLORS[uploadHealth];
+  const isDegraded = status === 'live' && uploadHealth !== 'good';
+  const indicatorColor =
+    status === 'connecting' || uploadHealth === 'slow'
+      ? DARK_COLORS.warning
+      : uploadHealth === 'error'
+        ? DARK_COLORS.error
+        : DARK_COLORS.success;
+
   const label = STATUS_LABELS[status] || status;
+  const healthSuffix =
+    isDegraded ? (uploadHealth === 'error' ? ' — poor connection' : ' — slow connection') : '';
+
+  const renderIcon = () => {
+    if (status === 'connecting') {
+      return <Loader size={12} color={indicatorColor} strokeWidth={2.2} />;
+    }
+    if (status === 'paused') {
+      return <Pause size={12} color={indicatorColor} strokeWidth={2.2} />;
+    }
+    if (uploadHealth === 'error') {
+      return <WifiOff size={12} color={indicatorColor} strokeWidth={2.2} />;
+    }
+    if (uploadHealth === 'slow') {
+      return <AlertTriangle size={12} color={indicatorColor} strokeWidth={2.2} />;
+    }
+    return <Radio size={12} color={indicatorColor} strokeWidth={2.2} />;
+  };
 
   return (
-    <View style={styles.container}>
-      <View style={[styles.dot, { backgroundColor: dotColor }]} />
-      <Text style={styles.label}>{label}</Text>
+    <View
+      accessible
+      accessibilityRole="text"
+      accessibilityLiveRegion="polite"
+      accessibilityLabel={`Stream status: ${label}${healthSuffix}`}
+      style={styles.container}
+    >
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {renderIcon()}
+      </View>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
+        style={styles.label}
+      >
+        {label}
+      </Text>
     </View>
   );
 });
@@ -54,21 +82,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     paddingHorizontal: SPACING.sm,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.full,
   },
   label: {
-    color: '#fff',
+    color: '#FFFFFF',
     fontSize: TYPOGRAPHY.fontSize.xs,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
-    fontWeight: '600',
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
   },
 });
 

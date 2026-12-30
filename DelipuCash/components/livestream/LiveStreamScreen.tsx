@@ -1,12 +1,3 @@
-/**
- * LiveStreamScreen Component
- * Full-featured live stream/recording screen
- * Design System Compliant - Inspired by TikTok/Instagram/YouTube
- * 
- * Free users: 5 minute max livestream/recording
- * Premium users: Up to 2 hours livestream/recording
- */
-
 import React, { memo, useRef, useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -15,17 +6,19 @@ import {
   TouchableOpacity,
   Alert,
   Animated,
+  KeyboardAvoidingView,
   Platform,
   Modal,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
-import { Crown } from 'lucide-react-native';
+import { Clock, Crown } from 'lucide-react-native';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { router, Href } from 'expo-router';
 import { CameraView } from 'expo-camera';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
-import { useReducedMotion } from '@/utils/accessibility';
+import { announce, useReducedMotion, useScreenReader } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { useCamera } from '@/hooks/useCamera';
 import {
   MAX_UPLOAD_SIZE_FREE,
@@ -41,9 +34,8 @@ import { useVideoStore, useVideoRecordingProgress, useVideoLivestreamStatus } fr
 import { useStartLivestream, useEndLivestream } from '@/services/hooks';
 import { useAuthStore } from '@/utils/auth/store';
 import { useUploadVideoToR2, useUploadMediaToR2 } from '@/services/r2UploadHooks';
-import { getFinalizePayload } from '@/services/r2UploadService';
+import { getFinalizePayload, isPermanentUploadError } from '@/services/r2UploadService';
 
-// Components
 import { CameraControls } from './CameraControls';
 import { BottomControls } from './BottomControls';
 import { RecordingTimer } from './RecordingTimer';
@@ -55,24 +47,13 @@ import { StreamHealthBadge } from './StreamHealthBadge';
 import { LiveChat } from './LiveChat';
 import { PostCaptureDraft } from './PostCaptureDraft';
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
 export interface LiveStreamScreenProps {
-  /** Whether screen is visible (for modal usage) */
   visible?: boolean;
-  /** Screen mode: 'live' shows pre-live lobby, 'record' goes straight to camera */
   mode?: 'live' | 'record';
-  /** Close handler */
   onClose?: () => void;
-  /** Video upload completion handler */
   onVideoUploaded?: (videoData: RecordedVideo) => void;
-  /** Maximum recording duration in seconds */
   maxDuration?: number;
-  /** Whether to show as modal */
   asModal?: boolean;
-  /** Callback when user needs to upgrade for extended streaming */
   onUpgradeRequired?: () => void;
 }
 
@@ -84,10 +65,6 @@ export interface RecordedVideo {
   title?: string;
 }
 
-// ============================================================================
-// COMPONENT
-// ============================================================================
-
 export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   visible = true,
   mode = 'record',
@@ -98,15 +75,15 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   onUpgradeRequired,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
-  const { hasVideoPremium, maxRecordingDuration } = useVideoPremiumAccess();
+  const screenReaderEnabled = useScreenReader();
+  const { hasVideoPremium, maxRecordingDuration, maxLivestreamDuration } = useVideoPremiumAccess();
   const userId = useAuthStore(state => state.auth?.user?.id) ?? null;
 
-  // Video store — useShallow-wrapped hooks (re-render safe)
   const storeRecordingProgress = useVideoRecordingProgress();
   const storeLivestreamStatus = useVideoLivestreamStatus();
 
-  // Stable action refs via getState (avoids re-renders from destructuring)
   const storeActions = useVideoStore.getState;
   const storeStartRecording = useCallback(() => storeActions().startRecording(), [storeActions]);
   const storeStopRecording = useCallback(() => storeActions().stopRecording(), [storeActions]);
@@ -116,18 +93,19 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   const storeSetLivestreamEnding = useCallback(() => storeActions().setLivestreamEnding(), [storeActions]);
   const storeEndLivestream = useCallback(() => storeActions().endLivestream(), [storeActions]);
 
-  // Derive isRecording from store (single source of truth)
   const isRecording = storeRecordingProgress.isRecording;
 
-  // API hooks for server-side session management
   const startLivestreamMutation = useStartLivestream();
   const endLivestreamMutation = useEndLivestream();
+  const endLivestreamMutateAsyncRef = useRef(endLivestreamMutation.mutateAsync);
 
-  // Presigned URL upload hooks (bypasses Vercel 4.5MB body limit)
+  useEffect(() => {
+    endLivestreamMutateAsyncRef.current = endLivestreamMutation.mutateAsync;
+  }, [endLivestreamMutation.mutateAsync]);
+
   const uploadVideoHook = useUploadVideoToR2();
   const uploadMediaHook = useUploadMediaToR2();
 
-  // Sync premium status with store
   useEffect(() => {
     useVideoStore.getState().setPremiumStatus({
       hasVideoPremium,
@@ -137,33 +115,84 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     });
   }, [hasVideoPremium]);
 
-  // Use premium limits or prop override
-  const effectiveMaxDuration = propMaxDuration ?? (hasVideoPremium ? maxRecordingDuration : MAX_RECORDING_DURATION);
-  
-  // Refs
+  const effectiveMaxDuration =
+    propMaxDuration ?? (mode === 'live' ? maxLivestreamDuration : maxRecordingDuration);
+
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const recordingTitleRef = useRef<string>('');
-  const isStartingRef = useRef(false); // Guards against double-tap race condition
-  
-  // Animation values
+  const isStartingRef = useRef(false);
+  const isStoppingRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const cancelledStartRef = useRef(false);
+  const recordingTimeRef = useRef(0);
+  const stopRecordingRef = useRef<(() => void) | null>(null);
   const fadeAnim = useRef(new Animated.Value(1)).current;
-  
-  // Upload state — derived from presigned URL hooks (no manual setState)
+
   const isUploading = uploadVideoHook.isUploading || uploadMediaHook.isUploading;
   const isProcessing = uploadVideoHook.isProcessing || uploadMediaHook.isProcessing;
   const uploadProgress = uploadMediaHook.isUploading ? uploadMediaHook.progress : uploadVideoHook.progress;
 
-  // State
   const [recordingTime, setRecordingTime] = useState(0);
   const [showControls, setShowControls] = useState(true);
   const [showLimitWarning, setShowLimitWarning] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
   const [showLobby, setShowLobby] = useState(mode === 'live');
   const [draftState, setDraftState] = useState<{ videoUri: string; duration: number } | null>(null);
-  
-  // Camera hook - industry standard lazy camera initialization
-  // autoRequest: false - Show permission prompt UI first for better UX
-  // Only request permissions after user acknowledges why camera is needed
+
+  useEffect(() => {
+    if (visible) {
+      setShowLobby(mode === 'live');
+    }
+  }, [mode, visible]);
+
+  const saveToMediaLibraryRef = useRef<((uri: string) => Promise<string | null>) | null>(null);
+
+  const endServerSessionBestEffort = useCallback((durationSeconds: number) => {
+    const activeSessionId = sessionIdRef.current;
+    if (!activeSessionId) return;
+    sessionIdRef.current = null;
+    endLivestreamMutateAsyncRef
+      .current({ sessionId: activeSessionId, duration: durationSeconds })
+      .catch(() => {});
+  }, []);
+
+  const handleCameraError = useCallback((error: string) => {
+    Alert.alert('Camera Error', error);
+  }, []);
+
+  const handleUnexpectedRecordingEnd = useCallback(async (uri: string | null) => {
+    if (useVideoStore.getState().currentRecording?.status !== 'recording' && !sessionIdRef.current) {
+      return;
+    }
+    const finalDuration = recordingTimeRef.current;
+    storeStopRecording();
+    if (mode === 'live') {
+      storeEndLivestream();
+    }
+    endServerSessionBestEffort(finalDuration);
+    setIsConnecting(false);
+    isStartingRef.current = false;
+
+    if (uri) {
+      await saveToMediaLibraryRef.current?.(uri);
+      if (isMountedRef.current) {
+        setDraftState({ videoUri: uri, duration: finalDuration });
+      }
+    }
+  }, [mode, storeStopRecording, storeEndLivestream, endServerSessionBestEffort]);
+
+  const handleRecordingError = useCallback((message: string) => {
+    storeStopRecording();
+    if (mode === 'live') {
+      storeEndLivestream();
+    }
+    endServerSessionBestEffort(recordingTimeRef.current);
+    setIsConnecting(false);
+    isStartingRef.current = false;
+    Alert.alert('Recording Error', message);
+  }, [mode, storeStopRecording, storeEndLivestream, endServerSessionBestEffort]);
+
   const {
     hasPermission,
     hasAllPermissions,
@@ -176,7 +205,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     hasPermanentlyDenied,
     requestPermissions,
     openSettings,
-    cameraRef,
+    setCameraRef,
     facing,
     torchEnabled,
     toggleFacing,
@@ -189,81 +218,154 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     stopRecording: cameraStopRecording,
     saveToMediaLibrary,
   } = useCamera({
-    autoRequest: false, // Industry standard: show permission context first
-    pauseOnBackground: true,
+    autoRequest: false,
     initialFacing: 'back',
-    onError: (error) => {
-      console.error('[LiveStream] Camera error:', error);
-      Alert.alert('Camera Error', error);
-    },
+    onError: handleCameraError,
+    onRecordingEnded: handleUnexpectedRecordingEnd,
+    onRecordingError: handleRecordingError,
   });
+
+  useEffect(() => {
+    saveToMediaLibraryRef.current = saveToMediaLibrary;
+  }, [saveToMediaLibrary]);
 
   useStatusBar({
     style: 'light',
     enabled: Boolean(visible && hasPermission && hasAllPermissions && !draftState),
   });
 
-  // Sync camera state with local state for UI compatibility
   const isFrontCamera = facing === 'front';
   const isTorchOn = torchEnabled;
   const zoomLevel = zoom;
 
-  // Navigate to subscription screen for upgrade
-  const handleUpgrade = useCallback(() => {
+  const navigateToUpgrade = useCallback(() => {
     onUpgradeRequired?.();
-    router.push('/(tabs)/videos-new' as Href);
-  }, [onUpgradeRequired]);
+    onClose?.();
+    router.push('/video-subscription' as Href);
+  }, [onUpgradeRequired, onClose]);
 
-  // Cleanup on unmount - stop recording if in progress
+  const handleUpgrade = useCallback(() => {
+    if (isRecording || isConnecting || isStoppingRef.current) {
+      Alert.alert(
+        'Upgrade to Video Premium',
+        'Leave this recording to open Video Premium? Your current recording will stop and be discarded.',
+        [
+          { text: 'Keep Recording', style: 'cancel' },
+          {
+            text: 'Leave & Upgrade',
+            style: 'destructive',
+            onPress: async () => {
+              cancelledStartRef.current = true;
+              setIsConnecting(false);
+              isStartingRef.current = false;
+              recordingTitleRef.current = '';
+              await cameraStopRecording();
+              endServerSessionBestEffort(recordingTimeRef.current);
+              storeStopRecording();
+              storeEndLivestream();
+              navigateToUpgrade();
+            },
+          },
+        ],
+      );
+      return;
+    }
+    navigateToUpgrade();
+  }, [
+    isRecording,
+    isConnecting,
+    cameraStopRecording,
+    endServerSessionBestEffort,
+    storeStopRecording,
+    storeEndLivestream,
+    navigateToUpgrade,
+  ]);
+
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
-      // Stop recording timer if active
+      isMountedRef.current = false;
+      cancelledStartRef.current = true;
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
         recordingTimerRef.current = null;
       }
-      // Camera recording cleanup is handled by useCamera hook
+      fadeAnim.stopAnimation();
+      endServerSessionBestEffort(recordingTimeRef.current);
+      storeStopRecording();
+      storeEndLivestream();
     };
-  }, []);
+  }, [fadeAnim, endServerSessionBestEffort, storeStopRecording, storeEndLivestream]);
 
-  // Handle orientation changes and cleanup
   useEffect(() => {
     if (!visible || Platform.OS === 'web') return;
 
-    // Allow landscape orientation when screen is visible
-    ScreenOrientation.unlockAsync().catch(() => { });
+    let active = true;
+    let previousLock: ScreenOrientation.OrientationLock | null = null;
+
+    (async () => {
+      try {
+        const currentLock = await ScreenOrientation.getOrientationLockAsync();
+        if (active && currentLock !== ScreenOrientation.OrientationLock.UNKNOWN) {
+          previousLock = currentLock;
+        }
+      } catch {
+        previousLock = null;
+      }
+      if (active) {
+        ScreenOrientation.unlockAsync().catch(() => {});
+      }
+    })();
 
     return () => {
-      // Reset to portrait when closing
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => { });
+      active = false;
+      ScreenOrientation.lockAsync(previousLock ?? ScreenOrientation.OrientationLock.DEFAULT).catch(() => {});
     };
   }, [visible]);
-  
-  // Auto-hide controls when recording
+
   useEffect(() => {
-    let timeout: ReturnType<typeof setTimeout>;
-    
-    if (showControls && !isRecording) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+
+    if (!isRecording) {
+      setShowControls(true);
+      fadeAnim.setValue(1);
+      return;
+    }
+
+    if (showControls && !showLobby && !screenReaderEnabled) {
       timeout = setTimeout(() => {
-        Animated.timing(fadeAnim, {
-          toValue: 0,
-          duration: 500,
-          useNativeDriver: true,
-        }).start(() => setShowControls(false));
+        if (reduceMotion) {
+          fadeAnim.setValue(0);
+          setShowControls(false);
+        } else {
+          Animated.timing(fadeAnim, {
+            toValue: 0,
+            duration: 500,
+            useNativeDriver: true,
+          }).start(({ finished }) => {
+            if (finished && isMountedRef.current) {
+              setShowControls(false);
+            }
+          });
+        }
       }, 5000);
     }
-    
-    return () => clearTimeout(timeout);
-  }, [showControls, isRecording, fadeAnim]);
-  
-  // Recording timer with ref-based stop to avoid circular dependency
-  const stopRecordingRef = useRef<(() => void) | null>(null);
-  const isStoppingRef = useRef(false);
 
-  // Ref-based time tracking avoids stale closures and setState-during-render issues
-  const recordingTimeRef = useRef(0);
+    return () => {
+      if (timeout) clearTimeout(timeout);
+      fadeAnim.stopAnimation();
+    };
+  }, [showControls, isRecording, showLobby, screenReaderEnabled, reduceMotion, fadeAnim]);
 
-  // Recording timer — uses refs for time, updates state + store outside setState updater
+  useEffect(() => {
+    if (showLimitWarning && !hasVideoPremium) {
+      const remaining = Math.max(0, effectiveMaxDuration - recordingTimeRef.current);
+      announce(
+        `${mode === 'live' ? 'Livestream' : 'Recording'} ends in ${formatDuration(remaining)}.`,
+      );
+    }
+  }, [showLimitWarning, hasVideoPremium, effectiveMaxDuration, mode]);
+
   useEffect(() => {
     if (isRecording) {
       recordingTimeRef.current = 0;
@@ -273,33 +375,29 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
         recordingTimeRef.current += 1;
         const newTime = recordingTimeRef.current;
 
-        // Update UI state (direct value, not updater function)
         setRecordingTime(newTime);
-
-        // Sync to Zustand store directly (not via derived effect)
         updateRecordingDuration(newTime);
 
-        // Show warning 30 seconds before limit (for free users)
         if (!hasVideoPremium && newTime === effectiveMaxDuration - 30) {
           setShowLimitWarning(true);
         }
 
-        // Stop at limit
         if (newTime >= effectiveMaxDuration) {
           stopRecordingRef.current?.();
 
-          // Show upgrade prompt for free users
           if (!hasVideoPremium) {
+            const isLiveMode = mode === 'live';
+            const freeLimit = isLiveMode ? MAX_LIVESTREAM_DURATION : MAX_RECORDING_DURATION;
+            const premiumLimit = isLiveMode
+              ? MAX_LIVESTREAM_DURATION_PREMIUM
+              : MAX_RECORDING_DURATION_PREMIUM;
             Alert.alert(
-              'Recording Limit Reached',
-              `Free users can record up to ${formatDuration(MAX_RECORDING_DURATION)}. Upgrade to Video Premium for recordings up to ${formatDuration(MAX_LIVESTREAM_DURATION_PREMIUM)}.`,
+              isLiveMode ? 'Livestream Limit Reached' : 'Recording Limit Reached',
+              `Free users can ${isLiveMode ? 'livestream' : 'record'} up to ${formatDuration(freeLimit)}. Upgrade to Video Premium for up to ${formatDuration(premiumLimit)}.`,
               [
                 { text: 'Later', style: 'cancel' },
-                {
-                  text: 'Upgrade Now',
-                  onPress: handleUpgrade,
-                },
-              ]
+                { text: 'Upgrade Now', onPress: handleUpgrade },
+              ],
             );
           }
         }
@@ -315,243 +413,271 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     return () => {
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
       }
     };
-  }, [isRecording, effectiveMaxDuration, hasVideoPremium, handleUpgrade, updateRecordingDuration]);
+  }, [isRecording, effectiveMaxDuration, hasVideoPremium, mode, handleUpgrade, updateRecordingDuration]);
 
-  // Handlers - delegating to useCamera hook
   const toggleCamera = useCallback(() => {
     toggleFacing();
   }, [toggleFacing]);
-  
+
   const handleTorchToggle = useCallback(() => {
     toggleTorch();
   }, [toggleTorch]);
-  
+
   const handleZoomIn = useCallback(() => {
     setZoom(Math.min(zoom + 0.1, 0.8));
   }, [zoom, setZoom]);
-  
+
   const handleZoomOut = useCallback(() => {
     setZoom(Math.max(zoom - 0.1, 0));
   }, [zoom, setZoom]);
-  
+
   const handleClose = useCallback(() => {
-    if (isRecording) {
+    if (isRecording || isConnecting) {
       Alert.alert(
-        'Stop Recording?',
-        'Are you sure you want to stop and discard the current recording?',
+        isConnecting ? 'Cancel Connecting?' : 'Stop Recording?',
+        isConnecting
+          ? 'Stop connecting and exit?'
+          : 'Are you sure you want to stop and discard the current recording?',
         [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Stop & Exit',
+            text: isConnecting ? 'Exit' : 'Stop & Exit',
             style: 'destructive',
             onPress: async () => {
-              // 1. Stop camera hardware first
-              try {
-                await cameraStopRecording();
-              } catch {
-                // Camera may not be recording — safe to ignore
+              if (
+                useVideoStore.getState().currentRecording?.status !== 'recording' &&
+                !isStartingRef.current &&
+                !isConnecting
+              ) {
+                return;
               }
+              cancelledStartRef.current = true;
+              setIsConnecting(false);
+              isStartingRef.current = false;
+              recordingTitleRef.current = '';
 
-              // 2. End server session if one exists
-              if (sessionIdRef.current) {
-                try {
-                  await endLivestreamMutation.mutateAsync({
-                    sessionId: sessionIdRef.current,
-                    duration: recordingTime,
-                  });
-                } catch {
-                  // Best-effort — session will timeout server-side
-                }
-                sessionIdRef.current = null;
-              }
+              await cameraStopRecording();
+              endServerSessionBestEffort(recordingTimeRef.current);
 
-              // 3. Clean up store state
               storeStopRecording();
               storeEndLivestream();
               onClose?.();
-            }
+            },
           },
-        ]
+        ],
       );
     } else {
+      recordingTitleRef.current = '';
       onClose?.();
     }
-  }, [isRecording, onClose, cameraStopRecording, endLivestreamMutation, recordingTime, storeStopRecording, storeEndLivestream]);
-  
+  }, [isRecording, isConnecting, onClose, cameraStopRecording, endServerSessionBestEffort, storeStopRecording, storeEndLivestream]);
+
   const toggleControls = useCallback(() => {
     if (!showControls) {
       setShowControls(true);
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 300,
-        useNativeDriver: true,
-      }).start();
+      if (reduceMotion) {
+        fadeAnim.setValue(1);
+      } else {
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 300,
+          useNativeDriver: true,
+        }).start();
+      }
     }
-  }, [showControls, fadeAnim]);
-  
+  }, [showControls, reduceMotion, fadeAnim]);
+
   const startRecording = useCallback(async () => {
-    // Guard against double-tap / rapid re-invocation
     if (isRecording || isStartingRef.current) return;
     isStartingRef.current = true;
+    cancelledStartRef.current = false;
 
-    // Verify auth before starting
     if (!userId) {
       Alert.alert('Sign In Required', 'Please sign in to start recording.');
       isStartingRef.current = false;
       return;
     }
 
-    // Verify all permissions before starting
     if (!hasAllPermissions) {
       Alert.alert(
         'Permissions Required',
-        'Camera, microphone, and media library permissions are required to record videos.',
+        'Camera and microphone permissions are required to record videos.',
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Grant Permissions', onPress: requestPermissions },
-        ]
+        ],
       );
       isStartingRef.current = false;
       return;
     }
 
-    // Wait for camera hardware to be ready before starting
     if (!isReady) {
       Alert.alert('Camera Initializing', 'Please wait a moment for the camera to start.');
       isStartingRef.current = false;
       return;
     }
 
-    // Update store state
-    storeStartRecording();
+    const sessionTitle =
+      recordingTitleRef.current || (mode === 'live' ? 'Live Stream' : 'Recording');
 
-    // Determine session type based on screen mode
-    const sessionType = mode === 'live' ? 'livestream' : 'recording';
-    const sessionTitle = recordingTitleRef.current || (sessionType === 'livestream' ? 'Live Stream' : 'Recording');
+    if (mode === 'live') {
+      setIsConnecting(true);
+      try {
+        const response = await startLivestreamMutation.mutateAsync({
+          title: sessionTitle,
+          type: 'livestream',
+        });
 
-    // Start server-side session (store enters 'connecting')
-    try {
-      const response = await startLivestreamMutation.mutateAsync({
-        title: sessionTitle,
-        type: sessionType,
-      });
-      sessionIdRef.current = response.sessionId;
-      if (sessionType === 'livestream') {
+        if (!isMountedRef.current || cancelledStartRef.current) {
+          endLivestreamMutateAsyncRef
+            .current({ sessionId: response.sessionId, duration: 0 })
+            .catch(() => {});
+          if (isMountedRef.current) {
+            setIsConnecting(false);
+          }
+          isStartingRef.current = false;
+          return;
+        }
+
+        sessionIdRef.current = response.sessionId;
         storeStartLivestream(response.sessionId, response.streamKey);
+      } catch (error) {
+        if (!isMountedRef.current || cancelledStartRef.current) {
+          isStartingRef.current = false;
+          return;
+        }
+        setIsConnecting(false);
+        isStartingRef.current = false;
+        const message = error instanceof Error ? error.message : 'Failed to start livestream';
+        Alert.alert('Connection Error', message, [
+          { text: 'Try Again', onPress: startRecording },
+          { text: 'Cancel', style: 'cancel' },
+        ]);
+        return;
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to start session';
-      Alert.alert('Connection Error', message, [
-        { text: 'Try Again', onPress: startRecording },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
-      storeStopRecording();
-      isStartingRef.current = false;
-      return;
     }
 
-    // Start actual camera recording
     try {
-      await cameraStartRecording();
-    } catch (error) {
-      console.error('Failed to start camera recording:', error);
-      Alert.alert('Recording Error', 'Failed to start recording. Please try again.');
+      await cameraStartRecording({ maxDuration: effectiveMaxDuration });
+    } catch {
+      if (sessionIdRef.current) {
+        endServerSessionBestEffort(0);
+        storeEndLivestream();
+      }
+      storeStopRecording();
+      if (isMountedRef.current) {
+        setIsConnecting(false);
+        Alert.alert('Recording Error', 'Failed to start recording. Please try again.');
+      }
+      isStartingRef.current = false;
+      return;
+    }
+
+    if (!isMountedRef.current || cancelledStartRef.current) {
+      await cameraStopRecording();
+      endServerSessionBestEffort(0);
+      storeEndLivestream();
       storeStopRecording();
       isStartingRef.current = false;
       return;
     }
 
-    // Camera started — transition livestream to 'live' (only for actual livestreams)
+    storeStartRecording();
     if (mode === 'live') {
       storeSetLivestreamLive();
     }
+    setIsConnecting(false);
     setShowControls(true);
     isStartingRef.current = false;
 
-    Animated.timing(fadeAnim, {
-      toValue: 1,
-      duration: 300,
-      useNativeDriver: true,
-    }).start();
-  }, [isRecording, userId, mode, fadeAnim, storeStartRecording, startLivestreamMutation, storeStartLivestream, storeSetLivestreamLive, hasAllPermissions, requestPermissions, cameraStartRecording, storeStopRecording, isReady]);
-  
+    if (reduceMotion) {
+      fadeAnim.setValue(1);
+    } else {
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 300,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [
+    isRecording,
+    userId,
+    mode,
+    effectiveMaxDuration,
+    reduceMotion,
+    fadeAnim,
+    storeStartRecording,
+    storeStopRecording,
+    startLivestreamMutation,
+    storeStartLivestream,
+    storeSetLivestreamLive,
+    storeEndLivestream,
+    endServerSessionBestEffort,
+    hasAllPermissions,
+    requestPermissions,
+    cameraStartRecording,
+    cameraStopRecording,
+    isReady,
+  ]);
+
   const stopRecording = useCallback(async () => {
     if (isStoppingRef.current) return;
     isStoppingRef.current = true;
+    const finalDuration = recordingTimeRef.current;
 
     try {
-      // Transition livestream to 'ending' (only for actual livestreams)
       if (mode === 'live') {
         storeSetLivestreamEnding();
       }
 
-      // Stop actual camera recording first
-      let videoUri: string | null = null;
-      try {
-        videoUri = await cameraStopRecording();
-      } catch (error) {
-        console.error('Failed to stop camera recording:', error);
-      }
+      const videoUri = await cameraStopRecording();
 
-      // Update store state (recording stopped)
       storeStopRecording();
-
-      // End server-side session
-      if (sessionIdRef.current) {
-        try {
-          await endLivestreamMutation.mutateAsync({
-            sessionId: sessionIdRef.current,
-            duration: recordingTime,
-          });
-          if (mode === 'live') {
-            storeEndLivestream();
-          }
-        } catch {
-          console.warn('Failed to end server session');
-        }
-        sessionIdRef.current = null;
+      endServerSessionBestEffort(finalDuration);
+      if (mode === 'live') {
+        storeEndLivestream();
       }
 
-      // If we have a recorded video, save to library and show draft screen
       if (videoUri) {
-        try {
-          await saveToMediaLibrary(videoUri);
-        } catch {
-          console.warn('Failed to save to media library');
+        await saveToMediaLibrary(videoUri);
+        if (isMountedRef.current) {
+          setDraftState({ videoUri, duration: finalDuration });
         }
-        // Show post-capture draft screen for metadata entry
-        setDraftState({ videoUri, duration: recordingTime });
-      } else {
-        // No video recorded, just close
+      } else if (isMountedRef.current) {
         Alert.alert('Recording Error', 'No video was recorded.');
       }
     } finally {
       isStoppingRef.current = false;
     }
-  }, [mode, recordingTime, storeStopRecording, storeSetLivestreamEnding, endLivestreamMutation, storeEndLivestream, cameraStopRecording, saveToMediaLibrary]);
+  }, [
+    mode,
+    storeStopRecording,
+    storeSetLivestreamEnding,
+    storeEndLivestream,
+    endServerSessionBestEffort,
+    cameraStopRecording,
+    saveToMediaLibrary,
+  ]);
 
-  // Update ref when stopRecording changes
   useEffect(() => {
     stopRecordingRef.current = stopRecording;
   }, [stopRecording]);
-  
+
   const handleGoLiveFromLobby = useCallback((title: string) => {
     recordingTitleRef.current = title;
     setShowLobby(false);
-    startRecording();
+    void startRecording();
   }, [startRecording]);
 
-  // Post-capture draft handlers — presigned URL flow (bypasses Vercel body limit)
   const handlePublish = useCallback(async (metadata: { title: string; description: string; thumbnailUri?: string }) => {
     if (!draftState || !userId || isUploading || isProcessing) return;
 
-    // Capture values before any state changes to avoid stale closures
     const { videoUri, duration } = draftState;
 
     try {
-      // Use combined video+thumbnail upload when thumbnail is available
       const result = metadata.thumbnailUri
         ? await uploadMediaHook.mutateAsync({
             videoUri,
@@ -569,7 +695,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
             duration,
           });
 
-      // Success — dismiss draft, reset title ref, notify parent
       recordingTitleRef.current = '';
       setDraftState(null);
       onVideoUploaded?.({
@@ -578,24 +703,30 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
         duration,
         title: metadata.title,
       });
-      Alert.alert('Video Published', 'Your video is live!', [{ text: 'OK', onPress: onClose }]);
+      Alert.alert(
+        'Video Published',
+        'Your video is live!',
+        [{ text: 'OK', onPress: onClose }],
+        { cancelable: false },
+      );
     } catch (err) {
       const error = err instanceof Error ? err : new Error('Upload failed');
       const msg = error.message.toLowerCase();
       const finalizePayload = getFinalizePayload(err);
 
-      // Non-retryable errors — keep draft visible for user to fix or dismiss
+      const errStatus = (err as { status?: number } | null)?.status;
       const nonRetryable = [
-        'validation', 'authentication', 'auth_required', 'unauthorized', 'forbidden',
-        'token expired', 'not signed in', 'user_not_found', 'user not found',
-        'file too large', 'invalid file', 'failed to get upload url', 'file not found in storage',
+        'validation', 'not signed in', 'user_not_found', 'user not found',
+        'file too large', 'invalid file', 'file not found in storage',
       ];
-      if (!finalizePayload && nonRetryable.some(p => msg.includes(p))) {
+      if (
+        !finalizePayload &&
+        (isPermanentUploadError(err) || errStatus === 401 || nonRetryable.some(p => msg.includes(p)))
+      ) {
         Alert.alert('Upload Failed', error.message);
         return;
       }
 
-      // Retryable errors (network, timeout, storage): queue for offline retry
       setDraftState(null);
       useVideoStore.getState().enqueuePendingUpload({
         videoUri,
@@ -612,22 +743,21 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   }, [draftState, userId, isUploading, isProcessing, uploadMediaHook, uploadVideoHook, onVideoUploaded, onClose]);
 
   const handleDiscard = useCallback(() => {
+    recordingTitleRef.current = '';
     setDraftState(null);
     onClose?.();
   }, [onClose]);
 
   const handleRecordPress = useCallback(() => {
     if (isRecording) {
-      stopRecording();
+      void stopRecording();
     } else {
-      startRecording();
+      void startRecording();
     }
   }, [isRecording, startRecording, stopRecording]);
-  
-  // Determine screen content based on permission / draft state
+
   let content: React.ReactNode;
 
-  // Build per-permission status objects for PermissionPrompt badges
   const permissionStatuses = {
     camera: { granted: hasPermission, canAskAgain: cameraCanAskAgain },
     microphone: { granted: hasMicrophonePermission, canAskAgain: microphoneCanAskAgain },
@@ -635,35 +765,33 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   };
 
   if (hasPermission === null) {
-    // Permission not yet requested — show context prompt (industry best practice)
-    // Users should understand WHY camera access is needed before system dialog
     content = (
       <PermissionPrompt
         type="request"
         onRequestPermissions={requestPermissions}
+        onClose={onClose}
         isRequesting={isRequestingPermission}
         title="Enable Camera Access"
-        description="To record videos and go live, we need access to your camera, microphone, and media library. Your recordings stay private until you choose to share them."
+        description="To record videos and go live, we need access to your camera and microphone. Gallery backup is optional."
       />
     );
   } else if (hasPermission === false || !hasAllPermissions) {
-    // Permission denied — show detailed permission status with per-item badges
     const missingPermissions: string[] = [];
     if (!hasPermission) missingPermissions.push('Camera');
     if (!hasMicrophonePermission) missingPermissions.push('Microphone');
-    if (!hasMediaLibraryPermission) missingPermissions.push('Media Library');
 
     const description = hasPermanentlyDenied
       ? `Some permissions were permanently denied. Please open your device settings to grant: ${missingPermissions.join(', ')}.`
       : missingPermissions.length > 0
         ? `The following permissions are required: ${missingPermissions.join(', ')}. Please grant access to continue.`
-        : 'Please grant camera, microphone, and media library access to record videos.';
+        : 'Please grant camera and microphone access to record videos.';
 
     content = (
       <PermissionPrompt
         type="request"
         onRequestPermissions={requestPermissions}
         onOpenSettings={openSettings}
+        onClose={onClose}
         isRequesting={isRequestingPermission}
         permissionStatuses={permissionStatuses}
         hasPermanentlyDenied={hasPermanentlyDenied}
@@ -672,7 +800,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
       />
     );
   } else if (draftState) {
-    // Post-capture draft screen when recording is done
     content = (
       <PostCaptureDraft
         videoUri={draftState.videoUri}
@@ -685,19 +812,19 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
       />
     );
   } else {
-    // Camera view — the main recording/live screen
-    content = (
-      <SafeAreaView style={styles.safeArea}>
+    const liveBadgeStatus = isConnecting ? 'connecting' : storeLivestreamStatus.status;
 
+    content = (
+      <View style={styles.safeArea}>
         <TouchableOpacity
           activeOpacity={1}
+          accessible={false}
           style={styles.cameraContainer}
           onPress={toggleControls}
         >
-          {/* Real Camera View */}
           <View style={styles.cameraWrapper}>
             <CameraView
-              ref={cameraRef}
+              ref={setCameraRef}
               style={StyleSheet.absoluteFill}
               facing={facing}
               enableTorch={torchEnabled}
@@ -706,62 +833,86 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
               mode="video"
             />
 
-            {/* Loading overlay while camera initializes */}
             {!isReady && (
               <View style={styles.cameraLoadingOverlay}>
-                <Text style={styles.cameraLoadingText}>Initializing camera...</Text>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.body}
+                  style={styles.cameraLoadingText}
+                >
+                  Initializing camera...
+                </Text>
               </View>
             )}
 
-            {/* Pre-Live Lobby (shown when mode='live' and not yet recording) */}
             {showLobby && !isRecording && (
               <PreLiveLobby
                 onGoLive={handleGoLiveFromLobby}
-                onCancel={onClose || (() => {})}
+                onCancel={handleClose}
                 maxDuration={effectiveMaxDuration}
                 hasVideoPremium={hasVideoPremium}
+                isCameraReady={isReady}
               />
             )}
 
-            {/* Stream Health Badge */}
-            {isRecording && (
-              <View style={styles.healthBadgeContainer}>
-                <StreamHealthBadge
-                  status={storeLivestreamStatus.isActive ? 'live' : 'connecting'}
-                  uploadHealth="good"
-                />
+            {mode === 'live' && (isConnecting || storeLivestreamStatus.isActive) && (
+              <View style={[styles.healthBadgeContainer, { top: insets.top + 104, left: Math.max(SPACING.lg, insets.left) }]}>
+                <StreamHealthBadge status={liveBadgeStatus} uploadHealth="good" />
               </View>
             )}
 
-            {/* Recording Progress Bar */}
             <RecordingProgressBar
               isRecording={isRecording}
               maxDuration={effectiveMaxDuration * 1000}
+              currentTime={recordingTime}
             />
 
-            {/* Limit Warning Banner */}
             {showLimitWarning && !hasVideoPremium && (
-              <View style={[styles.limitWarningBanner, { backgroundColor: withAlpha(colors.warning, 0.95) }]}>
-                <Text style={styles.limitWarningText}>
-                  ⏱️ Recording ends in {formatDuration(effectiveMaxDuration - recordingTime)}
-                </Text>
+              <View
+                accessibilityRole="alert"
+                style={[
+                  styles.limitWarningBanner,
+                  {
+                    top: insets.top + 140,
+                    left: Math.max(SPACING.lg, insets.left),
+                    right: Math.max(SPACING.lg, insets.right),
+                    backgroundColor: withAlpha(colors.warning, 0.96),
+                  },
+                ]}
+              >
+                <View style={styles.limitWarningContent}>
+                  <Clock size={16} color={colors.onWarning} strokeWidth={2} />
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.label}
+                    style={[styles.limitWarningText, { color: colors.onWarning }]}
+                  >
+                    {mode === 'live' ? 'Livestream' : 'Recording'} ends in{' '}
+                    {formatDuration(Math.max(0, effectiveMaxDuration - recordingTime))}
+                  </Text>
+                </View>
                 <TouchableOpacity
                   style={[styles.upgradeBannerButton, { backgroundColor: colors.card }]}
                   onPress={handleUpgrade}
+                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Upgrade to extend recording time"
                 >
                   <Crown size={14} color={colors.warning} strokeWidth={2} />
-                  <Text style={[styles.upgradeBannerText, { color: colors.warning }]}>
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.label}
+                    style={[styles.upgradeBannerText, { color: colors.warning }]}
+                  >
                     Extend
                   </Text>
                 </TouchableOpacity>
               </View>
             )}
 
-            {/* Gradient Overlays */}
             <GradientOverlay position="top" />
             <GradientOverlay position="bottom" height={200} />
 
-            {/* Top Controls */}
             <CameraControls
               isFrontCamera={isFrontCamera}
               onToggleCamera={toggleCamera}
@@ -774,27 +925,33 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
               fadeAnim={fadeAnim}
               visible={showControls}
               isRecording={isRecording}
+              isConnecting={isConnecting}
             />
 
-            {/* Recording Timer */}
             <RecordingTimer
               currentTime={recordingTime}
               maxDuration={effectiveMaxDuration}
               isRecording={isRecording}
             />
 
-            {/* Live Chat Overlay (only in live mode while recording) */}
             {mode === 'live' && isRecording && storeLivestreamStatus.sessionId && (
-              <LiveChat
-                sessionId={storeLivestreamStatus.sessionId}
-                inputEnabled={true}
-              />
+              <KeyboardAvoidingView
+                behavior="padding"
+                pointerEvents="box-none"
+                style={StyleSheet.absoluteFill}
+              >
+                <LiveChat
+                  sessionId={storeLivestreamStatus.sessionId}
+                  inputEnabled
+                />
+              </KeyboardAvoidingView>
             )}
 
-            {/* Bottom Controls */}
             <BottomControls
               isRecording={isRecording}
               isUploading={isUploading}
+              isConnecting={isConnecting}
+              mode={mode}
               onRecordPress={handleRecordPress}
               fadeAnim={fadeAnim}
               visible={showControls}
@@ -804,11 +961,10 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
             />
           </View>
         </TouchableOpacity>
-      </SafeAreaView>
+      </View>
     );
   }
 
-  // Wrap ALL content in Modal when asModal — not just the camera view
   if (asModal) {
     return (
       <Modal
@@ -829,22 +985,17 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
 
 LiveStreamScreen.displayName = 'LiveStreamScreen';
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: 'black',
-    paddingTop: Platform.OS === 'android' ? 24 : 0,
+    backgroundColor: '#000000',
   },
   cameraContainer: {
     flex: 1,
   },
   cameraWrapper: {
     flex: 1,
-    backgroundColor: '#000', // Black background while camera loads
+    backgroundColor: '#000000',
   },
   cameraLoadingOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -854,31 +1005,37 @@ const styles = StyleSheet.create({
     zIndex: 50,
   },
   cameraLoadingText: {
-    color: '#fff',
+    color: '#FFFFFF',
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.md,
   },
   limitWarningBanner: {
     position: 'absolute',
-    top: 60,
-    left: SPACING.lg,
-    right: SPACING.lg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: SPACING.sm,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.md,
     zIndex: 100,
   },
-  limitWarningText: {
-    fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.sm,
-    color: '#000',
-  },
-  upgradeBannerButton: {
+  limitWarningContent: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
+    gap: SPACING.xs,
+  },
+  limitWarningText: {
+    flex: 1,
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  upgradeBannerButton: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
     paddingVertical: SPACING.xs,
     paddingHorizontal: SPACING.sm,
     borderRadius: RADIUS.sm,
@@ -890,8 +1047,6 @@ const styles = StyleSheet.create({
   },
   healthBadgeContainer: {
     position: 'absolute',
-    top: 80,
-    left: SPACING.lg,
     zIndex: 90,
   },
 });

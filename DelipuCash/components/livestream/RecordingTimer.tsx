@@ -19,9 +19,7 @@ import { useReducedMotion } from '@/utils/accessibility';
 import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 export interface RecordingTimerProps {
-  /** Current recording time in seconds */
   currentTime: number;
-  /** Maximum recording duration in seconds */
   maxDuration: number;
   isRecording: boolean;
   style?: object;
@@ -68,7 +66,12 @@ export const RecordingTimer = memo<RecordingTimerProps>(({
   const containerPadding = responsiveValue(8, 12, 16);
 
   return (
-    <View style={[styles.container, { top: insets.top + 56, paddingHorizontal: containerPadding }, style]}>
+    <View
+      accessible
+      accessibilityRole="timer"
+      accessibilityLabel={`Recording ${formatDuration(currentTime)} of ${formatDuration(maxDuration)}`}
+      style={[styles.container, { top: insets.top + 60, paddingHorizontal: containerPadding }, style]}
+    >
       <View style={styles.indicatorContainer}>
         <Animated.View
           style={[
@@ -81,14 +84,18 @@ export const RecordingTimer = memo<RecordingTimerProps>(({
             pulseStyle,
           ]}
         />
-        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.recText, { fontSize }]}>REC</Text>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.recText, { fontSize }]}>
+          REC
+        </Text>
       </View>
 
       <View style={styles.timeContainer}>
         <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.currentTime, { fontSize: fontSize + 2 }]}>
           {formatDuration(currentTime)}
         </Text>
-        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.separator, { fontSize }]}>/</Text>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.separator, { fontSize }]}>
+          /
+        </Text>
         <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.maxTime, { fontSize }]}>
           {formatDuration(maxDuration)}
         </Text>

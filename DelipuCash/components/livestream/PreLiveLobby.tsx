@@ -1,29 +1,26 @@
-/**
- * PreLiveLobby Component
- * Shown before going live — lets user set title and preview camera
- */
-
 import React, { memo, useState, useCallback } from 'react';
 import {
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  ScrollView,
   View,
   Text,
   TextInput,
   TouchableOpacity,
   StyleSheet,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Radio, Crown } from 'lucide-react-native';
-import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
+import { DARK_COLORS, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { formatDuration } from '@/utils/video-utils';
 
 export interface PreLiveLobbyProps {
-  /** Callback when user taps "Go Live" */
   onGoLive: (title: string) => void;
-  /** Callback to cancel and close */
   onCancel: () => void;
-  /** Maximum livestream duration in seconds */
   maxDuration: number;
-  /** Whether user has premium */
   hasVideoPremium: boolean;
+  isCameraReady?: boolean;
 }
 
 export const PreLiveLobby = memo<PreLiveLobbyProps>(({
@@ -31,68 +28,138 @@ export const PreLiveLobby = memo<PreLiveLobbyProps>(({
   onCancel,
   maxDuration,
   hasVideoPremium,
+  isCameraReady = true,
 }) => {
-  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [title, setTitle] = useState('');
 
   const handleGoLive = useCallback(() => {
+    if (!isCameraReady) return;
     onGoLive(title.trim() || 'Live Stream');
-  }, [title, onGoLive]);
+  }, [isCameraReady, title, onGoLive]);
 
   return (
-    <View style={styles.container}>
-      <View style={styles.content}>
-        {/* Title */}
-        <Text style={[styles.heading, { color: '#fff' }]}>Go Live</Text>
-        <Text style={[styles.subtitle, { color: 'rgba(255,255,255,0.7)' }]}>
-          Set a title for your livestream
-        </Text>
-
-        {/* Title input */}
-        <TextInput
-          style={[styles.input, { borderColor: withAlpha(colors.border, 0.5), color: '#fff' }]}
-          placeholder="Enter a title..."
-          placeholderTextColor="rgba(255,255,255,0.4)"
-          value={title}
-          onChangeText={setTitle}
-          maxLength={100}
-          returnKeyType="done"
-          autoFocus
-        />
-
-        {/* Duration info */}
-        <View style={styles.infoRow}>
-          {hasVideoPremium && (
-            <View style={[styles.premiumBadge, { backgroundColor: withAlpha(colors.warning, 0.2) }]}>
-              <Crown size={14} color={colors.warning} />
-              <Text style={[styles.premiumText, { color: colors.warning }]}>Premium</Text>
-            </View>
-          )}
-          <Text style={styles.durationText}>
-            Max duration: {formatDuration(maxDuration)}
+    <KeyboardAvoidingView style={styles.container} behavior="padding">
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={[
+          styles.scrollContent,
+          {
+            paddingTop: Math.max(SPACING.xl, insets.top + SPACING.lg),
+            paddingBottom: Math.max(SPACING.xl, insets.bottom + SPACING.lg),
+            paddingLeft: Math.max(SPACING.xl, insets.left + SPACING.md),
+            paddingRight: Math.max(SPACING.xl, insets.right + SPACING.md),
+          },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.content}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.heading}
+            accessibilityRole="header"
+            style={styles.heading}
+          >
+            Go Live
           </Text>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={styles.subtitle}
+          >
+            Set a title for your livestream
+          </Text>
+
+          <TextInput
+            style={[styles.input, { borderColor: withAlpha('#FFFFFF', 0.35), color: '#FFFFFF' }]}
+            placeholder="Enter a title..."
+            placeholderTextColor="rgba(255,255,255,0.55)"
+            value={title}
+            onChangeText={setTitle}
+            maxLength={100}
+            returnKeyType="done"
+            onSubmitEditing={handleGoLive}
+            accessibilityLabel="Livestream title"
+          />
+
+          <View style={styles.infoRow}>
+            {hasVideoPremium && (
+              <View style={[styles.premiumBadge, { backgroundColor: withAlpha(DARK_COLORS.warning, 0.22) }]}>
+                <Crown size={14} color={DARK_COLORS.warning} />
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.premiumText, { color: DARK_COLORS.warning }]}
+                >
+                  Premium
+                </Text>
+              </View>
+            )}
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={styles.durationText}
+            >
+              Max duration: {formatDuration(maxDuration)}
+            </Text>
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.goLiveButton,
+              { backgroundColor: DARK_COLORS.error, opacity: isCameraReady ? 1 : 0.7 },
+            ]}
+            onPress={handleGoLive}
+            disabled={!isCameraReady}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={isCameraReady ? 'Go Live' : 'Preparing camera'}
+            accessibilityState={{ disabled: !isCameraReady, busy: !isCameraReady }}
+          >
+            {isCameraReady ? (
+              <>
+                <Radio size={20} color={DARK_COLORS.onError} />
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.goLiveText, { color: DARK_COLORS.onError }]}
+                >
+                  Go Live
+                </Text>
+              </>
+            ) : (
+              <>
+                <ActivityIndicator size="small" color={DARK_COLORS.onError} />
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.goLiveText, { color: DARK_COLORS.onError }]}
+                >
+                  Preparing camera...
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.cancelButton}
+            onPress={onCancel}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel livestream"
+          >
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={styles.cancelText}
+            >
+              Cancel
+            </Text>
+          </TouchableOpacity>
         </View>
-
-        {/* Go Live button */}
-        <TouchableOpacity
-          style={[styles.goLiveButton, { backgroundColor: colors.error }]}
-          onPress={handleGoLive}
-          activeOpacity={0.8}
-        >
-          <Radio size={20} color="#fff" />
-          <Text style={styles.goLiveText}>Go Live</Text>
-        </TouchableOpacity>
-
-        {/* Cancel */}
-        <TouchableOpacity
-          style={styles.cancelButton}
-          onPress={onCancel}
-          activeOpacity={0.7}
-        >
-          <Text style={styles.cancelText}>Cancel</Text>
-        </TouchableOpacity>
-      </View>
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 });
 
@@ -102,22 +169,29 @@ const styles = StyleSheet.create({
   container: {
     ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(0,0,0,0.85)',
-    justifyContent: 'center',
-    alignItems: 'center',
     zIndex: 200,
   },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   content: {
-    width: '85%',
+    width: '100%',
     maxWidth: 360,
     alignItems: 'center',
-    padding: SPACING.xl,
   },
   heading: {
+    color: '#FFFFFF',
     fontSize: TYPOGRAPHY.fontSize['2xl'],
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     marginBottom: SPACING.xs,
   },
   subtitle: {
+    color: 'rgba(255,255,255,0.75)',
     fontSize: TYPOGRAPHY.fontSize.sm,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     marginBottom: SPACING.lg,
@@ -125,6 +199,7 @@ const styles = StyleSheet.create({
   },
   input: {
     width: '100%',
+    minHeight: 48,
     borderWidth: 1,
     borderRadius: RADIUS.md,
     paddingHorizontal: SPACING.md,
@@ -136,6 +211,8 @@ const styles = StyleSheet.create({
   infoRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
     gap: SPACING.sm,
     marginBottom: SPACING.xl,
   },
@@ -152,7 +229,7 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
   },
   durationText: {
-    color: 'rgba(255,255,255,0.6)',
+    color: 'rgba(255,255,255,0.75)',
     fontSize: TYPOGRAPHY.fontSize.sm,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
@@ -162,20 +239,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: SPACING.sm,
     width: '100%',
+    minHeight: 48,
     paddingVertical: SPACING.md,
     borderRadius: RADIUS.lg,
-    marginBottom: SPACING.md,
+    marginBottom: SPACING.sm,
   },
   goLiveText: {
-    color: '#fff',
     fontSize: TYPOGRAPHY.fontSize.lg,
     fontFamily: TYPOGRAPHY.fontFamily.bold,
   },
   cancelButton: {
+    minHeight: 48,
+    minWidth: 120,
+    justifyContent: 'center',
+    alignItems: 'center',
     paddingVertical: SPACING.sm,
   },
   cancelText: {
-    color: 'rgba(255,255,255,0.6)',
+    color: 'rgba(255,255,255,0.75)',
     fontSize: TYPOGRAPHY.fontSize.md,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
   },

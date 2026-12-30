@@ -1,11 +1,6 @@
-/**
- * PostCaptureDraft Component
- * Shown after recording stops — lets user set title, description before publishing.
- * Inspired by TikTok/Instagram post-capture flow.
- */
-
 import React, { memo, useState, useCallback, useEffect } from 'react';
 import {
+  Alert,
   View,
   Text,
   TextInput,
@@ -19,6 +14,7 @@ import {
 import { Upload, Trash2, Film } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { formatDuration } from '@/utils/video-utils';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 
@@ -29,7 +25,6 @@ export interface PostCaptureDraftProps {
   onDiscard: () => void;
   isUploading?: boolean;
   uploadProgress?: number;
-  /** True after upload reaches 100% while waiting for server finalization */
   isProcessing?: boolean;
 }
 
@@ -49,22 +44,26 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
   const [thumbnailUri, setThumbnailUri] = useState<string | null>(null);
   const [thumbnailFailed, setThumbnailFailed] = useState(false);
 
-  // Generate thumbnail from first frame
+  const isBusy = isUploading || isProcessing;
+
   useEffect(() => {
     let cancelled = false;
     setThumbnailFailed(false);
+    setThumbnailUri(null);
+    const sampleMs = Math.min(500, Math.max(0, Math.floor((duration * 1000) / 2)));
     (async () => {
       try {
-        const { uri } = await VideoThumbnails.getThumbnailAsync(videoUri, { time: 500 });
+        const { uri } = await VideoThumbnails.getThumbnailAsync(videoUri, { time: sampleMs });
         if (!cancelled) setThumbnailUri(uri);
       } catch {
         if (!cancelled) setThumbnailFailed(true);
       }
     })();
     return () => { cancelled = true; };
-  }, [videoUri]);
+  }, [videoUri, duration]);
 
   const handlePublish = useCallback(() => {
+    if (isBusy) return;
     const now = new Date();
     const defaultTitle = `Video ${now.toLocaleDateString()} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     onPublish({
@@ -72,13 +71,24 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
       description: description.trim(),
       thumbnailUri: thumbnailUri ?? undefined,
     });
-  }, [title, description, thumbnailUri, onPublish]);
+  }, [isBusy, title, description, thumbnailUri, onPublish]);
+
+  const handleDiscard = useCallback(() => {
+    if (isBusy) return;
+    Alert.alert(
+      'Discard Recording?',
+      'This recording will not be published. Discard it?',
+      [
+        { text: 'Keep Editing', style: 'cancel' },
+        { text: 'Discard', style: 'destructive', onPress: onDiscard },
+      ],
+    );
+  }, [isBusy, onDiscard]);
+
+  const progressPercent = Math.max(0, Math.min(100, Math.round(isProcessing ? 100 : uploadProgress)));
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior="padding"
-    >
+    <KeyboardAvoidingView style={styles.container} behavior="padding">
       <View style={[styles.content, { backgroundColor: colors.background }]}>
         <ScrollView
           showsVerticalScrollIndicator={false}
@@ -87,21 +97,35 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
           contentContainerStyle={[
             styles.scrollContent,
             {
+              paddingTop: Math.max(SPACING.xl, insets.top),
               paddingBottom: Math.max(SPACING['2xl'], insets.bottom + SPACING.md),
               paddingLeft: Math.max(SPACING.lg, insets.left),
               paddingRight: Math.max(SPACING.lg, insets.right),
             },
           ]}
         >
-          {/* Header */}
-          <Text style={[styles.heading, { color: colors.text }]}>New Post</Text>
-          <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.heading}
+            accessibilityRole="header"
+            style={[styles.heading, { color: colors.text }]}
+          >
+            New Post
+          </Text>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[styles.subtitle, { color: colors.textSecondary }]}
+          >
             Add details before publishing
           </Text>
 
-          {/* Thumbnail + Duration */}
           <View style={styles.previewRow}>
-            <View style={[styles.thumbnailContainer, { backgroundColor: colors.card }]}>
+            <View
+              accessible
+              accessibilityLabel={`Recorded video preview, duration ${formatDuration(duration)}`}
+              style={[styles.thumbnailContainer, { backgroundColor: colors.card }]}
+            >
               {thumbnailUri ? (
                 <Image source={{ uri: thumbnailUri }} style={styles.thumbnail} />
               ) : thumbnailFailed ? (
@@ -110,76 +134,123 @@ export const PostCaptureDraft = memo<PostCaptureDraftProps>(({
                 <ActivityIndicator size="small" color={colors.primary} />
               )}
               <View style={styles.durationBadge}>
-                <Text style={styles.durationText}>{formatDuration(duration)}</Text>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={styles.durationText}
+                >
+                  {formatDuration(duration)}
+                </Text>
               </View>
             </View>
 
-            {/* Title input beside thumbnail */}
             <View style={styles.titleInputContainer}>
               <TextInput
-                style={[styles.titleInput, { color: colors.text, borderColor: withAlpha(colors.border, 0.3) }]}
+                style={[styles.titleInput, { color: colors.text, borderColor: withAlpha(colors.border, 0.5) }]}
                 placeholder="Add a title..."
-                placeholderTextColor={colors.textSecondary}
+                placeholderTextColor={colors.textMuted}
                 value={title}
                 onChangeText={setTitle}
                 maxLength={100}
-                autoFocus
+                editable={!isBusy}
+                accessibilityLabel="Video title"
               />
             </View>
           </View>
 
-          {/* Description */}
           <TextInput
-            style={[styles.descriptionInput, { color: colors.text, borderColor: withAlpha(colors.border, 0.3) }]}
+            style={[styles.descriptionInput, { color: colors.text, borderColor: withAlpha(colors.border, 0.5) }]}
             placeholder="Add a description..."
-            placeholderTextColor={colors.textSecondary}
+            placeholderTextColor={colors.textMuted}
             value={description}
             onChangeText={setDescription}
             maxLength={500}
             multiline
             numberOfLines={3}
             textAlignVertical="top"
+            editable={!isBusy}
+            accessibilityLabel="Video description"
           />
 
-          {/* Upload progress */}
-          {(isUploading || isProcessing) && (
-            <View style={styles.progressContainer}>
+          {isBusy && (
+            <View
+              style={styles.progressContainer}
+              accessibilityRole="progressbar"
+              accessibilityLabel={isProcessing ? 'Finalizing video' : 'Uploading video'}
+              accessibilityValue={{ min: 0, max: 100, now: progressPercent }}
+              accessibilityLiveRegion="polite"
+            >
               <View style={[styles.progressTrack, { backgroundColor: withAlpha(colors.primary, 0.15) }]}>
-                <View style={[styles.progressBar, {
-                  width: isProcessing ? '100%' : `${uploadProgress}%`,
-                  backgroundColor: isProcessing ? colors.warning : colors.primary,
-                }]} />
+                <View
+                  style={[
+                    styles.progressBar,
+                    {
+                      width: `${progressPercent}%`,
+                      backgroundColor: isProcessing ? colors.warning : colors.primary,
+                    },
+                  ]}
+                />
               </View>
-              <Text style={[styles.progressText, { color: colors.textSecondary }]}>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[styles.progressText, { color: colors.textSecondary }]}
+              >
                 {isProcessing
                   ? 'Finalizing on server...'
-                  : `Uploading... ${Math.round(uploadProgress)}%`}
+                  : `Uploading... ${progressPercent}%`}
               </Text>
             </View>
           )}
 
-          {/* Actions */}
           <View style={styles.actions}>
             <TouchableOpacity
-              style={[styles.discardButton, { borderColor: withAlpha(colors.border, 0.3) }]}
-              onPress={onDiscard}
-              disabled={isUploading || isProcessing}
+              style={[styles.discardButton, { borderColor: withAlpha(colors.border, 0.5), opacity: isBusy ? 0.5 : 1 }]}
+              onPress={handleDiscard}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel="Discard recording"
+              accessibilityState={{ disabled: isBusy }}
             >
               <Trash2 size={18} color={colors.error} />
-              <Text style={[styles.discardText, { color: colors.error }]}>Discard</Text>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[styles.discardText, { color: colors.error }]}
+              >
+                Discard
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.publishButton, { backgroundColor: colors.primary, opacity: (isUploading || isProcessing) ? 0.7 : 1 }]}
+              style={[styles.publishButton, { backgroundColor: colors.primary, opacity: isBusy ? 0.7 : 1 }]}
               onPress={handlePublish}
-              disabled={isUploading || isProcessing}
+              disabled={isBusy}
+              accessibilityRole="button"
+              accessibilityLabel={isProcessing ? 'Finalizing video' : isUploading ? 'Uploading video' : 'Post video'}
+              accessibilityState={{ disabled: isBusy, busy: isBusy }}
             >
-              {isUploading ? (
-                <ActivityIndicator size="small" color="#fff" />
+              {isBusy ? (
+                <>
+                  <ActivityIndicator size="small" color={colors.primaryText} />
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.label}
+                    style={[styles.publishText, { color: colors.primaryText }]}
+                  >
+                    {isProcessing ? 'Finalizing...' : 'Uploading...'}
+                  </Text>
+                </>
               ) : (
                 <>
-                  <Upload size={18} color="#fff" />
-                  <Text style={styles.publishText}>Post</Text>
+                  <Upload size={18} color={colors.primaryText} />
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.label}
+                    style={[styles.publishText, { color: colors.primaryText }]}
+                  >
+                    Post
+                  </Text>
                 </>
               )}
             </TouchableOpacity>
@@ -202,7 +273,7 @@ const styles = StyleSheet.create({
   content: {
     borderTopLeftRadius: RADIUS.xl,
     borderTopRightRadius: RADIUS.xl,
-    maxHeight: '80%',
+    maxHeight: '85%',
   },
   scrollContent: {
     paddingHorizontal: SPACING.lg,
@@ -216,6 +287,7 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     marginBottom: SPACING.lg,
   },
   previewRow: {
@@ -240,22 +312,24 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 4,
     right: 4,
-    backgroundColor: 'rgba(0,0,0,0.7)',
+    backgroundColor: 'rgba(0,0,0,0.75)',
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
   },
   durationText: {
-    color: '#fff',
-    fontSize: 10,
-    fontWeight: '600',
+    color: '#FFFFFF',
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
   },
   titleInputContainer: {
     flex: 1,
     justifyContent: 'center',
   },
   titleInput: {
+    minHeight: 48,
     fontSize: TYPOGRAPHY.fontSize.md,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     borderWidth: 1,
     borderRadius: RADIUS.md,
     paddingHorizontal: SPACING.md,
@@ -263,6 +337,7 @@ const styles = StyleSheet.create({
   },
   descriptionInput: {
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     borderWidth: 1,
     borderRadius: RADIUS.md,
     paddingHorizontal: SPACING.md,
@@ -285,6 +360,7 @@ const styles = StyleSheet.create({
   },
   progressText: {
     fontSize: TYPOGRAPHY.fontSize.xs,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     textAlign: 'center',
   },
   actions: {
@@ -293,6 +369,7 @@ const styles = StyleSheet.create({
   },
   discardButton: {
     flex: 1,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -307,6 +384,7 @@ const styles = StyleSheet.create({
   },
   publishButton: {
     flex: 2,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -315,7 +393,6 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.lg,
   },
   publishText: {
-    color: '#fff',
     fontSize: TYPOGRAPHY.fontSize.md,
     fontFamily: TYPOGRAPHY.fontFamily.bold,
   },
