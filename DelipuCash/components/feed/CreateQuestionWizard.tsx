@@ -40,6 +40,7 @@ import {
   Keyboard,
   AccessibilityInfo,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   SlideInRight,
   SlideOutLeft,
@@ -319,6 +320,7 @@ const InputField = memo(function InputField({
         placeholder={placeholder}
         placeholderTextColor={colors.textMuted}
         multiline={multiline}
+        numberOfLines={multiline ? undefined : 1}
         maxLength={maxLength}
         style={[
           styles.input,
@@ -388,7 +390,7 @@ const QuestionStep = memo(function QuestionStep({
         label="Question Title"
         value={formData.title}
         onChangeText={(text) => updateFormData({ title: text })}
-        placeholder="e.g., How do I improve my productivity while working from home?"
+        placeholder="e.g., How to stay productive remotely?"
         maxLength={MAX_TITLE_LENGTH}
         error={errors.title}
         hint="Be specific and concise"
@@ -690,8 +692,15 @@ function CreateQuestionWizardComponent({
   isSubmitting = false,
 }: CreateQuestionWizardProps): React.ReactElement | null {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const isKeyboardVisible = useKeyboardVisible(visible);
+  const headerTopPadding = Platform.OS === "android"
+    ? insets.top + SPACING.md
+    : SPACING.md;
+  const footerBottomPadding = isKeyboardVisible
+    ? SPACING.base
+    : Math.max(SPACING.base, insets.bottom + SPACING.sm);
   const [currentStep, setCurrentStep] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -858,7 +867,18 @@ function CreateQuestionWizardComponent({
         style={[styles.container, { backgroundColor: colors.background }]}
       >
         {/* Header */}
-        <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <View
+          testID="create-question-header"
+          style={[
+            styles.header,
+            {
+              borderBottomColor: colors.border,
+              paddingTop: headerTopPadding,
+              paddingLeft: Math.max(SPACING.base, insets.left),
+              paddingRight: Math.max(SPACING.base, insets.right),
+            },
+          ]}
+        >
           <Pressable
             onPress={handleClose}
             style={styles.closeButton}
@@ -892,7 +912,18 @@ function CreateQuestionWizardComponent({
         </ScrollView>
 
         {/* Footer */}
-        <View style={[styles.footer, { borderTopColor: colors.border }]}>
+        <View
+          testID="create-question-footer"
+          style={[
+            styles.footer,
+            {
+              borderTopColor: colors.border,
+              paddingBottom: footerBottomPadding,
+              paddingLeft: Math.max(SPACING.base, insets.left),
+              paddingRight: Math.max(SPACING.base, insets.right),
+            },
+          ]}
+        >
           {!isFirstStep && (
             <Pressable
               onPress={handleBack}
@@ -1032,13 +1063,15 @@ const styles = StyleSheet.create({
   input: {
     borderWidth: 1,
     borderRadius: RADIUS.md,
-    padding: SPACING.md,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.base,
     minHeight: COMPONENT_SIZE.input.medium,
   },
   inputMultiline: {
     minHeight: 120,
+    paddingVertical: SPACING.md,
     textAlignVertical: "top",
   },
   inputHint: {

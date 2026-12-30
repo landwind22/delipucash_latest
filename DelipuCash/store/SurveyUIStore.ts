@@ -21,6 +21,7 @@ import { useShallow } from 'zustand/react/shallow';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   getTemplateEstimatedMinutes,
+  getTemplatePreviewQuestions,
   getTemplateQuestionCount,
 } from '@/utils/surveyTemplates';
 
@@ -378,10 +379,7 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     estimatedTime: getTemplateEstimatedMinutes('nps-simple'),
     isPremium: false,
     tags: ['nps', 'loyalty', 'quick'],
-    previewQuestions: [
-      'How likely are you to recommend us to a friend?',
-      'What is the primary reason for your score?',
-    ],
+    previewQuestions: getTemplatePreviewQuestions('nps-simple'),
   },
   {
     id: 'csat-standard',
@@ -392,10 +390,7 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     estimatedTime: getTemplateEstimatedMinutes('csat-standard'),
     isPremium: false,
     tags: ['csat', 'satisfaction', 'customer'],
-    previewQuestions: [
-      'How satisfied are you with our product/service?',
-      'How would you rate the quality of our customer support?',
-    ],
+    previewQuestions: getTemplatePreviewQuestions('csat-standard'),
   },
   {
     id: 'employee-pulse',
@@ -406,10 +401,7 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     estimatedTime: getTemplateEstimatedMinutes('employee-pulse'),
     isPremium: false,
     tags: ['hr', 'engagement', 'pulse'],
-    previewQuestions: [
-      'How are you feeling about your work this week?',
-      'Do you have the resources you need to succeed?',
-    ],
+    previewQuestions: getTemplatePreviewQuestions('employee-pulse'),
   },
   {
     id: 'product-discovery',
@@ -420,10 +412,7 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     estimatedTime: getTemplateEstimatedMinutes('product-discovery'),
     isPremium: true,
     tags: ['product', 'discovery', 'user-research'],
-    previewQuestions: [
-      'What is the biggest challenge you face in your workflow?',
-      'How do you currently solve this problem?',
-    ],
+    previewQuestions: getTemplatePreviewQuestions('product-discovery'),
   },
   {
     id: 'event-post',
@@ -434,10 +423,7 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     estimatedTime: getTemplateEstimatedMinutes('event-post'),
     isPremium: false,
     tags: ['event', 'conference', 'feedback'],
-    previewQuestions: [
-      'How would you rate the overall event experience?',
-      'What was the most valuable part of the event?',
-    ],
+    previewQuestions: getTemplatePreviewQuestions('event-post'),
   },
   {
     id: 'market-segmentation',
@@ -448,10 +434,7 @@ export const FEATURED_TEMPLATES: SurveyTemplate[] = [
     estimatedTime: getTemplateEstimatedMinutes('market-segmentation'),
     isPremium: true,
     tags: ['market', 'segmentation', 'demographics'],
-    previewQuestions: [
-      'Which industry do you work in?',
-      'What is your company size?',
-    ],
+    previewQuestions: getTemplatePreviewQuestions('market-segmentation'),
   },
 ];
 
