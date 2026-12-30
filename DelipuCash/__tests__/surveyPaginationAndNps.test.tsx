@@ -310,4 +310,49 @@ describe('useSurveyResponseData infinite pagination', () => {
     expect(summary?.totalCount).toBe(5);
     expect(summary?.truncated).toBe(true);
   });
+
+  it('marks loadAllResponses truncated when overlap drops unique count below server total on the last page', async () => {
+    const survey = makeSurvey({ id: 's-drift', userId: 'owner-1' });
+    jest.spyOn(surveyApi, 'getById').mockResolvedValue({ success: true, data: survey });
+    jest.spyOn(surveyApi, 'getAnalytics').mockResolvedValue({
+      success: true,
+      data: {
+        surveyId: 's-drift',
+        title: survey.title,
+        totalResponses: 3,
+        completionRate: 100,
+        averageTime: 30,
+        responsesByDay: [],
+        questionStats: [],
+      },
+    });
+    jest.spyOn(surveyApi, 'getResponses').mockImplementation(async (_id, page) => {
+      if (page === 1) {
+        return {
+          success: true,
+          data: [makeSurveyResponse({ id: 'r-1' })],
+          pagination: { page: 1, limit: 100, total: 2, totalPages: 2 },
+        };
+      }
+      return {
+        success: true,
+        data: [makeSurveyResponse({ id: 'r-1' }), makeSurveyResponse({ id: 'r-2' })],
+        pagination: { page: 2, limit: 100, total: 3, totalPages: 2 },
+      };
+    });
+
+    const queryClient = createTestQueryClient();
+    const { result } = renderHook(() => useSurveyResponseData('s-drift', 'owner-1'), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(result.current.responses).toHaveLength(1));
+
+    let summary: { loadedCount: number; totalCount: number; truncated: boolean } | undefined;
+    await act(async () => {
+      summary = await result.current.loadAllResponses();
+    });
+
+    expect(summary).toEqual({ loadedCount: 2, totalCount: 3, truncated: true });
+  });
 });

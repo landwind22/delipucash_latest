@@ -15,6 +15,7 @@
  */
 
 import {
+  type QueryClient,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -367,7 +368,10 @@ export function useSurveyResponseData(
     return {
       loadedCount,
       totalCount,
-      truncated: stalled || (hasMore && pagesFetched >= MAX_LOAD_ALL_PAGES),
+      truncated:
+        stalled ||
+        (hasMore && pagesFetched >= MAX_LOAD_ALL_PAGES) ||
+        loadedCount < totalCount,
     };
   }, [fetchNextPage, responsesQuery.data?.pages, surveyId]);
 
@@ -427,20 +431,24 @@ export function useSurveyResponseData(
   };
 }
 
+export function invalidateSurveyResponseLists(queryClient: QueryClient, surveyId: string) {
+  queryClient.invalidateQueries({
+    predicate: (query) =>
+      Array.isArray(query.queryKey) &&
+      query.queryKey[0] === 'surveyResponses' &&
+      (query.queryKey[1] === 'list' || query.queryKey[1] === 'infinite-list') &&
+      query.queryKey[2] === surveyId,
+  });
+}
+
 export function useInvalidateSurveyResponses() {
   const queryClient = useQueryClient();
-  const invalidateResponseLists = (surveyId: string) => {
-    queryClient.invalidateQueries({
-      predicate: (query) =>
-        Array.isArray(query.queryKey) &&
-        query.queryKey[0] === 'surveyResponses' &&
-        (query.queryKey[1] === 'list' || query.queryKey[1] === 'infinite-list') &&
-        query.queryKey[2] === surveyId,
-    });
+  const invalidateResponses = (surveyId: string) => {
+    invalidateSurveyResponseLists(queryClient, surveyId);
   };
   
   return {
-    invalidateResponses: invalidateResponseLists,
+    invalidateResponses,
     invalidateAnalytics: (surveyId: string) => {
       queryClient.invalidateQueries({ 
         queryKey: surveyResponseKeys.analytics(surveyId) 
@@ -450,7 +458,7 @@ export function useInvalidateSurveyResponses() {
       queryClient.invalidateQueries({ 
         queryKey: surveyResponseKeys.detail(surveyId) 
       });
-      invalidateResponseLists(surveyId);
+      invalidateResponses(surveyId);
       queryClient.invalidateQueries({ 
         queryKey: surveyResponseKeys.analytics(surveyId) 
       });

@@ -740,6 +740,39 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     </View>
   );
 
+  const renderLoadMoreFooter = () =>
+    hasNextPage ? (
+      <View style={styles.loadMoreContainer}>
+        <Text style={[styles.loadMoreHint, { color: colors.textMuted }]}>
+          Loaded {responses.length} of {totalResponseCount} responses
+        </Text>
+        {isLoadMoreError && (
+          <Text
+            style={[styles.loadMoreHint, { color: colors.error }]}
+            accessibilityRole="alert"
+          >
+            {loadMoreError?.message || 'Failed to load more responses'}
+          </Text>
+        )}
+        <TouchableOpacity
+          style={[styles.loadMoreBtn, { borderColor: colors.primary, backgroundColor: withAlpha(colors.primary, 0.08) }]}
+          onPress={handleLoadMore}
+          disabled={isFetchingNextPage}
+          accessibilityRole="button"
+          accessibilityLabel={isLoadMoreError ? 'Retry loading more responses' : 'Load more responses'}
+          accessibilityState={{ disabled: isFetchingNextPage, busy: isFetchingNextPage }}
+        >
+          {isFetchingNextPage ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Text style={[styles.loadMoreBtnText, { color: colors.primary }]}>
+              {isLoadMoreError ? 'Retry loading more' : 'Load more responses'}
+            </Text>
+          )}
+        </TouchableOpacity>
+      </View>
+    ) : null;
+
   const renderSummaryView = () => {
     if (!analytics) {
       return (
@@ -750,6 +783,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               ? 'No responses yet. Analytics will appear once responses are submitted.'
               : 'Computing analytics...'}
           </Text>
+          {renderLoadMoreFooter()}
         </View>
       );
     }
@@ -878,37 +912,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
             </View>
           ))}
         </View>
-        {hasNextPage && (
-          <View style={styles.loadMoreContainer}>
-            <Text style={[styles.loadMoreHint, { color: colors.textMuted }]}>
-              Loaded {responses.length} of {totalResponseCount} responses
-            </Text>
-            {isLoadMoreError && (
-              <Text
-                style={[styles.loadMoreHint, { color: colors.error }]}
-                accessibilityRole="alert"
-              >
-                {loadMoreError?.message || 'Failed to load more responses'}
-              </Text>
-            )}
-            <TouchableOpacity
-              style={[styles.loadMoreBtn, { borderColor: colors.primary, backgroundColor: withAlpha(colors.primary, 0.08) }]}
-              onPress={handleLoadMore}
-              disabled={isFetchingNextPage}
-              accessibilityRole="button"
-              accessibilityLabel={isLoadMoreError ? 'Retry loading more responses' : 'Load more responses'}
-              accessibilityState={{ disabled: isFetchingNextPage, busy: isFetchingNextPage }}
-            >
-              {isFetchingNextPage ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : (
-                <Text style={[styles.loadMoreBtnText, { color: colors.primary }]}>
-                  {isLoadMoreError ? 'Retry loading more' : 'Load more responses'}
-                </Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        )}
+        {renderLoadMoreFooter()}
       </ScrollView>
     );
   };
@@ -1107,6 +1111,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
           <Text style={[styles.emptyStateText, { color: colors.textMuted }]}>
             No responses to display
           </Text>
+          {renderLoadMoreFooter()}
         </View>
       );
     }
@@ -1177,37 +1182,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               </View>
             );
           })}
-          {hasNextPage && (
-            <View style={styles.loadMoreContainer}>
-              <Text style={[styles.loadMoreHint, { color: colors.textMuted }]}>
-                Loaded {responses.length} of {totalResponseCount} responses
-              </Text>
-              {isLoadMoreError && (
-                <Text
-                  style={[styles.loadMoreHint, { color: colors.error }]}
-                  accessibilityRole="alert"
-                >
-                  {loadMoreError?.message || 'Failed to load more responses'}
-                </Text>
-              )}
-              <TouchableOpacity
-                style={[styles.loadMoreBtn, { borderColor: colors.primary, backgroundColor: withAlpha(colors.primary, 0.08) }]}
-                onPress={handleLoadMore}
-                disabled={isFetchingNextPage}
-                accessibilityRole="button"
-                accessibilityLabel={isLoadMoreError ? 'Retry loading more responses' : 'Load more responses'}
-                accessibilityState={{ disabled: isFetchingNextPage, busy: isFetchingNextPage }}
-              >
-                {isFetchingNextPage ? (
-                  <ActivityIndicator size="small" color={colors.primary} />
-                ) : (
-                  <Text style={[styles.loadMoreBtnText, { color: colors.primary }]}>
-                    {isLoadMoreError ? 'Retry loading more' : 'Load more responses'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          )}
+          {renderLoadMoreFooter()}
         </ScrollView>
       </View>
     );
@@ -1358,7 +1333,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
               ]}
             >
               <Text style={[styles.partialLoadText, { color: colors.text }]}>
-                Showing {responses.length} of {totalResponseCount} loaded responses
+                Loaded {responses.length} of {totalResponseCount} responses
               </Text>
               <TouchableOpacity
                 style={[styles.loadAllBtn, { borderColor: colors.warning }]}

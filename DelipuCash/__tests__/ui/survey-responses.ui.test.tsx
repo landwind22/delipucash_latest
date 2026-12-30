@@ -8,6 +8,7 @@
  * UI test: loading / access-denied / loaded states, the three view tabs, and the empty case.
  */
 import React from 'react';
+import { within } from '@testing-library/react-native';
 import { renderWithProviders, screen, fireEvent, act, waitFor } from '@/test-utils';
 import { useSurveyResponseData } from '@/services/surveyResponseHooks';
 import * as Clipboard from 'expo-clipboard';
@@ -539,7 +540,9 @@ describe('SurveyResponseUIStore helpers', () => {
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
 
     fireEvent.press(screen.getByLabelText('Export responses'));
-    expect(screen.getByText('Showing 1 of 120 loaded responses')).toBeOnTheScreen();
+    expect(
+      within(screen.getByLabelText('Export survey responses')).getByText('Loaded 1 of 120 responses'),
+    ).toBeOnTheScreen();
     const loadAllBtn = screen.getByLabelText('Load all responses');
     fireEvent.press(loadAllBtn);
     await waitFor(() => expect(loadAllResponses).toHaveBeenCalledTimes(1));
@@ -589,5 +592,34 @@ describe('SurveyResponseUIStore helpers', () => {
     fireEvent.press(screen.getByLabelText('Close export dialog'));
     fireEvent.press(screen.getByRole('tab', { name: /Individual/i }));
     expect(screen.queryByText('0 / 10 ★')).toBeNull();
+  });
+
+  it('keeps Load more responses visible when filters match no loaded rows in Summary and Individual views', async () => {
+    const fetchNextPage = jest.fn(async () => ({}));
+    mockUseResponseData.mockReturnValue(
+      makeResponseData({
+        survey: makeSurvey({ id: 's-filter-page', userId: 'u-1', responsesSubmitted: 120 }),
+        responses: [makeSurveyResponse({ id: 'r-p1', responses: JSON.stringify({ q1: 'Alice' }) })],
+        pagination: { page: 1, limit: 100, total: 120, totalPages: 2 },
+        hasNextPage: true,
+        fetchNextPage,
+      }),
+    );
+
+    renderWithProviders(<SurveyResponsesScreen />);
+    fireEvent.changeText(screen.getByLabelText('Search responses'), 'only-on-page-2');
+    await act(async () => {});
+    expect(
+      screen.getByText('No responses yet. Analytics will appear once responses are submitted.'),
+    ).toBeOnTheScreen();
+    expect(screen.getByLabelText('Load more responses')).toBeOnTheScreen();
+    expect(screen.getByText('Loaded 1 of 120 responses')).toBeOnTheScreen();
+
+    fireEvent.press(screen.getByRole('tab', { name: /Individual/i }));
+    expect(screen.getByText('No responses to display')).toBeOnTheScreen();
+    const loadMoreBtn = screen.getByLabelText('Load more responses');
+    expect(loadMoreBtn).toBeOnTheScreen();
+    fireEvent.press(loadMoreBtn);
+    await waitFor(() => expect(fetchNextPage).toHaveBeenCalledTimes(1));
   });
 });

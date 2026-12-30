@@ -41,6 +41,7 @@ import {
   ValidateSessionResponse,
 } from "./videoApi";
 import { surveyApi } from "./surveyApi";
+import { invalidateSurveyResponseLists } from "./surveyResponseHooks";
 import { useAuthStore } from '@/utils/auth/store';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { useSSEStore, selectNeedsPolling } from '@/store/SSEStore';
@@ -896,9 +897,7 @@ export function useSubmitSurvey(): UseMutationResult<
       queryClient.invalidateQueries({
         queryKey: ["surveyAttempt", variables.surveyId]
       });
-      queryClient.invalidateQueries({
-        queryKey: ["surveyResponses", "list", variables.surveyId]
-      });
+      invalidateSurveyResponseLists(queryClient, variables.surveyId);
       queryClient.invalidateQueries({
         queryKey: ["surveyResponses", "analytics", variables.surveyId]
       });
