@@ -142,21 +142,33 @@ function collectLocalImports(sourceFile: ts.SourceFile, fileName: string): Map<s
   return imports;
 }
 
-function unwrapComponentFunction(expr: ts.Expression): FunctionLikeNode | undefined {
+function unwrapComponentExpr(expr: ts.Expression): ts.Expression {
   let current = unwrapParens(expr);
   while (ts.isCallExpression(current) && current.arguments.length > 0) {
     current = unwrapParens(current.arguments[0]);
   }
-  if (ts.isArrowFunction(current) || ts.isFunctionExpression(current)) {
-    return current;
-  }
-  return undefined;
+  return current;
 }
 
 function findExportedComponentFunction(
   sourceFile: ts.SourceFile,
   exportName: string,
+  visited = new Set<string>(),
 ): FunctionLikeNode | undefined {
+  if (visited.has(exportName)) return undefined;
+  visited.add(exportName);
+
+  const resolveExpr = (expr: ts.Expression): FunctionLikeNode | undefined => {
+    const unwrapped = unwrapComponentExpr(expr);
+    if (ts.isArrowFunction(unwrapped) || ts.isFunctionExpression(unwrapped)) {
+      return unwrapped;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      return findExportedComponentFunction(sourceFile, unwrapped.text, visited);
+    }
+    return undefined;
+  };
+
   const hasExportModifier = (node: ts.HasModifiers) =>
     node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
   const hasDefaultModifier = (node: ts.HasModifiers) =>
@@ -165,11 +177,7 @@ function findExportedComponentFunction(
   for (const stmt of sourceFile.statements) {
     if (exportName === 'default') {
       if (ts.isExportAssignment(stmt)) {
-        const fn = unwrapComponentFunction(stmt.expression);
-        if (fn) return fn;
-        if (ts.isIdentifier(stmt.expression)) {
-          return findExportedComponentFunction(sourceFile, stmt.expression.text);
-        }
+        return resolveExpr(stmt.expression);
       }
       if (ts.isFunctionDeclaration(stmt) && hasExportModifier(stmt) && hasDefaultModifier(stmt)) {
         return stmt;
@@ -183,7 +191,7 @@ function findExportedComponentFunction(
     if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
         if (ts.isIdentifier(decl.name) && decl.name.text === exportName && decl.initializer) {
-          const fn = unwrapComponentFunction(decl.initializer);
+          const fn = resolveExpr(decl.initializer);
           if (fn) return fn;
         }
       }
@@ -578,6 +586,17 @@ describe('StatusBar and KeyboardAvoidingView consistency', () => {
         hasUnsafeTranslucentModal(
           consumerPath,
           "import { SafeHook } from './MixedExports'; function C() { const content = <SafeHook />; return <Modal statusBarTranslucent>{content}</Modal>; }",
+        ),
+      ).toBe(false);
+      const wrappedPath = path.join(tmpDir, 'WrappedSafe.tsx');
+      fs.writeFileSync(
+        wrappedPath,
+        'const Content = () => <SafeAreaView><View /></SafeAreaView>;\nexport default memo(Content);\n',
+      );
+      expect(
+        hasUnsafeTranslucentModal(
+          consumerPath,
+          "import WrappedSafe from './WrappedSafe'; function C() { const content = <WrappedSafe />; return <Modal statusBarTranslucent>{content}</Modal>; }",
         ),
       ).toBe(false);
     } finally {
