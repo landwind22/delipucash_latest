@@ -688,6 +688,129 @@ test('refreshAccessToken serializes competing rotation race and revokes newly co
   assert.equal(activeAfter.length, 0);
 });
 
+test('refreshAccessToken retries transient P2034 on rotation and returns 503 on exhaustion without revoking family', async () => {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const hashed = hashToken(rawToken);
+  const future = new Date(Date.now() + 60_000);
+  prismaMock.loginSession.findFirst = mock.fn(async ({ where }) => {
+    if (where.isActive === true && where.refreshTokenHash === hashed) {
+      return { id: 'rot-1', userId: USER_ID, tokenFamily: 'fam-retry', refreshTokenExpiresAt: future };
+    }
+    return null;
+  });
+  prismaMock.loginSession.findUnique = mock.fn(async () => ({
+    id: 'rot-1',
+    userId: USER_ID,
+    tokenFamily: 'fam-retry',
+    isActive: true,
+    refreshTokenHash: hashed,
+  }));
+
+  let attempts = 0;
+  let familyRevoked = false;
+  prismaMock.loginSession.updateMany = mock.fn(async (args) => {
+    if (args.where.tokenFamily === 'fam-retry' && args.data?.isActive === false) {
+      familyRevoked = true;
+    }
+    return { count: 1 };
+  });
+  prismaMock.$transaction = mock.fn(async (fn) => {
+    attempts += 1;
+    if (attempts === 1) {
+      const err = new Error('write conflict');
+      err.code = 'P2034';
+      throw err;
+    }
+    return fn(prismaMock);
+  });
+
+  const okRes = makeRes();
+  await refreshAccessToken({ body: { refreshToken: rawToken }, headers: {} }, okRes);
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(attempts, 2);
+  assert.equal(familyRevoked, false);
+
+  attempts = 0;
+  prismaMock.$transaction = mock.fn(async () => {
+    attempts += 1;
+    const err = new Error('persistent write conflict');
+    err.code = 'P2034';
+    throw err;
+  });
+
+  const busyRes = makeRes();
+  await refreshAccessToken({ body: { refreshToken: rawToken }, headers: {} }, busyRes);
+  assert.equal(busyRes.statusCode, 503);
+  assert.equal(attempts, 3);
+  assert.equal(familyRevoked, false);
+});
+
+test('refreshAccessToken retries transient P2034 on grace recovery and returns 503 on exhaustion without revoking family', async () => {
+  const staleRaw = crypto.randomBytes(32).toString('hex');
+  const staleHash = hashToken(staleRaw);
+  const logoutTime = new Date(Date.now() - 2_000);
+  const future = new Date(Date.now() + 60_000);
+  prismaMock.loginSession.findFirst = mock.fn(async ({ where }) => {
+    if (where.isActive === false && where.refreshTokenHash === staleHash) {
+      return {
+        id: 'grace-1',
+        userId: USER_ID,
+        tokenFamily: 'fam-grace-retry',
+        logoutTime,
+        refreshTokenExpiresAt: future,
+      };
+    }
+    if (where.tokenFamily === 'fam-grace-retry' && where.isActive === true) {
+      return {
+        id: 'grace-succ',
+        userId: USER_ID,
+        tokenFamily: 'fam-grace-retry',
+        isActive: true,
+        refreshTokenHash: 'succ-hash',
+      };
+    }
+    return null;
+  });
+
+  let attempts = 0;
+  let familyRevoked = false;
+  prismaMock.loginSession.updateMany = mock.fn(async (args) => {
+    if (args.where.tokenFamily === 'fam-grace-retry' && args.data?.isActive === false) {
+      familyRevoked = true;
+    }
+    return { count: 1 };
+  });
+  prismaMock.$transaction = mock.fn(async (fn) => {
+    attempts += 1;
+    if (attempts === 1) {
+      const err = new Error('write conflict');
+      err.code = 'P2034';
+      throw err;
+    }
+    return fn(prismaMock);
+  });
+
+  const okRes = makeRes();
+  await refreshAccessToken({ body: { refreshToken: staleRaw }, headers: {} }, okRes);
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(attempts, 2);
+  assert.equal(familyRevoked, false);
+
+  attempts = 0;
+  prismaMock.$transaction = mock.fn(async () => {
+    attempts += 1;
+    const err = new Error('persistent write conflict');
+    err.code = 'P2034';
+    throw err;
+  });
+
+  const busyRes = makeRes();
+  await refreshAccessToken({ body: { refreshToken: staleRaw }, headers: {} }, busyRes);
+  assert.equal(busyRes.statusCode, 503);
+  assert.equal(attempts, 3);
+  assert.equal(familyRevoked, false);
+});
+
 test('refreshAccessToken rejects soft-deleted user inside grace window without issuing tokens', async () => {
   const staleRaw = crypto.randomBytes(32).toString('hex');
   const staleHash = hashToken(staleRaw);

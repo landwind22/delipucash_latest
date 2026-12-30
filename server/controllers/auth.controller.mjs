@@ -1413,29 +1413,34 @@ function getRefreshReplayGraceMs() {
   return Math.max(0, Math.min(MAX_REFRESH_REPLAY_GRACE_MS, Math.floor(parsed)));
 }
 
-async function revokeTokenFamily(tokenFamily, now = new Date()) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+async function runWithSerializationRetry(fn, maxAttempts = 3) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      await prisma.$transaction(
-        async (tx) => {
-          await tx.loginSession.updateMany({
-            where: { tokenFamily },
-            data: {
-              isActive: false,
-              refreshTokenHash: null,
-              refreshTokenExpiresAt: null,
-              logoutTime: now,
-            },
-          });
-        },
-        { isolationLevel: 'Serializable' },
-      );
-      return;
+      return await fn();
     } catch (err) {
-      if (err?.code === 'P2034' && attempt < 2) continue;
+      if (err?.code === 'P2034' && attempt < maxAttempts) continue;
       throw err;
     }
   }
+}
+
+async function revokeTokenFamily(tokenFamily, now = new Date()) {
+  await runWithSerializationRetry(() =>
+    prisma.$transaction(
+      async (tx) => {
+        await tx.loginSession.updateMany({
+          where: { tokenFamily },
+          data: {
+            isActive: false,
+            refreshTokenHash: null,
+            refreshTokenExpiresAt: null,
+            logoutTime: now,
+          },
+        });
+      },
+      { isolationLevel: 'Serializable' },
+    ),
+  );
 }
 
 export const refreshAccessToken = async (req, res) => {
@@ -1477,56 +1482,58 @@ export const refreshAccessToken = async (req, res) => {
 
     if (withinGrace) {
       try {
-        const recovered = await prisma.$transaction(async (tx) => {
-          const user = await tx.appUser.findUnique({
-            where: { id: staleSession.userId },
-            select: { id: true, deletedAt: true },
-          });
-          if (!user || user.deletedAt) {
-            throw new AccountUnavailableError('Account unavailable');
-          }
+        const recovered = await runWithSerializationRetry(() =>
+          prisma.$transaction(async (tx) => {
+            const user = await tx.appUser.findUnique({
+              where: { id: staleSession.userId },
+              select: { id: true, deletedAt: true },
+            });
+            if (!user || user.deletedAt) {
+              throw new AccountUnavailableError('Account unavailable');
+            }
 
-          const successor = await tx.loginSession.findFirst({
-            where: {
-              tokenFamily: staleSession.tokenFamily,
-              isActive: true,
-              refreshTokenHash: { not: null },
-            },
-            orderBy: { createdAt: 'desc' },
-            select: {
-              id: true,
-              userId: true,
-              tokenFamily: true,
-              isActive: true,
-              refreshTokenHash: true,
-            },
-          });
-          if (!successor || successor.userId !== staleSession.userId) {
-            throw new GraceRejectedError('No matching active successor session');
-          }
+            const successor = await tx.loginSession.findFirst({
+              where: {
+                tokenFamily: staleSession.tokenFamily,
+                isActive: true,
+                refreshTokenHash: { not: null },
+              },
+              orderBy: { createdAt: 'desc' },
+              select: {
+                id: true,
+                userId: true,
+                tokenFamily: true,
+                isActive: true,
+                refreshTokenHash: true,
+              },
+            });
+            if (!successor || successor.userId !== staleSession.userId) {
+              throw new GraceRejectedError('No matching active successor session');
+            }
 
-          const consumed = await tx.loginSession.updateMany({
-            where: {
-              id: staleSession.id,
-              isActive: false,
-              refreshTokenHash: hashed,
-              refreshTokenExpiresAt: { gt: now },
-            },
-            data: { refreshTokenExpiresAt: new Date(0) },
-          });
-          if (consumed.count !== 1) {
-            throw new GraceRejectedError('Grace replay already consumed');
-          }
+            const consumed = await tx.loginSession.updateMany({
+              where: {
+                id: staleSession.id,
+                isActive: false,
+                refreshTokenHash: hashed,
+                refreshTokenExpiresAt: { gt: now },
+              },
+              data: { refreshTokenExpiresAt: new Date(0) },
+            });
+            if (consumed.count !== 1) {
+              throw new GraceRejectedError('Grace replay already consumed');
+            }
 
-          const rotated = await rotateSessionInTx(tx, successor, req, now, {
-            expirePrevForRevocationOnly: true,
-          });
-          if (!rotated) {
-            throw new GraceRejectedError('Successor rotation failed');
-          }
+            const rotated = await rotateSessionInTx(tx, successor, req, now, {
+              expirePrevForRevocationOnly: true,
+            });
+            if (!rotated) {
+              throw new GraceRejectedError('Successor rotation failed');
+            }
 
-          return rotated;
-        }, { isolationLevel: 'Serializable' });
+            return rotated;
+          }, { isolationLevel: 'Serializable' }),
+        );
 
         logger.info({ tokenFamily: staleSession.tokenFamily }, 'refresh_token_grace_recovered');
         return res.status(200).json({
@@ -1542,7 +1549,10 @@ export const refreshAccessToken = async (req, res) => {
           });
           return res.status(401).json({ success: false, message: 'Account unavailable' });
         }
-        if (!(err instanceof GraceRejectedError) && err?.code !== 'P2034') {
+        if (err?.code === 'P2034') {
+          return res.status(503).json({ success: false, message: 'Temporary conflict, please retry' });
+        }
+        if (!(err instanceof GraceRejectedError)) {
           throw err;
         }
       }
@@ -1577,10 +1587,8 @@ export const refreshAccessToken = async (req, res) => {
   }
 
   try {
-    const { accessToken, refreshToken: newRefreshToken } = await issueTokenPair(
-      session.userId,
-      req,
-      session.id,
+    const { accessToken, refreshToken: newRefreshToken } = await runWithSerializationRetry(() =>
+      issueTokenPair(session.userId, req, session.id),
     );
 
     return res.status(200).json({
@@ -1589,7 +1597,10 @@ export const refreshAccessToken = async (req, res) => {
       refreshToken: newRefreshToken,
     });
   } catch (err) {
-    if (err.statusCode === 401 || err?.code === 'P2034') {
+    if (err?.code === 'P2034') {
+      return res.status(503).json({ success: false, message: 'Temporary conflict, please retry' });
+    }
+    if (err.statusCode === 401) {
       if (session.tokenFamily) {
         logger.warn({ tokenFamily: session.tokenFamily }, 'refresh_rotation_race_revoked');
         await revokeTokenFamily(session.tokenFamily, now);
