@@ -1,5 +1,5 @@
 import React from 'react';
-import { BackHandler, Linking, Platform } from 'react-native';
+import { BackHandler, Keyboard, Linking, Platform, StyleSheet, View } from 'react-native';
 import { act, fireEvent, waitFor } from '@testing-library/react-native';
 import { renderWithProviders, screen } from '@/test-utils';
 import { VideoCommentsSheet } from '@/components/video/VideoCommentsSheet';
@@ -218,6 +218,92 @@ describe('VideoCommentsSheet hardening', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       addSpy.mockRestore();
+    }
+  });
+
+  it('tracks Android keyboardDidShow/Hide with insets.top-corrected overlap, race guard, and fallback', () => {
+    const origOSDesc = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    const listeners: Record<string, (e: { endCoordinates?: { height?: number; screenY?: number } }) => void> = {};
+    const removeFns: jest.Mock[] = [];
+    const kbSpy = jest.spyOn(Keyboard, 'addListener').mockImplementation((eventName, cb) => {
+      const remove = jest.fn();
+      removeFns.push(remove);
+      listeners[eventName] = cb as unknown as (e: {
+        endCoordinates?: { height?: number; screenY?: number };
+      }) => void;
+      return { remove } as unknown as ReturnType<typeof Keyboard.addListener>;
+    });
+    let deferredMeasure: ((x: number, y: number, w: number, h: number) => void) | undefined;
+    const captureMeasure = (cb: (x: number, y: number, w: number, h: number) => void) => {
+      deferredMeasure = cb;
+    };
+    const measureSpy = jest
+      .spyOn(View.prototype, 'measureInWindow')
+      .mockImplementation(captureMeasure);
+
+    try {
+      Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+      const { unmount } = renderWithProviders(
+        <VideoCommentsSheet
+          visible
+          videoId="v-1"
+          comments={[]}
+          onClose={jest.fn()}
+          testID="comments-sheet"
+        />,
+      );
+
+      act(() => {
+        listeners.keyboardDidShow?.({ endCoordinates: { height: 0, screenY: 500 } });
+      });
+      expect(deferredMeasure).toBeUndefined();
+
+      act(() => {
+        listeners.keyboardDidShow?.({ endCoordinates: { height: 340, screenY: 500 } });
+      });
+      act(() => {
+        deferredMeasure?.(0, -47, 390, 756);
+      });
+      const kavOpen = StyleSheet.flatten(screen.getByTestId('comments-sheet-kav').props.style);
+      expect(kavOpen?.paddingBottom).toBe(256);
+      expect(kavOpen?.paddingTop).toBe(47);
+      const sheetOpen = screen.getByTestId('comments-sheet-kav').children[0] as {
+        props: { style: React.ComponentProps<typeof View>['style'] };
+      };
+      expect(StyleSheet.flatten(sheetOpen.props.style)?.paddingBottom).toBe(0);
+
+      act(() => {
+        listeners.keyboardDidShow?.({ endCoordinates: { height: 300, screenY: 500 } });
+      });
+      const staleMeasure = deferredMeasure as ((x: number, y: number, w: number, h: number) => void) | undefined;
+      act(() => {
+        listeners.keyboardDidHide?.({});
+      });
+      act(() => {
+        staleMeasure?.(0, -47, 390, 756);
+      });
+      const kavClosed = StyleSheet.flatten(screen.getByTestId('comments-sheet-kav').props.style);
+      expect(kavClosed?.paddingBottom).toBeUndefined();
+      expect(kavClosed?.paddingTop).toBeUndefined();
+      const sheetClosed = screen.getByTestId('comments-sheet-kav').children[0] as {
+        props: { style: React.ComponentProps<typeof View>['style'] };
+      };
+      expect(StyleSheet.flatten(sheetClosed.props.style)?.paddingBottom).toBe(34);
+
+      act(() => {
+        listeners.keyboardDidShow?.({ endCoordinates: { height: 320 } });
+      });
+      expect(StyleSheet.flatten(screen.getByTestId('comments-sheet-kav').props.style)?.paddingBottom).toBe(320);
+
+      unmount();
+      expect(removeFns.length).toBeGreaterThanOrEqual(2);
+      for (const remove of removeFns) {
+        expect(remove).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      if (origOSDesc) Object.defineProperty(Platform, 'OS', origOSDesc);
+      kbSpy.mockRestore();
+      measureSpy.mockRestore();
     }
   });
 });

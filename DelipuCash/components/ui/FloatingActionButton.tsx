@@ -175,12 +175,13 @@ function FloatingActionButtonComponent({
       )}
       <Animated.View
         style={[styles.wrapper, getPositionStyle(), style, scrollStyle]}
+        pointerEvents="box-none"
         testID={testID}
       >
-        <View style={[styles.container, { alignItems: containerAlign }]}>
+        <View style={[styles.container, { alignItems: containerAlign }]} pointerEvents="box-none">
           <Animated.View
             style={[styles.actions, { alignItems: containerAlign }, actionsStyle]}
-            pointerEvents={expanded ? 'auto' : 'none'}
+            pointerEvents={expanded ? 'box-none' : 'none'}
           >
             {actions.map((action, index) => (
               <Pressable
