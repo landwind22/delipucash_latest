@@ -8,7 +8,12 @@ import { setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { createProvidersWrapper } from '@/test-utils';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
-import { useStatusBar } from '@/hooks/useStatusBar';
+import {
+  acquireStatusBarHidden,
+  hasStatusBarHiddenOverride,
+  releaseStatusBarHidden,
+  useStatusBar,
+} from '@/hooks/useStatusBar';
 import * as themeModule from '@/utils/theme';
 
 jest.mock('expo-navigation-bar', () => ({
@@ -303,6 +308,84 @@ describe('useStatusBar', () => {
     expect(NavigationBar.setStyle).toHaveBeenCalledWith('dark');
 
     unmount();
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not restore a blurred screen override when a focused overlay closes', () => {
+    const { result } = renderHook(() => themeModule.useTheme(), {
+      wrapper: createProvidersWrapper(),
+    });
+    const baseTheme = result.current;
+    jest.spyOn(themeModule, 'useTheme').mockReturnValue({
+      ...baseTheme,
+      isDark: false,
+      statusBarStyle: 'dark',
+    });
+
+    let splashBlur: (() => void) | undefined;
+    let splashFocused = true;
+    const splashNav = {
+      isFocused: () => splashFocused,
+      addListener: jest.fn((event: string, cb: () => void) => {
+        if (event === 'blur') splashBlur = cb;
+        return jest.fn();
+      }),
+    } as unknown as NavigationProp<ParamListBase>;
+
+    const videosNav = {
+      isFocused: () => true,
+      addListener: jest.fn(() => jest.fn()),
+    } as unknown as NavigationProp<ParamListBase>;
+
+    const BaseWrapper = createProvidersWrapper();
+    const splashWrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(
+        BaseWrapper,
+        null,
+        React.createElement(NavigationContext.Provider, { value: splashNav }, children),
+      );
+    const videosWrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(
+        BaseWrapper,
+        null,
+        React.createElement(NavigationContext.Provider, { value: videosNav }, children),
+      );
+
+    const splash = renderHook(() => useStatusBar({ style: 'light' }), { wrapper: splashWrapper });
+    act(() => {
+      splashFocused = false;
+      splashBlur?.();
+    });
+
+    const camera = renderHook(() => useStatusBar({ style: 'light' }), { wrapper: videosWrapper });
+    jest.clearAllMocks();
+    camera.unmount();
+    expect(setStatusBarStyle).toHaveBeenLastCalledWith('dark', true);
+    jest.clearAllMocks();
+    splash.unmount();
+    expect(setStatusBarStyle).not.toHaveBeenCalled();
+  });
+
+  it('preserves root immersive hidden token when player unmounts', () => {
+    const rootToken = Symbol('GlobalSystemBars');
+    act(() => {
+      acquireStatusBarHidden(rootToken);
+    });
+    expect(hasStatusBarHiddenOverride()).toBe(true);
+
+    const player = renderHook(() => useStatusBar({ hidden: true }), {
+      wrapper: createProvidersWrapper(),
+    });
+    jest.clearAllMocks();
+
+    player.unmount();
+    expect(hasStatusBarHiddenOverride()).toBe(true);
+    expect(setStatusBarHidden).not.toHaveBeenCalledWith(false, 'fade');
+
+    act(() => {
+      releaseStatusBarHidden(rootToken);
+    });
+    expect(hasStatusBarHiddenOverride()).toBe(false);
+    expect(setStatusBarHidden).toHaveBeenLastCalledWith(false, 'fade');
   });
 });

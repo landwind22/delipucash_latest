@@ -8,14 +8,53 @@ import { useTheme } from '@/utils/theme';
 const FallbackNavigationContext = createContext<NavigationProp<ParamListBase> | undefined>(undefined);
 const SafeNavigationContext = NavigationContext ?? FallbackNavigationContext;
 
-const activeStyleOverrides: { token: symbol; style: 'light' | 'dark' }[] = [];
+interface StyleOverrideEntry {
+  token: symbol;
+  style: 'light' | 'dark';
+  isFocused: boolean;
+}
+
+const activeStyleOverrides: StyleOverrideEntry[] = [];
 const activeHiddenTokens = new Set<symbol>();
 
-function removeStyleOverride(token: symbol): void {
+function removeStyleOverride(token: symbol): boolean {
   const index = activeStyleOverrides.findIndex((entry) => entry.token === token);
-  if (index !== -1) {
-    activeStyleOverrides.splice(index, 1);
+  if (index === -1) return false;
+  const [removed] = activeStyleOverrides.splice(index, 1);
+  return removed.isFocused;
+}
+
+function getTopFocusedStyleOverride(): 'light' | 'dark' | null {
+  for (let i = activeStyleOverrides.length - 1; i >= 0; i -= 1) {
+    if (activeStyleOverrides[i].isFocused) {
+      return activeStyleOverrides[i].style;
+    }
   }
+  return null;
+}
+
+function setStyleOverrideFocused(token: symbol | null, isFocused: boolean): void {
+  if (!token) return;
+  const entry = activeStyleOverrides.find((item) => item.token === token);
+  if (entry) {
+    entry.isFocused = isFocused;
+  }
+}
+
+export function acquireStatusBarHidden(token: symbol): void {
+  activeHiddenTokens.add(token);
+  setStatusBarHidden(true, 'fade');
+}
+
+export function releaseStatusBarHidden(token: symbol): void {
+  activeHiddenTokens.delete(token);
+  if (activeHiddenTokens.size === 0) {
+    setStatusBarHidden(false, 'fade');
+  }
+}
+
+export function hasStatusBarHiddenOverride(): boolean {
+  return activeHiddenTokens.size > 0;
 }
 
 export interface StatusBarOptions {
@@ -118,15 +157,21 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
       return;
     }
     const token = (tokenRef.current ??= Symbol('useStatusBar'));
+    const isFocused = navigation && typeof navigation.isFocused === 'function'
+      ? navigation.isFocused()
+      : true;
     removeStyleOverride(token);
-    activeStyleOverrides.push({ token, style: resolvedStyle });
-    setStatusBarStyle(resolvedStyle, shouldAnimate);
+    activeStyleOverrides.push({ token, style: resolvedStyle, isFocused });
+    if (isFocused) {
+      setStatusBarStyle(resolvedStyle, shouldAnimate);
+    }
     return () => {
-      removeStyleOverride(token);
-      const next = activeStyleOverrides[activeStyleOverrides.length - 1];
-      setStatusBarStyle(next ? next.style : themeStyleRef.current, shouldAnimate);
+      const wasFocused = removeStyleOverride(token);
+      if (!wasFocused) return;
+      const next = getTopFocusedStyleOverride();
+      setStatusBarStyle(next ?? themeStyleRef.current, shouldAnimate);
     };
-  }, [isEnabled, hasStyleOverride, resolvedStyle, shouldAnimate]);
+  }, [isEnabled, hasStyleOverride, navigation, resolvedStyle, shouldAnimate]);
 
   useEffect(() => {
     if (!isEnabled || hiddenOption === undefined) return;
@@ -135,13 +180,9 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
       return;
     }
     const token = (tokenRef.current ??= Symbol('useStatusBar'));
-    activeHiddenTokens.add(token);
-    setStatusBarHidden(true, 'fade');
+    acquireStatusBarHidden(token);
     return () => {
-      activeHiddenTokens.delete(token);
-      if (activeHiddenTokens.size === 0) {
-        setStatusBarHidden(false, 'fade');
-      }
+      releaseStatusBarHidden(token);
     };
   }, [isEnabled, hiddenOption]);
 
@@ -149,7 +190,8 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
     if (!isEnabled || !navigation || typeof navigation.addListener !== 'function') {
       return;
     }
-    return navigation.addListener('focus', () => {
+    const unsubFocus = navigation.addListener('focus', () => {
+      setStyleOverrideFocused(tokenRef.current, true);
       setStatusBarStyle(resolvedStyle, shouldAnimate);
 
       if (Platform.OS === 'android') {
@@ -161,6 +203,13 @@ export function useStatusBar(options: StatusBarOptions = {}): StatusBarConfig {
         setStatusBarHidden(hiddenOption, 'fade');
       }
     });
+    const unsubBlur = navigation.addListener('blur', () => {
+      setStyleOverrideFocused(tokenRef.current, false);
+    });
+    return () => {
+      unsubFocus();
+      unsubBlur();
+    };
   }, [isEnabled, navigation, resolvedStyle, shouldAnimate, hiddenOption, navBarOption, isDark]);
 
   const setStyle = useCallback((style: 'light' | 'dark' | 'auto') => {

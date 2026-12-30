@@ -43,6 +43,11 @@ import { billingQueryKeys } from '@/services/billingHooks';
 import { subscriptionPaymentKeys } from '@/services/subscriptionPaymentHooks';
 import { SSEProvider } from '@/providers/SSEProvider';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
+import {
+  acquireStatusBarHidden,
+  hasStatusBarHiddenOverride,
+  releaseStatusBarHidden,
+} from '@/hooks/useStatusBar';
 import { useOfflineQueueProcessor } from '@/hooks/useOfflineQueueProcessor';
 import { useAdEventQueueProcessor } from '@/hooks/useAdEventQueueProcessor';
 import { useUploadQueueProcessor } from '@/hooks/useUploadQueueProcessor';
@@ -170,37 +175,42 @@ function BillingLifecycleBridge({
  */
 function GlobalSystemBars({ isDark }: { isDark: boolean }) {
   const pathname = usePathname();
+  const hiddenTokenRef = useRef<symbol | null>(null);
 
-  // Full-bleed media routes opt into immersive (hidden) system bars.
   const isImmersiveRoute = useMemo(
     () => pathname.startsWith('/video/') && pathname !== '/video/',
     [pathname]
   );
 
-  // --------------------------------------------------------------------------
-  // Apply system bar configuration ONLY when isDark or isImmersiveRoute
-  // changes. Per-screen useStatusBar() hooks handle focus-aware re-application
-  // on tab switch, so we don't need pathname in deps. This reduces native
-  // bridge calls from ~6 per tab switch to 0 (only fires on theme or route
-  // type change).
-  // --------------------------------------------------------------------------
   useEffect(() => {
-    // Status bar icon color: light (white) in dark mode, dark (black) in light
     setStatusBarStyle(isDark ? 'light' : 'dark', true);
-    setStatusBarHidden(isImmersiveRoute, 'fade');
 
     if (Platform.OS === 'android') {
-      // SDK 54 edge-to-edge: translucency + background are system-managed.
-      // Only style and visibility need JS control.
       NavigationBar.setStyle(isDark ? 'dark' : 'light');
+    }
+  }, [isDark]);
 
-      if (isImmersiveRoute) {
-        NavigationBar.setVisibilityAsync('hidden').catch(() => {});
-      } else {
+  useEffect(() => {
+    if (!isImmersiveRoute) {
+      if (!hasStatusBarHiddenOverride()) {
+        setStatusBarHidden(false, 'fade');
+      }
+      if (Platform.OS === 'android') {
         NavigationBar.setVisibilityAsync('visible').catch(() => {});
       }
+      return;
     }
-  }, [isDark, isImmersiveRoute]);
+
+    const token = (hiddenTokenRef.current ??= Symbol('GlobalSystemBars'));
+    acquireStatusBarHidden(token);
+    if (Platform.OS === 'android') {
+      NavigationBar.setVisibilityAsync('hidden').catch(() => {});
+    }
+
+    return () => {
+      releaseStatusBarHidden(token);
+    };
+  }, [isImmersiveRoute]);
 
   return null;
 }

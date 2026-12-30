@@ -38,7 +38,6 @@ import Animated, {
 } from 'react-native-reanimated';
 import * as Haptics from '@/utils/haptics';
 import { useReducedMotion } from '@/utils/accessibility';
-import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { PurchasesPackage, PURCHASES_ERROR_CODE } from 'react-native-purchases';
 import {
@@ -142,7 +141,6 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
 }, ref) => {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
-  const isKeyboardVisible = useKeyboardVisible();
   const accent = accentColor ?? colors.primary;
 
   const storedTab = usePaymentFlowStore(
@@ -675,8 +673,8 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
 
               {momoStep === 'enter_phone' && (
                 <KeyboardAvoidingView
-                  behavior={Platform.OS === 'ios' ? 'padding' : isKeyboardVisible ? 'padding' : undefined}
-                  enabled={Platform.OS === 'ios' || isKeyboardVisible}
+                  behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                  enabled={Platform.OS === 'ios'}
                 >
                   <Text style={[styles.sectionLabel, { color: colors.text }]}>
                     Enter your {selectedProvider} number
