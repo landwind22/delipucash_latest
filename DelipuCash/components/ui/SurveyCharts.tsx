@@ -316,8 +316,9 @@ export const PieChart: React.FC<PieChartProps> = ({
 
 interface RatingDisplayProps {
   average: number;
-  distribution: number[]; // [1-star count, 2-star count, ...]
+  distribution: number[];
   total: number;
+  minRating?: number;
   maxRating?: number;
 }
 
@@ -325,11 +326,25 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
   average,
   distribution,
   total,
+  minRating = 1,
   maxRating = 5,
 }) => {
   const { colors } = useTheme();
 
   const safeTotal = Math.max(0, total);
+  const rawMin = typeof minRating === 'number' && Number.isFinite(minRating) ? Math.max(0, Math.floor(minRating)) : 1;
+  const rawMax = typeof maxRating === 'number' && Number.isFinite(maxRating) ? Math.floor(maxRating) : 5;
+  const validRange = rawMax > rawMin;
+  const resolvedMin = validRange ? rawMin : 1;
+  const resolvedMax = validRange ? rawMax : 5;
+  const topRating = distribution.length > 0 ? resolvedMin + distribution.length - 1 : resolvedMax;
+  const starCount = resolvedMax > 5 ? 5 : resolvedMax;
+  const filledStars =
+    resolvedMax > 5
+      ? Math.round(
+          Math.max(0, Math.min(1, (average - resolvedMin) / Math.max(1, resolvedMax - resolvedMin))) * 5,
+        )
+      : Math.round(average);
   return (
     <View style={styles.ratingContainer}>
       <View style={styles.ratingHeader}>
@@ -337,14 +352,14 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
           {average.toFixed(1)}
         </Text>
         <View style={styles.starsContainer}>
-          {Array.from({ length: maxRating }, (_, i) => (
+          {Array.from({ length: starCount }, (_, i) => (
             <Text
               key={i}
               allowFontScaling
               maxFontSizeMultiplier={FONT_SCALE.label}
               style={[
                 styles.starIcon,
-                { color: i < Math.round(average) ? colors.warning : colors.border },
+                { color: i < filledStars ? colors.warning : colors.border },
               ]}
             >
               ★
@@ -357,7 +372,7 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
       </View>
       <View style={styles.ratingBars}>
         {distribution.slice().reverse().map((count, index) => {
-          const rating = maxRating - index;
+          const rating = topRating - index;
           const safeCount = Math.max(0, count);
           const percentage = safeTotal > 0 ? Math.min((safeCount / safeTotal) * 100, 100) : 0;
 

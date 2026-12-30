@@ -207,13 +207,22 @@ const MiniBarChart: React.FC<{
   );
 };
 
-// Rating Display
 const RatingDisplay: React.FC<{
   average: number;
   distribution: number[];
-}> = ({ average, distribution }) => {
+  minRating?: number;
+  maxRating?: number;
+}> = ({ average, distribution, minRating, maxRating }) => {
   const { colors } = useTheme();
-  const maxRating = distribution.length || 5;
+  const rawMin = typeof minRating === 'number' && Number.isFinite(minRating) ? Math.max(0, Math.floor(minRating)) : 1;
+  const rawMax =
+    typeof maxRating === 'number' && Number.isFinite(maxRating)
+      ? Math.floor(maxRating)
+      : rawMin + Math.max(1, distribution.length) - 1;
+  const validRange = rawMax > rawMin;
+  const resolvedMin = validRange ? rawMin : 1;
+  const resolvedMax = validRange ? rawMax : Math.max(resolvedMin + 1, 5);
+  const topRating = distribution.length > 0 ? resolvedMin + distribution.length - 1 : resolvedMax;
   const total = distribution.reduce((sum, d) => sum + d, 0);
 
   return (
@@ -222,11 +231,11 @@ const RatingDisplay: React.FC<{
         <Text style={[styles.ratingValue, { color: colors.text }]}>
           {average.toFixed(1)}
         </Text>
-        <Text style={[styles.ratingMax, { color: colors.textMuted }]}>/{maxRating}</Text>
+        <Text style={[styles.ratingMax, { color: colors.textMuted }]}>/{resolvedMax}</Text>
       </View>
       <View style={styles.ratingBars}>
         {distribution.slice().reverse().map((count, index) => {
-          const stars = maxRating - index;
+          const stars = topRating - index;
           const width = total > 0 ? (count / total) * 100 : 0;
           return (
             <View key={stars} style={styles.ratingBarRow}>
@@ -252,7 +261,6 @@ const RatingDisplay: React.FC<{
   );
 };
 
-// Collapsible Question Card
 const QuestionAnalyticsCard: React.FC<{
   question: QuestionAggregate;
   index: number;
@@ -267,6 +275,8 @@ const QuestionAnalyticsCard: React.FC<{
         <RatingDisplay
           average={question.averageRating || 0}
           distribution={question.ratingDistribution}
+          minRating={question.minRating}
+          maxRating={question.maxRating}
         />
       );
     }

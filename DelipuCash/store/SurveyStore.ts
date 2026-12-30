@@ -29,16 +29,14 @@ export interface QuestionAggregate {
   questionType: string;
   totalResponses: number;
   answerDistribution: Record<string, number>;
-  // For rating questions
   averageRating?: number;
   ratingDistribution?: number[];
-  // For text questions
+  minRating?: number;
+  maxRating?: number;
   topResponses?: string[];
   wordFrequency?: Record<string, number>;
-  // For boolean questions
   yesCount?: number;
   noCount?: number;
-  // For number questions
   min?: number;
   max?: number;
   average?: number;
@@ -196,7 +194,7 @@ const parseResponseData = (response: SurveyResponse): ParsedResponse => {
   };
 };
 
-const computeQuestionAggregate = (
+export const computeQuestionAggregate = (
   question: UploadSurvey,
   responses: ParsedResponse[]
 ): QuestionAggregate => {
@@ -234,14 +232,29 @@ const computeQuestionAggregate = (
     }
     
     case 'rating': {
-      const ratings = answers.filter((a) => typeof a === 'number') as number[];
+      const ratings = answers
+        .map((a) => (typeof a === 'number' ? a : typeof a === 'string' && a.trim() !== '' ? Number(a) : NaN))
+        .filter((n) => Number.isFinite(n));
+      const rawMin =
+        typeof question.minValue === 'number' && Number.isFinite(question.minValue)
+          ? Math.max(0, Math.floor(question.minValue))
+          : 1;
+      const rawMax =
+        typeof question.maxValue === 'number' && Number.isFinite(question.maxValue)
+          ? Math.floor(question.maxValue)
+          : 5;
+      const validRange = rawMax > rawMin;
+      const minRating = validRange ? rawMin : 1;
+      const maxRating = validRange ? Math.min(minRating + 99, rawMax) : 5;
+      aggregate.minRating = minRating;
+      aggregate.maxRating = maxRating;
       if (ratings.length > 0) {
         aggregate.averageRating = ratings.reduce((sum, r) => sum + r, 0) / ratings.length;
-        const maxRating = question.maxValue || 5;
-        aggregate.ratingDistribution = Array(maxRating).fill(0);
+        aggregate.ratingDistribution = Array(maxRating - minRating + 1).fill(0);
         ratings.forEach((r) => {
-          if (r > 0 && r <= maxRating) {
-            aggregate.ratingDistribution![r - 1]++;
+          const rounded = Math.round(r);
+          if (rounded >= minRating && rounded <= maxRating) {
+            aggregate.ratingDistribution![rounded - minRating]++;
           }
         });
         ratings.forEach((r) => {

@@ -39,6 +39,7 @@ export interface QuestionAggregate {
   answerDistribution: Record<string, number>;
   averageRating?: number;
   ratingDistribution?: number[];
+  minRating?: number;
   maxRating?: number;
   topResponses?: string[];
   wordFrequency?: Record<string, number>;
@@ -278,15 +279,26 @@ export const computeQuestionAggregate = (
       const ratings = answers
         .map((a) => (typeof a === 'number' ? a : typeof a === 'string' && a.trim() !== '' ? Number(a) : NaN))
         .filter((n) => Number.isFinite(n));
-      const maxRating = Math.max(1, question.maxValue || 5);
+      const rawMin =
+        typeof question.minValue === 'number' && Number.isFinite(question.minValue)
+          ? Math.max(0, Math.floor(question.minValue))
+          : 1;
+      const rawMax =
+        typeof question.maxValue === 'number' && Number.isFinite(question.maxValue)
+          ? Math.floor(question.maxValue)
+          : 5;
+      const validRange = rawMax > rawMin;
+      const minRating = validRange ? rawMin : 1;
+      const maxRating = validRange ? Math.min(minRating + 99, rawMax) : 5;
+      aggregate.minRating = minRating;
       aggregate.maxRating = maxRating;
       if (ratings.length > 0) {
         aggregate.averageRating = ratings.reduce((sum, r) => sum + r, 0) / ratings.length;
-        aggregate.ratingDistribution = Array(maxRating).fill(0);
+        aggregate.ratingDistribution = Array(maxRating - minRating + 1).fill(0);
         ratings.forEach((r) => {
           const rounded = Math.round(r);
-          if (rounded >= 1 && rounded <= maxRating) {
-            aggregate.ratingDistribution![rounded - 1]++;
+          if (rounded >= minRating && rounded <= maxRating) {
+            aggregate.ratingDistribution![rounded - minRating]++;
           }
         });
         ratings.forEach((r) => {
@@ -528,7 +540,7 @@ export const exportToPDFHtml = (
     if (answer === null || answer === undefined) return '-';
     if (Array.isArray(answer)) return escapeHtml(answer.join(', '));
     if (typeof answer === 'boolean') return answer ? 'Yes' : 'No';
-    if (type === 'rating') return `${escapeHtml(answer)} / ${escapeHtml(maxValue || 5)} ★`;
+    if (type === 'rating') return `${escapeHtml(answer)} / ${escapeHtml(maxValue ?? 5)} ★`;
     return escapeHtml(answer);
   };
   
@@ -614,7 +626,7 @@ export const exportToPDFHtml = (
       return `
       <div class="question-summary">
         <div class="question-text">${idx + 1}. ${escapeHtml(agg.questionText)}</div>
-        <div class="question-type">${escapeHtml(agg.questionType)} • ${agg.totalResponses} responses${agg.averageRating ? ` • Avg: ${agg.averageRating.toFixed(1)}★` : ''}</div>
+        <div class="question-type">${escapeHtml(agg.questionType)} • ${agg.totalResponses} responses${agg.averageRating !== undefined ? ` • Avg: ${agg.averageRating.toFixed(1)}★` : ''}</div>
         ${entries.length > 0 ? `
         <div class="answer-dist">
           ${entries.map(([label, count]) => `

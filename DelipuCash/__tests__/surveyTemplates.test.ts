@@ -10,6 +10,8 @@
  */
 import {
   getTemplateContent,
+  getTemplateEstimatedMinutes,
+  getTemplateQuestionCount,
   hasTemplateContent,
   resolveCreationEntry,
 } from '@/utils/surveyTemplates';
@@ -51,6 +53,17 @@ describe('getTemplateContent', () => {
     expect(getTemplateContent('does-not-exist')).toBeNull();
     expect(hasTemplateContent('does-not-exist')).toBe(false);
     expect(hasTemplateContent('nps-simple')).toBe(true);
+    expect(getTemplateQuestionCount('does-not-exist')).toBe(0);
+    expect(getTemplateEstimatedMinutes('does-not-exist')).toBe(0);
+  });
+
+  it('keeps FEATURED_TEMPLATES counts and estimated times synced with TEMPLATE_SEEDS', () => {
+    for (const tpl of FEATURED_TEMPLATES) {
+      const content = getTemplateContent(tpl.id);
+      expect(content).not.toBeNull();
+      expect(tpl.questionsCount).toBe(content!.questions.length);
+      expect(tpl.estimatedTime).toBe(getTemplateEstimatedMinutes(tpl.id));
+    }
   });
 });
 

@@ -125,18 +125,22 @@ export function makeSurveyResponses(count = 3, overrides: Partial<SurveyResponse
   );
 }
 
-/**
- * A mock of the `useSurveyResponseData` aggregate hook.
- * Keys match the screen's destructure (app/survey-responses/[id].tsx:175):
- * { survey, questions, responses, isOwner, isLoading, isFetching, isError, error,
- *   refetchAll, dataUpdatedAt }.
- */
 export function makeResponseData(overrides: Record<string, unknown> = {}) {
   return {
     survey: makeSurvey(),
     questions: [makeUploadSurvey()],
     responses: [makeSurveyResponse()],
+    analytics: undefined,
+    pagination: { page: 1, limit: 100, total: 1, totalPages: 1 },
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    isLoadMoreError: false,
+    loadMoreError: null,
+    fetchNextPage: jest.fn(),
+    loadAllResponses: jest.fn(async () => ({ loadedCount: 1, totalCount: 1, truncated: false })),
     isOwner: true,
+    isOwnershipError: false,
+    isPaused: false,
     isLoading: false,
     isFetching: false,
     isError: false,
