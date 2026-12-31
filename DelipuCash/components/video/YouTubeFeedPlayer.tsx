@@ -50,6 +50,12 @@ const YT_STATE_BUFFERING = 3;
 const YOUTUBE_IFRAME_ORIGIN = 'https://www.youtube.com';
 const YOUTUBE_LOAD_TIMEOUT_MS = 12000;
 
+export const PERMANENT_YOUTUBE_ERROR_CODES = new Set([2, 100, 101, 150, 153]);
+
+export function isPermanentYouTubeError(code?: number): boolean {
+  return typeof code === 'number' && PERMANENT_YOUTUBE_ERROR_CODES.has(code);
+}
+
 const ALLOWED_EMBED_HOSTS = [
   'delipucash-latest.vercel.app',
   'youtube.com',

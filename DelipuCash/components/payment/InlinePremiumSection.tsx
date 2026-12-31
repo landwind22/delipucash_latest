@@ -369,7 +369,7 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
           premium.isPremium
             ? premium.source === 'ADMIN'
               ? `${title} active, included with admin role.`
-              : `${title} active, ${premium.remainingDays} days remaining. Tap to view details.`
+              : `${title} active, ${premium.remainingDays} ${premium.remainingDays === 1 ? 'day' : 'days'} remaining. Tap to view details.`
             : `${title} inactive. Tap to subscribe.`
         }
         style={[
@@ -400,7 +400,7 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
             {premium.isPremium
               ? premium.source === 'ADMIN'
                 ? 'Included with your admin role'
-                : `${premium.remainingDays} days remaining${premium.source === 'GOOGLE_PLAY' ? ' \u2022 Auto-renewing' : ''}`
+                : `${premium.remainingDays} ${premium.remainingDays === 1 ? 'day' : 'days'} remaining${premium.source === 'GOOGLE_PLAY' ? ' \u2022 Auto-renewing' : ''}`
               : 'Tap to unlock premium features'}
           </Text>
         </View>

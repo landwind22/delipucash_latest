@@ -108,6 +108,13 @@ describe('makeCommentCacheUpdater', () => {
     const next = makeCommentCacheUpdater({ removeId: 'c1' })(cache);
     expect(next.comments).toEqual([]);
     expect(next.pagination.total).toBe(0);
+
+    const unchanged = makeCommentCacheUpdater({ removeId: 'missing' })({
+      comments: [c('c1')],
+      pagination: { total: 3 },
+    });
+    expect(unchanged.comments).toHaveLength(1);
+    expect(unchanged.pagination.total).toBe(3);
   });
 
   it('does NOT corrupt an infinite cache (preserves the pages shape)', () => {
@@ -115,6 +122,32 @@ describe('makeCommentCacheUpdater', () => {
     const next = makeCommentCacheUpdater({ add: c('new') })(cache);
     expect(next.pages).toBeDefined();
     expect(next.comments).toBeUndefined();
+  });
+
+  it('syncs pagination.total across infinite pages on add and removeId', () => {
+    const cache = {
+      pages: [
+        { comments: [c('c1')], pagination: { total: 2 } },
+        { comments: [c('c2')], pagination: { total: 2 } },
+      ],
+      pageParams: [1, 2],
+    };
+    const afterAdd = makeCommentCacheUpdater({ add: c('new') })(cache);
+    expect(afterAdd.pages[0].pagination.total).toBe(3);
+    expect(afterAdd.pages[1].pagination.total).toBe(3);
+
+    const afterRemoveMissing = makeCommentCacheUpdater({ removeId: 'missing' })(afterAdd);
+    expect(afterRemoveMissing.pages[0].pagination.total).toBe(3);
+    expect(afterRemoveMissing.pages[1].pagination.total).toBe(3);
+
+    const afterRemove = makeCommentCacheUpdater({ removeId: 'c2' })(afterAdd);
+    expect(afterRemove.pages[0].pagination.total).toBe(2);
+    expect(afterRemove.pages[1].pagination.total).toBe(2);
+
+    const clamped = makeCommentCacheUpdater({ removeId: 'c1' })({
+      pages: [{ comments: [c('c1')], pagination: { total: 0 } }],
+    });
+    expect(clamped.pages[0].pagination.total).toBe(0);
   });
 });
 

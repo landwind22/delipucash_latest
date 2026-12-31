@@ -234,6 +234,7 @@ const AnimatedTabPill = React.memo(({
       >
         {icon && <View style={styles.tabPillIcon}>{icon}</View>}
         <Animated.Text
+          maxFontSizeMultiplier={1.25}
           style={[
             styles.tabPillText,
             { color: colors.tabInactive },
@@ -275,7 +276,6 @@ const NetworkBadge = React.memo(({ isDataSaver, onToggle }: { isDataSaver: boole
 
 NetworkBadge.displayName = 'NetworkBadge';
 
-/** 2026 Standard: Live viewer count pulse indicator */
 const LiveViewerCount = React.memo(({ count }: { count: number }) => {
   const { colors } = useTheme();
   const pulse = useSharedValue(1);
@@ -301,7 +301,7 @@ const LiveViewerCount = React.memo(({ count }: { count: number }) => {
     <Animated.View style={[styles.liveViewerBadge, { backgroundColor: colors.error, borderColor: colors.error }, pulseStyle]}>
       <View style={[styles.liveViewerDot, { backgroundColor: colors.onError }]} />
       <Eye size={10} color={colors.onError} strokeWidth={2.5} />
-      <Text style={[styles.liveViewerText, { color: colors.onError }]}>
+      <Text maxFontSizeMultiplier={1.25} style={[styles.liveViewerText, { color: colors.onError }]}>
         {count > 999 ? `${(count / 1000).toFixed(1)}K` : count}
       </Text>
     </Animated.View>
@@ -310,7 +310,6 @@ const LiveViewerCount = React.memo(({ count }: { count: number }) => {
 
 LiveViewerCount.displayName = 'LiveViewerCount';
 
-/** 2026 Standard: AI-curated feed indicator chip */
 const AICuratedChip = React.memo(({ visible }: { visible: boolean }) => {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
@@ -322,7 +321,7 @@ const AICuratedChip = React.memo(({ visible }: { visible: boolean }) => {
       style={[styles.aiChip, { backgroundColor: withAlpha(colors.info, 0.2), borderColor: withAlpha(colors.info, 0.3) }]}
     >
       <Sparkles size={10} color={colors.info} strokeWidth={2.5} />
-      <Text style={[styles.aiChipText, { color: colors.info }]}>AI Curated</Text>
+      <Text maxFontSizeMultiplier={1.25} style={[styles.aiChipText, { color: colors.info }]}>AI Curated</Text>
     </Animated.View>
   );
 });
@@ -1460,22 +1459,35 @@ export default function VideosScreen(): React.ReactElement {
     setLiveStreamVisible(false);
   }, []);
 
-  // Search handlers
   const handleSearchSubmit = useCallback((query: string) => {
+    setSearchQuery(query);
     submitSearch(query);
     setSearchOverlayVisible(false);
-    setShowSearchResults(query.length > 0);
+    setShowSearchResults(query.trim().length > 0);
     if (query.trim()) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
-  }, [submitSearch]);
+  }, [setSearchQuery, submitSearch]);
 
   const clearSearch = useCallback(() => {
     setSearchQuery('');
     setShowSearchResults(false);
   }, [setSearchQuery]);
 
-  // 2026: Data saver toggle with warning haptic (persisted via AppSettingsStore)
+  const handleCreatorPress = useCallback((_creatorId: string, creatorName?: string) => {
+    const trimmed = creatorName?.trim();
+    if (trimmed && trimmed.length >= 2 && trimmed.toLowerCase() !== 'anonymous') {
+      handleSearchSubmit(trimmed);
+      setFeedMode('grid');
+    } else {
+      showToast({
+        message: 'Creator details unavailable for this video',
+        type: 'info',
+        duration: 3000,
+      });
+    }
+  }, [handleSearchSubmit, setFeedMode, showToast]);
+
   const toggleDataSaver = useCallback(() => {
     toggleDataSaverAction();
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -1561,6 +1573,7 @@ export default function VideosScreen(): React.ReactElement {
               onShare={handleShare}
               onBookmark={handleBookmark}
               onExpandPlayer={handleMoreOptions}
+              onCreatorPress={handleCreatorPress}
               onVideoEnd={handleVideoEnd}
               onAdCtaPress={handleAdCtaPress}
               onAdFeedback={handleAdFeedback}
@@ -1651,7 +1664,7 @@ export default function VideosScreen(): React.ReactElement {
                 <Bell size={ICON_SIZE.sm} color={colors.text} strokeWidth={2} />
                 {(unreadCount ?? 0) > 0 && (
                   <View style={[styles.notificationBadge, { backgroundColor: colors.error, borderColor: colors.background }]}>
-                    <Text style={[styles.notificationCount, { color: colors.primaryText }]}>
+                    <Text maxFontSizeMultiplier={1.2} style={[styles.notificationCount, { color: colors.onError }]}>
                       {(unreadCount ?? 0) > 99 ? '99+' : unreadCount}
                     </Text>
                   </View>
@@ -1690,7 +1703,6 @@ export default function VideosScreen(): React.ReactElement {
               />
             </ScrollView>
 
-            {/* 2026: AI Curated indicator + Live viewer count + Subscribe chip */}
             <View style={styles.tabMeta}>
               <AICuratedChip visible={activeTab === 'for-you'} />
               <LiveViewerCount count={liveViewerCount} />
@@ -1707,7 +1719,7 @@ export default function VideosScreen(): React.ReactElement {
                   hitSlop={6}
                 >
                   <Crown size={10} color={colors.onWarning} strokeWidth={2.5} />
-                  <Text style={[styles.subscribeChipText, { color: colors.onWarning }]}>Subscribe</Text>
+                  <Text maxFontSizeMultiplier={1.25} style={[styles.subscribeChipText, { color: colors.onWarning }]}>Subscribe</Text>
                 </Pressable>
               )}
             </View>
@@ -1938,20 +1950,23 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
 
-  // ── TABS (Animated Pills with Icons) ──
   tabRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACING.xs,
     zIndex: 1,
   },
   tabScroll: {
+    flexGrow: 1,
     flexShrink: 1,
+    minWidth: 180,
   },
   tabContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
+    paddingRight: SPACING.xs,
   },
   tabPill: {
     flexDirection: 'row',
@@ -1975,11 +1990,11 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
   },
 
-  // ── TAB META (AI chip, live viewers) ──
   tabMeta: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
+    flexShrink: 0,
   },
   subscribeChip: {
     flexDirection: 'row',
@@ -2042,14 +2057,13 @@ const styles = StyleSheet.create({
     fontSize: 9,
   },
 
-  // ── NOTIFICATIONS ──
   notificationBadge: {
     position: 'absolute',
     top: -3,
     right: -3,
     minWidth: 16,
-    height: 16,
-    borderRadius: 8,
+    minHeight: 16,
+    borderRadius: RADIUS.full,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 3,

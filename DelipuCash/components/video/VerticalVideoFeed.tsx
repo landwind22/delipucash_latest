@@ -157,9 +157,8 @@ export interface VerticalVideoFeedProps {
   onShare?: (video: Video) => void;
   /** Callback when user bookmarks a video */
   onBookmark?: (video: Video) => void;
-  /** Callback when user follows a creator */
   onFollow?: (creatorId: string) => void;
-  /** Callback when user expands to full player */
+  onCreatorPress?: (creatorId: string, creatorName?: string) => void;
   onExpandPlayer?: (video: Video) => void;
   /** 2026: Callback when ad CTA is pressed (sponsored videos) */
   onAdCtaPress?: (video: Video) => void;
@@ -215,6 +214,7 @@ function VerticalVideoFeedComponent({
   onShare,
   onBookmark,
   onFollow,
+  onCreatorPress,
   onExpandPlayer,
   onAdCtaPress,
   onAdFeedback,
@@ -566,7 +566,6 @@ function VerticalVideoFeedComponent({
     [onBookmark]
   );
 
-  // Handle follow creator - stable reference passed to VideoFeedItem
   const handleFollow = useCallback(
     (creatorId: string) => {
       onFollow?.(creatorId);
@@ -574,7 +573,13 @@ function VerticalVideoFeedComponent({
     [onFollow]
   );
 
-  // Handle expand to full player - stable reference passed to VideoFeedItem
+  const handleCreatorPress = useCallback(
+    (creatorId: string, creatorName?: string) => {
+      onCreatorPress?.(creatorId, creatorName);
+    },
+    [onCreatorPress]
+  );
+
   const handleExpandPlayer = useCallback(
     (video: Video) => {
       onExpandPlayer?.(video);
@@ -622,6 +627,7 @@ function VerticalVideoFeedComponent({
         onShare={handleShare}
         onBookmark={handleBookmark}
         onFollow={handleFollow}
+        onCreatorPress={handleCreatorPress}
         onExpand={handleExpandPlayer}
         onVideoEnd={onVideoEnd}
         onAdCtaPress={onAdCtaPress}
@@ -645,6 +651,7 @@ function VerticalVideoFeedComponent({
       handleShare,
       handleBookmark,
       handleFollow,
+      handleCreatorPress,
       handleExpandPlayer,
       onVideoEnd,
       onAdCtaPress,
