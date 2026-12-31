@@ -152,9 +152,13 @@ export interface TransactionNewPayload {
 }
 
 export interface TransactionStatusUpdatePayload {
-  transactionId: string;
+  transactionId?: string;
+  type?: 'instant_reward' | 'redemption';
   status: 'PENDING' | 'SUCCESSFUL' | 'FAILED';
   amount: number;
+  provider?: string;
+  reference?: string | null;
+  winnerId?: string;
 }
 
 export interface QuestionAttemptPayload {

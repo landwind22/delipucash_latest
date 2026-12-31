@@ -17,6 +17,7 @@ import WithdrawScreen from '@/app/(tabs)/withdraw';
 import * as configHooks from '@/services/configHooks';
 import * as redemptionHooks from '@/services/redemptionHooks';
 import { rewardsApi } from '@/services/api';
+import { pointsToCash as quizPointsToCash, getRedemptionOptions as getQuizRedemptionOptions } from '@/services/quizApi';
 import useUser from '@/utils/useUser';
 
 jest.mock('expo-router', () => ({
@@ -576,5 +577,15 @@ describe('WithdrawScreen UGX unit math, Airtime option, and 412 OTP retry', () =
     const secondKey = (rewardsApi.redeem as jest.Mock).mock.calls[1][0].idempotencyKey;
     expect(secondKey).not.toBe(firstKey);
     client.clear();
+  });
+});
+
+describe('quizApi pointsToCash DEFAULT_CONFIG alignment', () => {
+  it('uses DEFAULT_CONFIG (40 UGX/pt) instead of legacy 100 UGX/pt when config is omitted', () => {
+    expect(quizPointsToCash(50)).toBe(2000);
+    expect(getQuizRedemptionOptions(200)).toEqual([
+      { points: 50, cashValue: 2000, label: '50 points = UGX 2,000' },
+      { points: 100, cashValue: 4000, label: '100 points = UGX 4,000' },
+    ]);
   });
 });

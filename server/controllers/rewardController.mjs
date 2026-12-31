@@ -630,6 +630,7 @@ export const redeemRewards = async (req, res) => {
         redemptionId: redemption.id,
         finalStatus: 'FAILED',
         reference: redemption.transactionRef,
+        transferId: paymentResult.transferId || null,
         errorMessage: paymentResult.message || 'Flutterwave transfer rejected.',
       });
     } catch (releaseErr) {
@@ -656,6 +657,7 @@ export const redeemRewards = async (req, res) => {
       attemptCount: { increment: 1 },
       lastAttemptAt: new Date(),
       errorMessage: null,
+      ...(paymentResult?.transferId ? { transferId: String(paymentResult.transferId) } : {}),
     },
   }).catch(() => {});
 

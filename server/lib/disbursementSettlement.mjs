@@ -76,7 +76,13 @@ async function markPayoutJobCompleted(kind, targetId, errorMessage) {
   }).catch(() => {});
 }
 
-export async function settleRedemption({ redemptionId, finalStatus, reference, errorMessage }) {
+export async function settleRedemption({
+  redemptionId,
+  finalStatus,
+  reference,
+  transferId = /** @type {string | null} */ (null),
+  errorMessage,
+}) {
   const redemption = await prisma.rewardRedemption.findUnique({ where: { id: redemptionId } });
   if (!redemption) {
     return { settled: false, alreadyResolved: false, status: null, missingTarget: true };
@@ -98,6 +104,7 @@ export async function settleRedemption({ redemptionId, finalStatus, reference, e
       data: {
         status: finalStatus,
         transactionRef: resolvedRef,
+        ...(transferId ? { transferId: String(transferId) } : {}),
         nextRetryAt: null,
         lastAttemptAt: new Date(),
         errorMessage: resolvedError,
@@ -162,7 +169,13 @@ export async function settleRedemption({ redemptionId, finalStatus, reference, e
   return { settled: true, alreadyResolved: false, status: finalStatus, reference: resolvedRef };
 }
 
-export async function settleInstantWinner({ winnerId, finalStatus, reference, errorMessage }) {
+export async function settleInstantWinner({
+  winnerId,
+  finalStatus,
+  reference,
+  transferId = /** @type {string | null} */ (null),
+  errorMessage,
+}) {
   const winner = await prisma.instantRewardWinner.findUnique({ where: { id: winnerId } });
   if (!winner) {
     return { settled: false, alreadyResolved: false, status: null, missingTarget: true };
@@ -177,6 +190,7 @@ export async function settleInstantWinner({ winnerId, finalStatus, reference, er
     data: {
       paymentStatus: finalStatus,
       paymentReference: resolvedRef,
+      ...(transferId ? { transferId: String(transferId) } : {}),
       nextRetryAt: null,
       lastAttemptAt: new Date(),
       ...(finalStatus === 'SUCCESSFUL' ? { paidAt: new Date() } : {}),
