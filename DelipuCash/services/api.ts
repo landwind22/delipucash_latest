@@ -1282,7 +1282,11 @@ export const rewardsApi = {
     },
   ): Promise<ApiResponse<{
     success: boolean;
+    redemptionId?: string;
     transactionRef?: string;
+    transferId?: string | null;
+    queued?: boolean;
+    provider?: string;
     message?: string;
     error?: string;
     pointsDeducted?: number;

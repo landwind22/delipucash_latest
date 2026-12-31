@@ -11,4 +11,5 @@ export type {
   SurveyCompletedPayload,
   VideoCommentPayload,
   VideoLikePayload,
+  TransactionStatusUpdatePayload,
 } from './types';

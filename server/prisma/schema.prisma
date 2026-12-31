@@ -628,7 +628,8 @@ model InstantRewardWinner {
   position         Int
   amountAwarded    Int
   paymentStatus    PaymentStatus  @default(PENDING)
-  paymentReference String?
+  paymentReference String?        @unique
+  transferId       String?
   paymentProvider  String?
   phoneNumber      String?
   paidAt           DateTime?
@@ -647,6 +648,7 @@ model InstantRewardWinner {
   @@index([userEmail])
   @@index([paymentStatus])
   @@index([paymentStatus, nextRetryAt])
+  @@index([transferId])
 }
 
 model Question {
@@ -793,7 +795,8 @@ model RewardRedemption {
   phoneNumber     String
   type            String
   status          PaymentStatus @default(PENDING)
-  transactionRef  String?
+  transactionRef  String?       @unique
+  transferId      String?
   idempotencyKey  String?
   ledgerTxId      String?       @db.Uuid
   attemptCount    Int           @default(0)
@@ -811,6 +814,7 @@ model RewardRedemption {
   @@index([userId, status])
   @@index([status])
   @@index([status, nextRetryAt])
+  @@index([transferId])
 }
 
 model Payment {

@@ -35,7 +35,7 @@ import {
 import { lockPortrait } from "@/hooks/useScreenOrientation";
 import { useChainedModal } from "@/hooks/useChainedModal";
 import { RewardSessionSummary, RedemptionModal, AnswerResultOverlay, QuestionTimer, SessionClosedModal, type RedemptionModalResult } from "@/components/quiz";
-import { useSSEEvent } from "@/services/sse";
+import { useSSEEvent, type TransactionStatusUpdatePayload } from "@/services/sse";
 import { PostQuestionAdSlot } from "@/components/ads/PostQuestionAdSlot";
 import { SessionSummaryAd } from "@/components/ads/SessionSummaryAd";
 import { useQuizAdPlacement } from "@/hooks/useQuizAdPlacement";
@@ -468,7 +468,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     }
   }, [timerExpired, result, hasAlreadyAttempted, showToast]);
 
-  useSSEEvent<{ type: string; status: string; amount?: number; reference?: string }>(
+  useSSEEvent<TransactionStatusUpdatePayload>(
     'transaction.statusUpdate',
     useCallback((data) => {
       if (data.type !== 'instant_reward') return;
@@ -477,6 +477,8 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
         queryClient.invalidateQueries({ queryKey: transactionQueryKeys.all });
         queryClient.invalidateQueries({ queryKey: transactionQueryKeys.summary() });
         queryClient.invalidateQueries({ queryKey: queryKeys.user });
+        queryClient.invalidateQueries({ queryKey: queryKeys.rewardQuestions });
+        queryClient.invalidateQueries({ queryKey: queryKeys.instantQuestions });
         showToast({
           message: `Your reward of ${formatCurrency(data.amount ?? 0)} has been sent!`,
           type: 'success',
@@ -485,6 +487,8 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
         queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
         queryClient.invalidateQueries({ queryKey: transactionQueryKeys.all });
         queryClient.invalidateQueries({ queryKey: transactionQueryKeys.summary() });
+        queryClient.invalidateQueries({ queryKey: queryKeys.rewardQuestions });
+        queryClient.invalidateQueries({ queryKey: queryKeys.instantQuestions });
         showToast({
           message: 'Reward disbursement failed. Please contact support.',
           type: 'error',
@@ -731,8 +735,6 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
             setRevealedCorrectAnswer(payload.correctAnswer);
           }
 
-          // Server always sends pointsAwarded (UGX value, despite the name).
-          // Use server values as single source of truth — no client fallback.
           const earnedAmount = payload.rewardEarned ?? (payload.isCorrect ? rewardAmount : 0);
           const earnedPts = payload.pointsAwarded ?? 0;
 
@@ -760,26 +762,29 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
           if (payload.isCorrect) {
             triggerHaptic('success');
 
-            // Credit wallet with server-sent reward amount (single source of truth)
-            confirmReward(earnedAmount);
-
-            // Build payment status message for winners
             if (payload.isWinner) {
               const paymentStatus = payload.paymentStatus || 'PENDING';
-              let paymentMessage = "";
-              if (paymentStatus === "SUCCESSFUL") {
-                paymentMessage = " Your reward has been credited!";
-              } else if (paymentStatus === "PENDING") {
-                paymentMessage = " Your reward is being processed.";
+              if (paymentStatus === 'FAILED') {
+                showToast({
+                  message: `Correct! You won ${formatCurrency(earnedAmount)}, but payout could not be sent yet. Please check your phone number in Profile.`,
+                  type: 'warning',
+                  action: unansweredQuestions.length > 0 ? 'Next Question' : 'View Summary',
+                  onAction: scheduleTransitionToNext,
+                });
+              } else {
+                confirmReward(earnedAmount);
+                const paymentMessage = paymentStatus === 'SUCCESSFUL'
+                  ? ' Your reward has been credited!'
+                  : ' Your reward is being processed.';
+                showToast({
+                  message: `Correct! +${formatCurrency(earnedAmount)} earned!${paymentMessage}`,
+                  type: 'success',
+                  action: unansweredQuestions.length > 0 ? 'Next Question' : 'View Summary',
+                  onAction: scheduleTransitionToNext,
+                });
               }
-
-              showToast({
-                message: `Correct! +${formatCurrency(earnedAmount)} earned!${paymentMessage}`,
-                type: 'success',
-                action: unansweredQuestions.length > 0 ? 'Next Question' : 'View Summary',
-                onAction: scheduleTransitionToNext,
-              });
             } else {
+              confirmReward(earnedAmount);
               showToast({
                 message: `Correct! +${formatCurrency(earnedAmount)} earned!`,
                 type: 'success',

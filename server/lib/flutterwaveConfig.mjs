@@ -430,6 +430,9 @@ export async function lookupFlutterwaveTransferByReference(reference, { throwOnE
   const cachedId = await getCachedTransferIdForReference(ref);
   if (cachedId) {
     const verified = await verifyFlutterwaveTransferById(cachedId, { throwOnError });
+    if (verified.state === 'PENDING' && verified.reference === null) {
+      return verified;
+    }
     if (verified.state !== 'NOT_FOUND' && verified.reference === ref) {
       return verified;
     }

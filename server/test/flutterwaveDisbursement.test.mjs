@@ -224,6 +224,7 @@ const {
 } = await import('../lib/flutterwaveConfig.mjs');
 const { redeemRewards } = await import('../controllers/rewardController.mjs');
 const { submitRewardQuestionAnswer, retryFailedDisbursements } = await import('../controllers/rewardQuestionController.mjs');
+const { checkFlutterwaveDisbursementStatus } = await import('../controllers/paymentController.mjs');
 const { verifyTransferMatchesRecord } = await import('../lib/disbursementSettlement.mjs');
 
 let server;
@@ -778,4 +779,187 @@ test('retryFailedDisbursements skips dispatch when ref-rotation CAS loses race',
   assert.equal(res.body.retried, 0);
   assert.equal(postCalled, false);
   prismaMock.instantRewardWinner.updateMany = origUpdateMany;
+});
+
+test('transferId persists on inline redeemRewards, webhook settle, direct status check, and clears on ref rotation', async () => {
+  axiosPostImpl = async (_url, body) => ({
+    data: { status: 'success', data: { id: 9988, status: 'NEW', reference: body.reference } },
+  });
+  const res = makeRes();
+  await redeemRewards(
+    { user: { id: USER_ID }, body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0771234567', type: 'CASH' } },
+    res,
+  );
+  assert.equal(res.statusCode, 202);
+  assert.equal(state.redemptions.get(REDEMPTION_ID).transferId, '9988');
+
+  const requestedUrls = [];
+  axiosGetImpl = async (url) => {
+    requestedUrls.push(String(url));
+    return {
+      data: {
+        data: {
+          id: 9988,
+          reference: res.body.transactionRef,
+          amount: 2000,
+          currency: 'UGX',
+          account_number: '256771234567',
+          status: 'SUCCESSFUL',
+        },
+      },
+    };
+  };
+  const checked = await checkFlutterwaveDisbursementStatus(res.body.transactionRef, { transferId: '9988' });
+  assert.equal(checked.state, 'SUCCESSFUL');
+  assert.deepEqual(requestedUrls, ['https://api.flutterwave.com/v3/transfers/9988']);
+
+  state.redemptions.get(REDEMPTION_ID).transferId = null;
+  const whRes = await fetch(`${baseUrl}/api/payments/webhooks/flutterwave`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'verif-hash': TEST_WEBHOOK_HASH },
+    body: JSON.stringify({
+      event: 'transfer.completed',
+      data: { id: 9988, reference: res.body.transactionRef, status: 'SUCCESSFUL' },
+    }),
+  });
+  assert.equal(whRes.status, 200);
+  assert.equal(state.redemptions.get(REDEMPTION_ID).transferId, '9988');
+
+  const winnerRow = {
+    id: WINNER_ID,
+    userEmail: 'user@test.com',
+    amountAwarded: 1000,
+    phoneNumber: '256771234567',
+    paymentStatus: 'FAILED',
+    paymentReference: 'ref-rot-old',
+    transferId: '7700',
+    position: 1,
+    rewardQuestionId: 'rq-1',
+    updatedAt: new Date(Date.now() - 60_000),
+  };
+  state.winners.set(WINNER_ID, { ...winnerRow });
+  prismaMock.instantRewardWinner.findMany = mock.fn(async () => [{ ...winnerRow }]);
+  const retryUrls = [];
+  axiosGetImpl = async (url) => {
+    retryUrls.push(String(url));
+    return {
+      data: {
+        data: { id: 7700, reference: 'ref-rot-old', status: 'FAILED', complete_message: 'Network down' },
+      },
+    };
+  };
+  const rotatedWrites = [];
+  const origUpdateMany = prismaMock.instantRewardWinner.updateMany;
+  prismaMock.instantRewardWinner.updateMany = mock.fn(async (args) => {
+    if (args?.data?.paymentReference && args.data.paymentReference !== 'ref-rot-old') {
+      rotatedWrites.push(args.data);
+    }
+    return origUpdateMany(args);
+  });
+  axiosPostImpl = async (_url, body) => ({
+    data: { status: 'success', data: { id: 7701, status: 'NEW', reference: body.reference } },
+  });
+  const retryRes = makeRes();
+  await retryFailedDisbursements({}, retryRes);
+  prismaMock.instantRewardWinner.updateMany = origUpdateMany;
+  assert.equal(retryRes.statusCode, 200);
+  assert.equal(retryRes.body.retried, 1);
+  assert.deepEqual(retryUrls, [
+    'https://api.flutterwave.com/v3/transfers/7700',
+    'https://api.flutterwave.com/v3/transfers',
+  ]);
+  assert.equal(rotatedWrites.length, 1);
+  assert.equal(rotatedWrites[0].transferId, null);
+  assert.notEqual(state.winners.get(WINNER_ID).paymentReference, 'ref-rot-old');
+  assert.equal(state.winners.get(WINNER_ID).transferId, '7701');
+});
+
+test('checkFlutterwaveDisbursementStatus holds PENDING on transient GET /transfers/:id error instead of falling through to list lookup', async () => {
+  const urls = [];
+  axiosGetImpl = async (url) => {
+    urls.push(String(url));
+    if (String(url).endsWith('/transfers/5555')) {
+      const err = new Error('upstream 500');
+      err.response = { status: 500 };
+      throw err;
+    }
+    return { data: { data: [] } };
+  };
+
+  const result = await checkFlutterwaveDisbursementStatus('ref-transient-500', { transferId: '5555' });
+  assert.equal(result.state, 'PENDING');
+  assert.equal(result.transferId, '5555');
+  assert.equal(result.reference, null);
+  assert.deepEqual(urls, ['https://api.flutterwave.com/v3/transfers/5555']);
+});
+
+test('submitRewardQuestionAnswer sends PAYMENT_PENDING or PAYMENT_FAILED (not REWARD_EARNED) for instant winners', async () => {
+  const rqId = '44444444-4444-4444-8444-444444444445';
+  prismaMock.rewardQuestion = {
+    findUnique: mock.fn(async () => ({
+      id: rqId,
+      userId: 'creator-1',
+      text: 'Test?',
+      correctAnswer: 'A',
+      questionType: 'multiple_choice',
+      isInstantReward: true,
+      isActive: true,
+      isCompleted: false,
+      maxWinners: 2,
+      winnersCount: 0,
+      rewardAmount: 1500,
+      expiryTime: null,
+    })),
+    updateMany: mock.fn(async () => ({ count: 1 })),
+  };
+  prismaMock.rewardQuestionAttempt = {
+    findFirst: mock.fn(async () => null),
+    create: mock.fn(async () => ({})),
+  };
+  prismaMock.instantRewardWinner.create = mock.fn(async ({ data }) => {
+    const row = { id: WINNER_ID, ...data };
+    state.winners.set(row.id, row);
+    return { ...row };
+  });
+
+  state.users.get(USER_ID).phone = '0771234567';
+  axiosPostImpl = async (_url, body) => ({
+    data: { status: 'success', data: { id: 8801, status: 'NEW', reference: body.reference } },
+  });
+  await submitRewardQuestionAnswer(
+    { params: { id: rqId }, body: { selectedAnswer: 'A' }, user: { id: USER_ID } },
+    makeRes(),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.notifications.some((n) => n.type === 'REWARD_EARNED'), false);
+  const pendingNotif = state.notifications.find((n) => n.type === 'PAYMENT_PENDING');
+  assert.ok(pendingNotif);
+  assert.match(pendingNotif.body, /1,500 UGX/);
+
+  resetState();
+  state.users.get(USER_ID).phone = '';
+  await submitRewardQuestionAnswer(
+    { params: { id: rqId }, body: { selectedAnswer: 'A' }, user: { id: USER_ID } },
+    makeRes(),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.notifications.some((n) => n.type === 'REWARD_EARNED'), false);
+  const failedNotif = state.notifications.find((n) => n.type === 'PAYMENT_FAILED');
+  assert.ok(failedNotif);
+  assert.match(failedNotif.body, /1,500 UGX/);
+
+  resetState();
+  state.users.get(USER_ID).phone = '0771234567';
+  axiosPostImpl = async () => {
+    const err = new Error('Invalid recipient');
+    err.response = { status: 400, data: { status: 'error', message: 'Invalid recipient' } };
+    throw err;
+  };
+  await submitRewardQuestionAnswer(
+    { params: { id: rqId }, body: { selectedAnswer: 'A' }, user: { id: USER_ID } },
+    makeRes(),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.notifications.filter((n) => n.type === 'PAYMENT_FAILED').length, 1);
+  assert.equal(state.notifications.some((n) => n.type === 'REWARD_EARNED'), false);
 });

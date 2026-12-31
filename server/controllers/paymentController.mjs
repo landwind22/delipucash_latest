@@ -136,6 +136,9 @@ export const checkFlutterwaveDisbursementStatus = async (
 ) => {
   if (transferId != null && String(transferId).trim() !== '') {
     const byId = await verifyFlutterwaveTransferById(transferId, { throwOnError });
+    if (byId.state === 'PENDING' && byId.reference === null) {
+      return byId;
+    }
     if (byId.state !== 'NOT_FOUND' && (!referenceId || byId.reference === referenceId)) {
       return byId;
     }
@@ -563,6 +566,7 @@ export const handleFlutterwaveWebhook = async (req, res) => {
       redemptionId: redemption.id,
       finalStatus: verified.state,
       reference: verified.reference,
+      transferId: verified.transferId || transferId,
       errorMessage: verified.completeMessage,
     });
     return res.status(200).json({
@@ -607,6 +611,7 @@ export const handleFlutterwaveWebhook = async (req, res) => {
       winnerId: winner.id,
       finalStatus: verified.state,
       reference: verified.reference,
+      transferId: verified.transferId || transferId,
       errorMessage: verified.completeMessage,
     });
     return res.status(200).json({

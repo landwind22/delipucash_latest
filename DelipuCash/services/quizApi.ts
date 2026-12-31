@@ -14,6 +14,7 @@ import {
 } from '@/types';
 import { api, API_ROUTES } from './api';
 import {
+  DEFAULT_CONFIG,
   pointsToUgx as configPointsToUgx,
   getRedemptionOptions as configGetRedemptionOptions,
   type RewardConfig,
@@ -267,46 +268,24 @@ export function useInitiateDisbursement(): UseMutationResult<
 /** UI fallback — overridden by config.minWithdrawalPoints at runtime */
 export const MIN_REDEMPTION_POINTS = 50;
 
-/**
- * Convert points to cash value (UGX).
- * Pass `config` for config-driven rate; falls back to legacy 100 UGX/pt.
- */
 export function pointsToCash(points: number, config?: RewardConfig | null): number {
-  if (config) return configPointsToUgx(points, config);
-  return points * 100; // legacy fallback
+  return configPointsToUgx(points, config ?? DEFAULT_CONFIG);
 }
 
-/**
- * Check if user can redeem
- */
 export function canRedeem(availablePoints: number, config?: RewardConfig | null): boolean {
   const min = config?.minWithdrawalPoints ?? MIN_REDEMPTION_POINTS;
   return availablePoints >= min;
 }
 
-/**
- * Get redemption options based on available points
- */
 export function getRedemptionOptions(availablePoints: number, config?: RewardConfig | null): {
   points: number;
   cashValue: number;
   label: string;
 }[] {
-  if (config) {
-    return configGetRedemptionOptions(config)
-      .filter(opt => opt.points <= availablePoints)
-      .map(opt => ({
-        ...opt,
-        label: `${opt.points} points = UGX ${opt.cashValue.toLocaleString()}`,
-      }));
-  }
-  // Legacy fallback
-  const options = [50, 100, 200, 500, 1000];
-  return options
-    .filter(pts => pts <= availablePoints)
-    .map(pts => ({
-      points: pts,
-      cashValue: pointsToCash(pts),
-      label: `${pts} points = UGX ${pointsToCash(pts).toLocaleString()}`,
+  return configGetRedemptionOptions(config ?? DEFAULT_CONFIG)
+    .filter(opt => opt.points <= availablePoints)
+    .map(opt => ({
+      ...opt,
+      label: `${opt.points} points = UGX ${opt.cashValue.toLocaleString()}`,
     }));
 }

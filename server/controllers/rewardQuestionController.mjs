@@ -929,7 +929,15 @@ export const submitRewardQuestionAnswer = async (req, res) => {
           amount: rewardAmountUGX,
           description: `Instant Reward Won — Position #${winnerResult.position}`,
         }).catch(() => {});
-        createNotificationFromTemplateHelper(authenticatedUser.id, 'REWARD_EARNED', { points: rewardAmountUGX }).catch(() => {});
+        if (paymentStatus === 'PENDING') {
+          createNotificationFromTemplateHelper(authenticatedUser.id, 'PAYMENT_PENDING', {
+            amount: rewardAmountUGX.toLocaleString(),
+          }).catch(() => {});
+        } else if (!winnerResult.canDisburse) {
+          createNotificationFromTemplateHelper(authenticatedUser.id, 'PAYMENT_FAILED', {
+            amount: rewardAmountUGX.toLocaleString(),
+          }).catch(() => {});
+        }
         checkAndUnlockAchievements(authenticatedUser.id).catch(() => {});
 
         return res.json({
@@ -1084,7 +1092,7 @@ async function processInstantRewardPayment(winner) {
     }
 
     if (shouldCheckExisting) {
-      const existing = await checkFlutterwaveDisbursementStatus(referenceId);
+      const existing = await checkFlutterwaveDisbursementStatus(referenceId, { transferId: winner.transferId });
       if (existing.state === 'SUCCESSFUL') {
         const match = verifyTransferMatchesRecord({
           verified: existing,
@@ -1104,13 +1112,17 @@ async function processInstantRewardPayment(winner) {
           winnerId: winner.id,
           finalStatus: 'SUCCESSFUL',
           reference: referenceId,
+          transferId: existing.transferId || winner.transferId || null,
         });
         return { status: 'SUCCESSFUL', reference: referenceId };
       }
       if (existing.state === 'PENDING') {
         await prisma.instantRewardWinner.updateMany({
           where: { id: winner.id, paymentStatus: 'PENDING' },
-          data: { updatedAt: new Date() },
+          data: {
+            ...(existing.transferId ? { transferId: String(existing.transferId) } : {}),
+            updatedAt: new Date(),
+          },
         });
         return { status: 'PENDING', reference: referenceId };
       }
@@ -1119,6 +1131,7 @@ async function processInstantRewardPayment(winner) {
           winnerId: winner.id,
           finalStatus: 'FAILED',
           reference: referenceId,
+          transferId: existing.transferId || winner.transferId || null,
           errorMessage: existing.completeMessage || 'Flutterwave transfer failed.',
         });
         return { status: 'FAILED', reference: referenceId };
@@ -1141,6 +1154,7 @@ async function processInstantRewardPayment(winner) {
         winnerId: winner.id,
         finalStatus: 'FAILED',
         reference: referenceId,
+        transferId: paymentResult.transferId || winner.transferId || null,
         errorMessage: paymentResult.message || 'Flutterwave transfer rejected.',
       });
       return { status: 'FAILED', reference: referenceId };
@@ -1151,6 +1165,7 @@ async function processInstantRewardPayment(winner) {
       data: {
         attemptCount: { increment: 1 },
         lastAttemptAt: new Date(),
+        ...(paymentResult?.transferId ? { transferId: String(paymentResult.transferId) } : {}),
         updatedAt: new Date(),
       },
     });
@@ -1190,7 +1205,7 @@ export const retryFailedDisbursements = async (_req, res) => {
 
     try {
       if (winner.paymentReference) {
-        const existing = await checkFlutterwaveDisbursementStatus(winner.paymentReference);
+        const existing = await checkFlutterwaveDisbursementStatus(winner.paymentReference, { transferId: winner.transferId });
         if (existing.state === 'SUCCESSFUL') {
           const match = verifyTransferMatchesRecord({
             verified: existing,
@@ -1203,6 +1218,7 @@ export const retryFailedDisbursements = async (_req, res) => {
               winnerId: winner.id,
               finalStatus: 'SUCCESSFUL',
               reference: winner.paymentReference,
+              transferId: existing.transferId || winner.transferId || null,
             });
             results.push({ winnerId: winner.id, email: maskEmail(winner.userEmail), status: 'SUCCESSFUL', reference: winner.paymentReference });
             continue;
@@ -1211,6 +1227,12 @@ export const retryFailedDisbursements = async (_req, res) => {
           continue;
         }
         if (existing.state === 'PENDING') {
+          if (existing.transferId && !winner.transferId) {
+            await prisma.instantRewardWinner.updateMany({
+              where: { id: winner.id, paymentStatus: 'PENDING' },
+              data: { transferId: String(existing.transferId), updatedAt: new Date() },
+            }).catch(() => {});
+          }
           results.push({ winnerId: winner.id, email: maskEmail(winner.userEmail), status: 'PENDING', reference: winner.paymentReference });
           continue;
         }
@@ -1218,10 +1240,11 @@ export const retryFailedDisbursements = async (_req, res) => {
           const nextRef = crypto.randomUUID();
           const rotated = await prisma.instantRewardWinner.updateMany({
             where: { id: winner.id, paymentStatus: 'PENDING', paymentReference: winner.paymentReference },
-            data: { paymentReference: nextRef, updatedAt: new Date() },
+            data: { paymentReference: nextRef, transferId: null, updatedAt: new Date() },
           });
           if (rotated.count !== 1) continue;
           winner.paymentReference = nextRef;
+          winner.transferId = null;
         }
       }
 
@@ -1263,7 +1286,7 @@ export const reconcileStaleDisbursements = async (_req, res) => {
 
     try {
       if (winner.paymentReference) {
-        const existing = await checkFlutterwaveDisbursementStatus(winner.paymentReference);
+        const existing = await checkFlutterwaveDisbursementStatus(winner.paymentReference, { transferId: winner.transferId });
         if (existing.state === 'SUCCESSFUL') {
           const match = verifyTransferMatchesRecord({
             verified: existing,
@@ -1284,6 +1307,7 @@ export const reconcileStaleDisbursements = async (_req, res) => {
             winnerId: winner.id,
             finalStatus: 'SUCCESSFUL',
             reference: winner.paymentReference,
+            transferId: existing.transferId || winner.transferId || null,
           });
           results.push({ winnerId: winner.id, action: 'CONFIRMED_SUCCESSFUL', reference: winner.paymentReference });
           continue;
@@ -1293,12 +1317,19 @@ export const reconcileStaleDisbursements = async (_req, res) => {
             winnerId: winner.id,
             finalStatus: 'FAILED',
             reference: winner.paymentReference,
+            transferId: existing.transferId || winner.transferId || null,
             errorMessage: existing.completeMessage || 'Flutterwave transfer failed.',
           });
           results.push({ winnerId: winner.id, action: 'CONFIRMED_FAILED', reference: winner.paymentReference });
           continue;
         }
         if (existing.state === 'PENDING') {
+          if (existing.transferId && !winner.transferId) {
+            await prisma.instantRewardWinner.updateMany({
+              where: { id: winner.id, paymentStatus: 'PENDING' },
+              data: { transferId: String(existing.transferId), updatedAt: new Date() },
+            }).catch(() => {});
+          }
           results.push({ winnerId: winner.id, action: 'STILL_PENDING', reference: winner.paymentReference });
           continue;
         }

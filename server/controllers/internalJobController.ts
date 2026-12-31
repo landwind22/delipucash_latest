@@ -151,7 +151,10 @@ async function executeRedemptionJob(targetId: string, reconcileOnly: boolean): P
     }
   }
 
-  const existing = await checkFlutterwaveDisbursementStatus(referenceId);
+  const existing = await checkFlutterwaveDisbursementStatus(referenceId, {
+    transferId: redemption.transferId,
+  });
+  let transferId: string | null = existing.transferId ?? redemption.transferId ?? null;
   let finalStatus: 'SUCCESSFUL' | 'FAILED' | 'PENDING';
   let errorMessage: string | null = null;
 
@@ -205,6 +208,10 @@ async function executeRedemptionJob(targetId: string, reconcileOnly: boolean): P
       meta: { redemptionId: redemption.id, type: redemption.type },
     });
 
+    if (paymentResult?.transferId) {
+      transferId = String(paymentResult.transferId);
+    }
+
     if (paymentResult?.definiteFailure) {
       finalStatus = 'FAILED';
       errorMessage = paymentResult.message || 'Flutterwave transfer rejected.';
@@ -225,6 +232,7 @@ async function executeRedemptionJob(targetId: string, reconcileOnly: boolean): P
         lastAttemptAt: new Date(),
         nextRetryAt: new Date(Date.now() + delaySec * 1000),
         errorMessage,
+        ...(transferId ? { transferId } : {}),
       },
     });
     if (await canEnqueueMoreReconciliation('REDEMPTION', redemption.id)) {
@@ -237,6 +245,7 @@ async function executeRedemptionJob(targetId: string, reconcileOnly: boolean): P
     redemptionId: redemption.id,
     finalStatus,
     reference: referenceId,
+    transferId,
     errorMessage,
   });
 
@@ -287,7 +296,10 @@ async function executeInstantWinnerJob(targetId: string, reconcileOnly: boolean)
     }
   }
 
-  const existing = await checkFlutterwaveDisbursementStatus(referenceId);
+  const existing = await checkFlutterwaveDisbursementStatus(referenceId, {
+    transferId: winner.transferId,
+  });
+  let transferId: string | null = existing.transferId ?? winner.transferId ?? null;
   let finalStatus: 'SUCCESSFUL' | 'FAILED' | 'PENDING';
   let errorMessage: string | null = null;
 
@@ -332,6 +344,9 @@ async function executeInstantWinnerJob(targetId: string, reconcileOnly: boolean)
       referenceId,
       meta: { winnerId: winner.id, rewardQuestionId: winner.rewardQuestionId },
     });
+    if (paymentResult?.transferId) {
+      transferId = String(paymentResult.transferId);
+    }
     if (paymentResult?.definiteFailure) {
       finalStatus = 'FAILED';
       errorMessage = paymentResult.message || 'Flutterwave transfer rejected.';
@@ -349,6 +364,7 @@ async function executeInstantWinnerJob(targetId: string, reconcileOnly: boolean)
         attemptCount: { increment: 1 },
         lastAttemptAt: new Date(),
         nextRetryAt: new Date(Date.now() + delaySec * 1000),
+        ...(transferId ? { transferId } : {}),
       },
     });
     if (await canEnqueueMoreReconciliation('INSTANT_WINNER', winner.id)) {
@@ -361,6 +377,7 @@ async function executeInstantWinnerJob(targetId: string, reconcileOnly: boolean)
     winnerId: winner.id,
     finalStatus,
     reference: referenceId,
+    transferId,
     errorMessage,
   });
 
