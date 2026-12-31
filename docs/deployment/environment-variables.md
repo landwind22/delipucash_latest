@@ -53,6 +53,8 @@ Reference for environment variables and CI secrets across the DelipuCash backend
 
 ### Payments, Billing & Attestation
 
+For step-by-step live setup of Google Play Billing, RTDN Pub/Sub, RevenueCat, and `com.ionatec.DelipuCash` store configuration, see [Google Play Billing Production Setup](google-play-billing-production.md).
+
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `MTN_USER_ID`, `MTN_API_KEY`, `MTN_PRIMARY_KEY`, `MTN_DISBURSEMENT_KEY` | Yes (MTN) | MTN MoMo API credentials |

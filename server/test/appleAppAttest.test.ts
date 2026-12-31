@@ -223,7 +223,7 @@ test('verifyAttestationObject accepts valid chain + nonce + keyId and rejects ba
     isCa: true,
   });
 
-  const appId = 'TEAM123456.com.arolainc.DelipuCash';
+  const appId = 'TEAM123456.com.ionatec.DelipuCash';
   const keyIdBytes = crypto.createHash('sha256').update(uncompressedKeyBytes(leafKeys.publicKey)).digest();
   const keyId = keyIdBytes.toString('base64');
   const authData = buildAuthData({ appId, signCount: 0, aaguid: AAGUID_PROD, credentialId: keyIdBytes });
@@ -381,7 +381,7 @@ test('verifyAssertion verifies ECDSA-SHA256 signature and rejects replayed signC
   const leafKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const spkiPem = leafKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString();
   const keyId = crypto.createHash('sha256').update(uncompressedKeyBytes(leafKeys.publicKey)).digest('base64');
-  const appId = 'TEAM123456.com.arolainc.DelipuCash';
+  const appId = 'TEAM123456.com.ionatec.DelipuCash';
 
   const makeAssertion = (challenge: string, signCount: number, overrideAppId = appId) => {
     const clientDataBytes = Buffer.from(JSON.stringify({ challenge, action: 'withdraw' }), 'utf8');

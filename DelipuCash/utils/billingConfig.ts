@@ -1,6 +1,6 @@
 import { Linking, Platform } from 'react-native';
 
-export const PLAY_STORE_PACKAGE_NAME = 'com.arolainc.DelipuCash';
+export const PLAY_STORE_PACKAGE_NAME = 'com.ionatec.DelipuCash';
 export const GOOGLE_PLAY_MANAGE_SUBSCRIPTIONS_URL = `https://play.google.com/store/account/subscriptions?package=${PLAY_STORE_PACKAGE_NAME}`;
 export const APPLE_MANAGE_SUBSCRIPTIONS_URL = 'https://apps.apple.com/account/subscriptions';
 

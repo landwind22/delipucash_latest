@@ -10,7 +10,7 @@ const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'support@delipucash.com';
 const FALLBACK_OG_IMAGE =
   process.env.OG_FALLBACK_IMAGE_URL ||
   (process.env.R2_PUBLIC_URL ? `${process.env.R2_PUBLIC_URL}/public/logo.png` : `${OG_BASE_URL}/public/logo.png`);
-const GOOGLE_PLAY_URL = process.env.GOOGLE_PLAY_URL || 'https://play.google.com/store/apps/details?id=com.arolainc.DelipuCash';
+const GOOGLE_PLAY_URL = process.env.GOOGLE_PLAY_URL || 'https://play.google.com/store/apps/details?id=com.ionatec.DelipuCash';
 const APP_STORE_URL = process.env.APP_STORE_URL || 'https://apps.apple.com/app/delipucash/id0000000000';
 
 function applyHtmlSecurityHeaders(res) {

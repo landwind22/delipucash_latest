@@ -919,7 +919,7 @@ describe('Phase 6 gap-closure regressions', () => {
 
   it('patches Kotlin and Java MainActivity onCreate templates idempotently via withFontScaleRelayout', () => {
     const ktInput = [
-      'package com.arolainc.DelipuCash',
+      'package com.ionatec.DelipuCash',
       '',
       'import android.os.Bundle',
       'import com.facebook.react.ReactActivity',
@@ -938,7 +938,7 @@ describe('Phase 6 gap-closure regressions', () => {
     expect(applyFontScaleRelayout(ktOnce, 'kt')).toBe(ktOnce);
 
     const javaInput = [
-      'package com.arolainc.DelipuCash;',
+      'package com.ionatec.DelipuCash;',
       '',
       'import android.os.Bundle;',
       'import com.facebook.react.ReactActivity;',

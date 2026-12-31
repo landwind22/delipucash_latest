@@ -2,7 +2,7 @@ import { escapeHtml } from '../lib/jsonSafe.ts';
 
 const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'support@delipucash.com';
 const APP_STORE_URL = process.env.APP_STORE_URL || 'https://apps.apple.com/app/delipucash';
-const PLAY_STORE_URL = process.env.GOOGLE_PLAY_URL || 'https://play.google.com/store/apps/details?id=com.arolainc.DelipuCash';
+const PLAY_STORE_URL = process.env.GOOGLE_PLAY_URL || 'https://play.google.com/store/apps/details?id=com.ionatec.DelipuCash';
 
 export const accountDeletionPage = (_req, res) => {
   const safeEmail = escapeHtml(SUPPORT_EMAIL);

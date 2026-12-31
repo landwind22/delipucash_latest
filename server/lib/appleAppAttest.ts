@@ -48,7 +48,7 @@ function purgeExpiredChallenges(): void {
 
 export function getConfiguredAppleAppId(): string | null {
   const teamId = process.env.APPLE_TEAM_ID?.trim();
-  const bundleId = process.env.APPLE_BUNDLE_ID?.trim() || 'com.arolainc.DelipuCash';
+  const bundleId = process.env.APPLE_BUNDLE_ID?.trim() || 'com.ionatec.DelipuCash';
   if (!teamId || teamId === 'YOUR_APPLE_TEAM_ID') return null;
   return `${teamId}.${bundleId}`;
 }

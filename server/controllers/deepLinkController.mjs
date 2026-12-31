@@ -4,7 +4,7 @@ import { isProduction } from '../lib/env.ts';
 const APP_NAME = 'DelipuCash';
 const APP_SCHEME = (process.env.MOBILE_APP_SCHEME || 'delipucash').replace(/[^a-z0-9+.-]/gi, '');
 const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'support@delipucash.com';
-const PLAY_STORE_URL = process.env.GOOGLE_PLAY_URL || 'https://play.google.com/store/apps/details?id=com.arolainc.DelipuCash';
+const PLAY_STORE_URL = process.env.GOOGLE_PLAY_URL || 'https://play.google.com/store/apps/details?id=com.ionatec.DelipuCash';
 const APP_STORE_URL = process.env.APP_STORE_URL || 'https://apps.apple.com/app/delipucash';
 
 function applySensitiveHtmlHeaders(res) {
@@ -117,7 +117,7 @@ export const appleAppSiteAssociation = (_req, res) => {
       apps: [],
       details: [
         {
-          appID: `${teamId || 'YOUR_APPLE_TEAM_ID'}.com.arolainc.DelipuCash`,
+          appID: `${teamId || 'YOUR_APPLE_TEAM_ID'}.com.ionatec.DelipuCash`,
           paths: ['/reset-password*', '/verify-login*', '/video/*', '/survey/*', '/invite/*'],
         },
       ],
@@ -138,7 +138,7 @@ export const androidAssetLinks = (_req, res) => {
       relation: ['delegate_permission/common.handle_all_urls'],
       target: {
         namespace: 'android_app',
-        package_name: 'com.arolainc.DelipuCash',
+        package_name: 'com.ionatec.DelipuCash',
         sha256_cert_fingerprints: [
           fingerprint || '00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00',
         ],

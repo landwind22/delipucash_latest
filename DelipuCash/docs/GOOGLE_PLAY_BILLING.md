@@ -1,5 +1,7 @@
 # Google Play Billing Integration with RevenueCat
 
+> **Production Setup Runbook**: For the complete step-by-step Google Play Console, Google Cloud RTDN, RevenueCat, Vercel, and EAS production setup guide (`com.ionatec.DelipuCash`), see [docs/deployment/google-play-billing-production.md](../../docs/deployment/google-play-billing-production.md).
+
 This document explains how to set up and configure Google Play Billing for DelipuCash using RevenueCat.
 
 ## Overview
@@ -30,7 +32,7 @@ In Uganda, Google Play accepts eligible international Visa/Mastercard/Amex debit
 
 1. In RevenueCat Dashboard → **Project Settings** → **Apps**
 2. Click **"Add App"** → Select **Android**
-3. Enter your app's **package name**: `com.yourname.delipucash`
+3. Enter your app's **package name**: `com.ionatec.DelipuCash`
 4. Follow the guide to create a service account in Google Play Console
 5. Upload the service account JSON to RevenueCat
 
@@ -42,7 +44,7 @@ Create these subscription products:
 
 | Product ID | Name | Price (Uganda) | Period |
 |------------|------|----------------|--------|
-| `survey_subscription_daily` | Daily Survey Access | UGX 300 | 1 day |
+| `survey_subscription_daily` | Daily Survey Access | UGX 500 | 1 day (Prepaid) |
 | `survey_subscription_weekly` | Weekly Survey Access | UGX 1,500 | 1 week |
 | `survey_subscription_monthly` | Monthly Survey Access | UGX 5,000 | 1 month |
 | `survey_subscription_quarterly` | Quarterly Survey Access | UGX 12,000 | 3 months |
@@ -54,13 +56,13 @@ Create these subscription products:
 | Product ID | Name | Price (Uganda) |
 |------------|------|----------------|
 | `survey_single_access` | Single Survey | UGX 500 |
-| `survey_lifetime_access` | Lifetime Access | UGX 150,000 |
+| `survey_lifetime_access` | Lifetime Access | UGX 100,000 |
 
 ### 4. Configure RevenueCat Products
 
 1. In RevenueCat Dashboard → **Products**
 2. Click **"Import from Store"** to automatically import products
-3. Create an **Offering** called "default" (or "survey_plans")
+3. Create **Offerings** named **`survey_premium`** (mark as **Current**) and **`video_premium`** (matching `InlinePremiumSection.tsx`)
 4. Add packages to the offering:
    - Daily package → `survey_subscription_daily`
    - Weekly package → `survey_subscription_weekly`
@@ -222,7 +224,7 @@ The Express backend exposes unified Google Play Billing, RevenueCat, and revenue
 2. Link the topic in Google Play Console → **Monetization setup** → **Real-time developer notifications**.
 3. Create an authenticated push subscription targeting `https://delipucash-latest.vercel.app/api/billing/webhooks/google-play` using a service account OIDC token.
 4. Set server env vars:
-   - `GOOGLE_PLAY_PACKAGE_NAME=com.arolainc.DelipuCash`
+   - `GOOGLE_PLAY_PACKAGE_NAME=com.ionatec.DelipuCash`
    - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (service account with Android Publisher access)
    - `GOOGLE_PLAY_PUBSUB_AUDIENCE` (exact push endpoint audience)
    - `GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL` (expected push sender email)
@@ -230,8 +232,7 @@ The Express backend exposes unified Google Play Billing, RevenueCat, and revenue
 ## Play Store Compliance Flag (`EXPO_PUBLIC_ENABLE_DIRECT_MOMO`)
 
 Direct MTN/Airtel Mobile Money subscription checkout is gated by `isDirectMoMoEnabled()` (`utils/billingConfig.ts`):
-- `production` (AAB for Play Store): `EXPO_PUBLIC_ENABLE_DIRECT_MOMO=false` — Google Play Billing only (credit/debit cards and eligible Google Play payment methods).
-- `development`, `preview`, `production-apk` (sideloaded APKs) and web: `EXPO_PUBLIC_ENABLE_DIRECT_MOMO=true`.
+- All EAS build profiles (`development`, `preview`, `production`, `production-apk`) set `EXPO_PUBLIC_ENABLE_DIRECT_MOMO=false` in `DelipuCash/eas.json`. Web builds retain direct MoMo checkout.
 
 ## Screens
 

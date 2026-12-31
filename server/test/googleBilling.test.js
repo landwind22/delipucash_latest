@@ -30,7 +30,7 @@ const TEST_SA_JSON = JSON.stringify({
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = TEST_JWT_SECRET;
-process.env.GOOGLE_PLAY_PACKAGE_NAME = 'com.arolainc.DelipuCash';
+process.env.GOOGLE_PLAY_PACKAGE_NAME = 'com.ionatec.DelipuCash';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -538,13 +538,13 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
   let res = await realFetch(`${baseUrl}/api/billing/webhooks/google-play`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${badJwt}` },
-    body: JSON.stringify({ message: { messageId: 'm0', data: Buffer.from(JSON.stringify({ packageName: 'com.arolainc.DelipuCash', testNotification: {} })).toString('base64') } }),
+    body: JSON.stringify({ message: { messageId: 'm0', data: Buffer.from(JSON.stringify({ packageName: 'com.ionatec.DelipuCash', testNotification: {} })).toString('base64') } }),
   });
   assert.equal(res.status, 401);
 
   const validJwt = signPubSubJwt();
   const rtdnPayload = {
-    packageName: 'com.arolainc.DelipuCash',
+    packageName: 'com.ionatec.DelipuCash',
     subscriptionNotification: {
       notificationType: 4,
       purchaseToken: 'rtdn_token_9876543210',
@@ -563,7 +563,7 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
   assert.equal(state.users.get(USER_ID).subscriptionStatus, 'INACTIVE');
 
   const expirePayload = {
-    packageName: 'com.arolainc.DelipuCash',
+    packageName: 'com.ionatec.DelipuCash',
     subscriptionNotification: {
       notificationType: 13,
       purchaseToken: 'rtdn_token_9876543210',
@@ -602,7 +602,7 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
     lineItems: [{ productId: 'survey_subscription_weekly', expiryTime: new Date(Date.now() + 7 * 86400_000).toISOString() }],
   };
   const renewPayload = {
-    packageName: 'com.arolainc.DelipuCash',
+    packageName: 'com.ionatec.DelipuCash',
     subscriptionNotification: {
       notificationType: 2,
       purchaseToken: 'rtdn_token_9876543210',
@@ -620,7 +620,7 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
   assert.equal(state.users.get(USER_ID).surveysubscriptionStatus, 'ACTIVE');
 
   const voidPayload = {
-    packageName: 'com.arolainc.DelipuCash',
+    packageName: 'com.ionatec.DelipuCash',
     voidedPurchaseNotification: { orderId: 'GPA.RTDN-100', purchaseToken: 'rtdn_token_9876543210' },
   };
   res = await realFetch(`${baseUrl}/api/billing/webhooks/google-play`, {
@@ -643,7 +643,7 @@ test('Pub/Sub fails closed without service account email, releases dedup lock on
   let res = await realFetch(`${baseUrl}/api/billing/webhooks/google-play`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${validJwt}` },
-    body: JSON.stringify({ message: { messageId: 'm-no-email', data: Buffer.from(JSON.stringify({ packageName: 'com.arolainc.DelipuCash', testNotification: {} })).toString('base64') } }),
+    body: JSON.stringify({ message: { messageId: 'm-no-email', data: Buffer.from(JSON.stringify({ packageName: 'com.ionatec.DelipuCash', testNotification: {} })).toString('base64') } }),
   });
   assert.equal(res.status, 503);
 
@@ -683,7 +683,7 @@ test('Pub/Sub fails closed without service account email, releases dedup lock on
     message: {
       messageId: msgId,
       data: Buffer.from(JSON.stringify({
-        packageName: 'com.arolainc.DelipuCash',
+        packageName: 'com.ionatec.DelipuCash',
         subscriptionNotification: {
           notificationType,
           purchaseToken: 'shared_renewal_token_123456',
@@ -1073,7 +1073,7 @@ test('CodeRabbit regressions: SHA-256 ownership, refund ordering, TRANSFER, zero
     message: {
       messageId: 'msg-unclassified-1',
       data: Buffer.from(JSON.stringify({
-        packageName: 'com.arolainc.DelipuCash',
+        packageName: 'com.ionatec.DelipuCash',
         subscriptionNotification: { notificationType: 4, purchaseToken: 'sha_token_1234567890', subscriptionId: 'survey_subscription_monthly' },
       })).toString('base64'),
     },

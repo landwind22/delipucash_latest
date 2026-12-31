@@ -27,7 +27,7 @@ export function getPlayPackageName() {
   return (
     process.env.GOOGLE_PLAY_PACKAGE_NAME?.trim() ||
     process.env.PLAY_INTEGRITY_PACKAGE_NAME?.trim() ||
-    'com.arolainc.DelipuCash'
+    'com.ionatec.DelipuCash'
   );
 }
 

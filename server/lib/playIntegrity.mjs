@@ -6,7 +6,7 @@ import { createLogger } from './logger.ts';
 
 const log = createLogger('play-integrity');
 
-const PACKAGE_NAME = process.env.PLAY_INTEGRITY_PACKAGE_NAME || 'com.arolainc.DelipuCash';
+const PACKAGE_NAME = process.env.PLAY_INTEGRITY_PACKAGE_NAME || 'com.ionatec.DelipuCash';
 const CREDENTIALS_JSON = process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '';
 
 const seenNonces = new Map();

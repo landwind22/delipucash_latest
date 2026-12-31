@@ -83,7 +83,7 @@ From `app.json`:
       "foregroundImage": "./assets/images/adaptive-icon.png",
       "backgroundColor": "#ffffff"
     },
-    "package": "com.arolainc.DelipuCash",
+    "package": "com.ionatec.DelipuCash",
     "versionCode": 1,
     "permissions": [
       "CAMERA", "RECORD_AUDIO", "READ_MEDIA_IMAGES",
@@ -136,7 +136,7 @@ From `app.json`:
 {
   "ios": {
     "supportsTablet": true,
-    "bundleIdentifier": "com.arolainc.DelipuCash",
+    "bundleIdentifier": "com.ionatec.DelipuCash",
     "infoPlist": {
       "NSCameraUsageDescription": "Allow camera access to record videos and capture photos",
       "NSMicrophoneUsageDescription": "Allow microphone access to record audio for videos",

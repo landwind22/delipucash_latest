@@ -34,6 +34,7 @@ graph LR
 |-----------|----------|-------|
 | Backend API | Vercel Serverless | [backend-vercel.md](backend-vercel.md) |
 | Mobile App | EAS Build | [frontend-eas.md](frontend-eas.md) |
+| Play Billing | Google Play + RevenueCat | [google-play-billing-production.md](google-play-billing-production.md) |
 | Database | Supabase (PostgreSQL) | Managed service |
 | File Storage | Cloudflare R2 | S3-compatible, configured via env vars |
 | Environment | All platforms | [environment-variables.md](environment-variables.md) |
@@ -79,6 +80,7 @@ eas build --platform ios --profile production
 ## Related
 
 - [Environment Variables](environment-variables.md) — All required env vars
+- [Google Play Billing Production Setup](google-play-billing-production.md) — Play Console, RTDN, RevenueCat, Vercel, and EAS runbook
 - [Backend Setup](../backend/README.md) — Local development
 - [Frontend Setup](../frontend/README.md) — Local development
 - [Database Guide](../backend/database.md) — Migrations and seeding
