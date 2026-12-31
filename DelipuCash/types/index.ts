@@ -722,6 +722,8 @@ export interface RewardRedemptionRequest {
 export interface RewardRedemptionResult {
   success: boolean;
   transactionRef?: string;
+  transferId?: string | null;
+  queued?: boolean;
   message?: string;
   pointsDeducted?: number;
   cashValue?: number;

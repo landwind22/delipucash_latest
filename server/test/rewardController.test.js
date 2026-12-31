@@ -7,8 +7,13 @@ import assert from 'node:assert/strict';
 
 const hashCode = (c) => crypto.createHash('sha256').update(String(c)).digest('hex');
 
-let mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
-let airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+let flwPayImpl = async ({ referenceId }) => ({
+  success: false,
+  pending: true,
+  definiteFailure: false,
+  reference: referenceId,
+  transferId: 'flw-1',
+});
 
 const prismaMock = {
   appUser: {
@@ -76,10 +81,26 @@ mock.module('../lib/payoutQueue.ts', {
     },
   },
 });
+const ledgerSettlementCalls = [];
+mock.module('../lib/disbursementSettlement.mjs', {
+  exports: {
+    settleRedemption: async (args) => {
+      ledgerSettlementCalls.push(args);
+      if (args.finalStatus === 'FAILED') {
+        await prismaMock.appUser.update({
+          where: { id: 'u-1' },
+          data: { points: { increment: 50 } },
+        });
+      }
+      return { settled: true, status: args.finalStatus, reference: args.reference };
+    },
+    settleInstantWinner: async () => ({ settled: true }),
+    verifyTransferMatchesRecord: () => ({ ok: true }),
+  },
+});
 mock.module('../controllers/paymentController.mjs', {
   exports: {
-    processMtnPayment: (...args) => mtnPayImpl(...args),
-    processAirtelPayment: (...args) => airtelPayImpl(...args),
+    processFlutterwaveDisbursement: (...args) => flwPayImpl(...args),
   },
 });
 
@@ -99,8 +120,14 @@ beforeEach(() => {
   enqueueCalls.length = 0;
   ledgerCreditCalls.length = 0;
   ledgerCreditReplayed = false;
-  mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
-  airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+  ledgerSettlementCalls.length = 0;
+  flwPayImpl = async ({ referenceId }) => ({
+    success: false,
+    pending: true,
+    definiteFailure: false,
+    reference: referenceId,
+    transferId: 'flw-1',
+  });
   sendMomoCodeImpl = async () => ({ success: true });
   prismaMock.appUser.findUnique = mock.fn(async () => ({
     email: 'u@example.com',
@@ -148,7 +175,7 @@ test('redeemRewards rejects provider/phone prefix mismatch', async () => {
   assert.equal(res.body.error, 'PROVIDER_PHONE_MISMATCH');
 });
 
-test('redeemRewards accepts quiz aliases (points + redemptionType)', async () => {
+test('redeemRewards accepts quiz aliases (points + redemptionType) and returns 202 PENDING awaiting Flutterwave webhook', async () => {
   const res = makeRes();
   await redeemRewards(
     {
@@ -157,18 +184,19 @@ test('redeemRewards accepts quiz aliases (points + redemptionType)', async () =>
     },
     res,
   );
-  assert.equal(res.statusCode, 200);
+  assert.equal(res.statusCode, 202);
   assert.equal(res.body.success, true);
+  assert.equal(res.body.status, 'PENDING');
   assert.equal(res.body.pointsDeducted, 50);
   assert.equal(res.body.cashValue, 2000);
-  assert.match(res.body.message, /Mobile Money number/i);
+  assert.match(res.body.message, /Flutterwave/i);
 });
 
-test('redeemRewards discloses Mobile Money wallet delivery for AIRTIME redemptions', async () => {
+test('redeemRewards discloses Mobile Money wallet delivery for AIRTIME redemptions via Flutterwave', async () => {
   let capturedReason = null;
-  mtnPayImpl = async ({ referenceId, reason }) => {
+  flwPayImpl = async ({ referenceId, reason }) => {
     capturedReason = reason;
-    return { success: true, reference: referenceId };
+    return { success: false, pending: true, definiteFailure: false, reference: referenceId, transferId: 'flw-2' };
   };
 
   const res = makeRes();
@@ -179,10 +207,11 @@ test('redeemRewards discloses Mobile Money wallet delivery for AIRTIME redemptio
     },
     res,
   );
-  assert.equal(res.statusCode, 200);
+  assert.equal(res.statusCode, 202);
   assert.equal(res.body.success, true);
-  assert.match(res.body.message, /Mobile Money wallet/i);
-  assert.match(res.body.message, /buy airtime/i);
+  assert.equal(res.body.status, 'PENDING');
+  assert.match(res.body.message, /airtime payout/i);
+  assert.match(res.body.message, /Flutterwave/i);
   assert.match(capturedReason || '', /airtime.*Mobile Money/i);
 });
 
@@ -199,10 +228,10 @@ test('redeemRewards fails cleanly when atomic points debit returns count 0', asy
 });
 
 test('redeemRewards keeps redemption PENDING and does not refund on ambiguous provider throw', async () => {
-  mtnPayImpl = async () => { throw new Error('ETIMEDOUT'); };
-  let capturedStatus = null;
+  flwPayImpl = async () => { throw new Error('ETIMEDOUT'); };
+  let capturedWhereStatus = null;
   prismaMock.rewardRedemption.updateMany = mock.fn(async (args) => {
-    capturedStatus = args.data.status;
+    capturedWhereStatus = args.where.status;
     return { count: 1 };
   });
 
@@ -213,8 +242,31 @@ test('redeemRewards keeps redemption PENDING and does not refund on ambiguous pr
   );
 
   assert.equal(res.statusCode, 202);
-  assert.equal(capturedStatus, 'PENDING');
+  assert.equal(res.body.status, 'PENDING');
+  assert.equal(capturedWhereStatus, 'PENDING');
+  assert.equal(ledgerSettlementCalls.length, 0);
   assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
+});
+
+test('redeemRewards refunds via settleRedemption FAILED on definite Flutterwave rejection', async () => {
+  flwPayImpl = async ({ referenceId }) => ({
+    success: false,
+    pending: false,
+    definiteFailure: true,
+    reference: referenceId,
+    message: 'Invalid account',
+  });
+
+  const res = makeRes();
+  await redeemRewards(
+    { user: { id: 'u-1' }, body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0770000001', type: 'CASH' } },
+    res,
+  );
+
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.error, 'PAYMENT_FAILED');
+  assert.equal(ledgerSettlementCalls.length, 1);
+  assert.equal(ledgerSettlementCalls[0].finalStatus, 'FAILED');
 });
 
 test('sendPhoneVerificationCode rejects missing email and SMTP delivery failure without returning 200', async () => {
@@ -341,8 +393,8 @@ test('redeemRewards replays an existing SUCCESSFUL idempotencyKey even inside th
 
 test('redeemRewards enqueues payout and returns 202 queued=true when QStash queue mode is active', async () => {
   queueEnabledFlag = true;
-  let mtnCalled = false;
-  mtnPayImpl = async () => { mtnCalled = true; return { success: true }; };
+  let flwCalled = false;
+  flwPayImpl = async () => { flwCalled = true; return { success: false, pending: true }; };
 
   const res = makeRes();
   await redeemRewards(
@@ -355,7 +407,7 @@ test('redeemRewards enqueues payout and returns 202 queued=true when QStash queu
   assert.equal(res.statusCode, 202);
   assert.equal(res.body.queued, true);
   assert.equal(res.body.status, 'PENDING');
-  assert.equal(mtnCalled, false);
+  assert.equal(flwCalled, false);
   assert.deepEqual(enqueueCalls, ['red-1']);
 });
 

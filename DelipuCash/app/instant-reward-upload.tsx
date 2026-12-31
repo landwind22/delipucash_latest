@@ -675,12 +675,12 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
 
       <SectionHeader
         title="Payment Details"
-        subtitle="How winners will receive rewards"
+        subtitle="Recipient Mobile Money network (paid via Flutterwave)"
         icon={<Award size={ICON_SIZE.sm} color={colors.primary} strokeWidth={1.5} />}
       />
 
       <View style={styles.formGroup}>
-        <Text style={[styles.label, { color: colors.text }]}>Payment Provider *</Text>
+        <Text style={[styles.label, { color: colors.text }]}>Recipient Mobile Money Network (via Flutterwave) *</Text>
         <View style={styles.paymentProviderRow} accessibilityRole="radiogroup" accessibilityLabel="Payment provider">
           {(["MTN", "AIRTEL"] as const).map((provider) => (
             <Pressable

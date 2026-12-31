@@ -5,15 +5,14 @@ import { getRewardConfig as fetchRewardConfig, pointsToUgx } from '../lib/reward
 import { publishEvent } from '../lib/eventBus.mjs';
 import { createPaymentLogger, maskPhone } from '../lib/paymentLogger.mjs';
 import { createNotificationFromTemplateHelper } from './notificationController.mjs';
-import { checkAndUnlockAchievements } from '../lib/achievementChecker.mjs';
 import { sendMomoVerificationCode } from '../lib/emailService.mjs';
 import { isValidUuid } from '../lib/validation.ts';
 import {
   recordPointsCredit,
   recordWithdrawalHold,
-  recordWithdrawalSettlement,
-  recordWithdrawalRelease,
 } from '../lib/ledger.ts';
+import { settleRedemption } from '../lib/disbursementSettlement.mjs';
+import { validateDisbursementAmount } from '../lib/amountLimits.mjs';
 import { isQueueEnabled, enqueueRedemptionPayout } from '../lib/payoutQueue.ts';
 
 const log = createPaymentLogger('reward-redeem');
@@ -43,12 +42,6 @@ function hashCodeForStorage(code) {
   return crypto.createHash('sha256').update(String(code)).digest('hex');
 }
 
-function classifyDisbursementOutcome(result) {
-  if (result?.success) return 'SUCCESSFUL';
-  if (result?.pending === true) return 'PENDING';
-  return 'FAILED';
-}
-
 function formatRedemptionMessage(type, cashValue, provider, outcome) {
   const amt = cashValue.toLocaleString();
   if (type === 'AIRTIME') {
@@ -56,17 +49,17 @@ function formatRedemptionMessage(type, cashValue, provider, outcome) {
       return `${amt} UGX has been sent to your ${provider} Mobile Money wallet so you can buy airtime right away!`;
     }
     if (outcome === 'PENDING') {
-      return `${amt} UGX airtime payout (via ${provider} Mobile Money) is being processed. You'll be notified when complete.`;
+      return `${amt} UGX airtime payout to your ${provider} wallet has been initiated via Flutterwave. We'll notify you once confirmed.`;
     }
-    return `${amt} UGX airtime payout (via ${provider} Mobile Money) queued for processing. You'll be notified when complete.`;
+    return `${amt} UGX airtime payout to your ${provider} wallet is queued via Flutterwave. We'll notify you once confirmed.`;
   }
   if (outcome === 'SUCCESSFUL') {
     return `${amt} UGX has been sent to your ${provider} Mobile Money number!`;
   }
   if (outcome === 'PENDING') {
-    return `${amt} UGX Mobile Money payout is being processed. You'll be notified when complete.`;
+    return `${amt} UGX payout to your ${provider} wallet has been initiated via Flutterwave. We'll notify you once confirmed.`;
   }
-  return `${amt} UGX withdrawal queued for processing. You'll be notified when complete.`;
+  return `${amt} UGX payout to your ${provider} wallet is queued via Flutterwave. We'll notify you once confirmed.`;
 }
 
 function isPhoneVerified(verifiedJson, canonicalPhone, rawDigits) {
@@ -430,6 +423,16 @@ export const redeemRewards = async (req, res) => {
     });
   }
 
+  try {
+    validateDisbursementAmount(cashValue, provider);
+  } catch (err) {
+    return res.status(400).json({
+      success: false,
+      error: 'INVALID_AMOUNT',
+      message: err.message,
+    });
+  }
+
   const rawDigits = String(phoneNumber).replace(/\D/g, '');
   const normalizedPhone = normalizeUgandaPhone(phoneNumber);
   if (!normalizedPhone) {
@@ -447,7 +450,7 @@ export const redeemRewards = async (req, res) => {
 
   const userPhoneState = await prisma.appUser.findUnique({
     where: { id: userId },
-    select: { verifiedMomoNumbers: true, deletedAt: true },
+    select: { verifiedMomoNumbers: true, deletedAt: true, firstName: true, lastName: true },
   });
   if (!userPhoneState || userPhoneState.deletedAt) {
     return res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'Account not found.' });
@@ -489,6 +492,7 @@ export const redeemRewards = async (req, res) => {
           if (existing.status === 'PENDING') {
             const err = new Error('A redemption with this key is already being processed.');
             err.statusCode = 409;
+            err.code = 'IDEMPOTENCY_CONFLICT';
             throw err;
           }
           const err = new Error('A previous redemption with this key failed. Please retry with a new idempotency key.');
@@ -564,162 +568,106 @@ export const redeemRewards = async (req, res) => {
     const enqueued = await enqueueRedemptionPayout(redemption.id, {
       deduplicationId: `redemption-${redemption.id}`,
     });
-    return res.status(202).json({
-      success: true,
-      queued: enqueued.queued,
-      message: formatRedemptionMessage(type, cashValue, provider, 'QUEUED'),
+    if (enqueued.queued) {
+      return res.status(202).json({
+        success: true,
+        queued: true,
+        message: formatRedemptionMessage(type, cashValue, provider, 'QUEUED'),
+        redemptionId: redemption.id,
+        transactionRef: redemption.transactionRef,
+        pointsDeducted: pointsRequired,
+        cashValue,
+        provider,
+        status: 'PENDING',
+      });
+    }
+    log.warn('QStash enqueue failed — falling back to inline Flutterwave dispatch', {
       redemptionId: redemption.id,
-      transactionRef: redemption.transactionRef,
-      pointsDeducted: pointsRequired,
-      cashValue,
-      provider,
-      status: 'PENDING',
     });
   }
 
-  const { processMtnPayment, processAirtelPayment } = await import('./paymentController.mjs');
+  const { processFlutterwaveDisbursement } = await import('./paymentController.mjs');
   const disbursementReason =
     type === 'AIRTIME'
       ? 'DelipuCash airtime reward (via Mobile Money)'
       : 'DelipuCash reward redemption';
+  const beneficiaryName = [userPhoneState.firstName, userPhoneState.lastName]
+    .filter(Boolean)
+    .join(' ')
+    .trim() || 'DelipuCash User';
+
   let paymentResult;
   try {
-    paymentResult =
-      provider === 'MTN'
-        ? await processMtnPayment({
-            amount: cashValue,
-            phoneNumber: normalizedPhone.canonical,
-            userId,
-            reason: disbursementReason,
-            referenceId: redemption.transactionRef,
-          })
-        : await processAirtelPayment({
-            amount: cashValue,
-            phoneNumber: normalizedPhone.canonical,
-            userId,
-            reason: disbursementReason,
-            referenceId: redemption.transactionRef,
-          });
+    paymentResult = await processFlutterwaveDisbursement({
+      amount: cashValue,
+      phoneNumber: normalizedPhone.canonical,
+      provider,
+      userId,
+      beneficiaryName,
+      reason: disbursementReason,
+      referenceId: redemption.transactionRef,
+      meta: { redemptionId: redemption.id, type },
+    });
   } catch (paymentError) {
-    log.error('Ambiguous payment provider error during redemption — holding PENDING', {
+    log.error('Ambiguous Flutterwave error during redemption — holding PENDING', {
       redemptionId: redemption.id,
       provider,
       phone: maskPhone(normalizedPhone.canonical),
       error: paymentError.message,
     });
-    paymentResult = { success: false, pending: true, reference: redemption.transactionRef };
+    paymentResult = {
+      success: false,
+      pending: true,
+      definiteFailure: false,
+      reference: redemption.transactionRef,
+      transferId: null,
+    };
   }
 
-  const finalStatus = classifyDisbursementOutcome(paymentResult);
-  const isProviderPending = finalStatus === 'PENDING';
-
-  const heldPoints = redemption.pointsDeducted || pointsRequired;
-  try {
-    await prisma.$transaction(async (tx) => {
-      const guarded = await tx.rewardRedemption.updateMany({
-        where: { id: redemption.id, status: 'PENDING' },
-        data: {
-          status: finalStatus,
-          transactionRef: paymentResult?.reference ?? redemption.transactionRef,
-          ledgerTxId: redemption.ledgerTxId ?? null,
-          errorMessage: paymentResult?.success
-            ? null
-            : isProviderPending
-              ? 'Payment is being processed by the provider.'
-              : 'Payment provider returned failure.',
-          completedAt: paymentResult?.success ? new Date() : null,
-        },
+  if (paymentResult?.definiteFailure === true) {
+    try {
+      await settleRedemption({
+        redemptionId: redemption.id,
+        finalStatus: 'FAILED',
+        reference: redemption.transactionRef,
+        errorMessage: paymentResult.message || 'Flutterwave transfer rejected.',
       });
-      if (guarded.count === 1 && finalStatus === 'SUCCESSFUL') {
-        await recordWithdrawalSettlement(tx, {
-          userId,
-          points: heldPoints,
-          redemptionId: redemption.id,
-          transactionRef: paymentResult?.reference ?? redemption.transactionRef,
-        });
-      } else if (guarded.count === 1 && finalStatus === 'FAILED') {
-        await tx.appUser.update({
-          where: { id: userId },
-          data: { points: { increment: heldPoints } },
-        });
-        await recordWithdrawalRelease(tx, {
-          userId,
-          points: heldPoints,
-          redemptionId: redemption.id,
-          reason: 'Payment provider returned definite failure',
-        });
-      }
-    });
-  } catch (phase3Error) {
-    log.error('CRITICAL: Phase 3 DB update failed', {
-      redemptionId: redemption.id,
-      error: phase3Error.message,
-      paymentSuccess: Boolean(paymentResult?.success),
-      paymentRef: paymentResult?.reference,
-    });
-
-    if (paymentResult?.success) {
-      return res.json({
-        success: true,
-        transactionRef: paymentResult.reference,
-        message: formatRedemptionMessage(type, cashValue, provider, 'SUCCESSFUL'),
-        pointsDeducted: pointsRequired,
-        cashValue,
-        provider,
-        status: 'SUCCESSFUL',
+    } catch (releaseErr) {
+      log.error('CRITICAL: Failed to release escrow after definite Flutterwave rejection', {
+        redemptionId: redemption.id,
+        error: releaseErr.message,
+      });
+      return res.status(502).json({
+        success: false,
+        error: 'PAYMENT_PENDING',
+        message: "Payment could not be completed and your points are being refunded shortly.",
       });
     }
-
     return res.status(502).json({
       success: false,
-      error: 'PAYMENT_PENDING',
-      message: "Payment is still being reconciled. Your points are on hold — you'll be notified of the outcome.",
+      error: 'PAYMENT_FAILED',
+      message: 'Payment processing failed. Your points have been refunded.',
     });
   }
 
-  publishEvent(userId, 'transaction.statusUpdate', {
-    transactionId: redemption.id,
-    status: finalStatus,
-    amount: cashValue,
+  await prisma.rewardRedemption.updateMany({
+    where: { id: redemption.id, status: 'PENDING' },
+    data: {
+      attemptCount: { increment: 1 },
+      lastAttemptAt: new Date(),
+      errorMessage: null,
+    },
   }).catch(() => {});
 
-  if (paymentResult?.success) {
-    createNotificationFromTemplateHelper(userId, 'REWARD_REDEEMED', {
-      amount: cashValue.toLocaleString(),
-      phoneNumber: maskPhone(normalizedPhone.canonical),
-    }).catch(() => {});
-    checkAndUnlockAchievements(userId).catch(() => {});
-    qualifyReferralOnFirstRedemption(userId, redemption.id).catch((err) =>
-      log.warn('Referral qualification skipped', { userId, error: err.message }),
-    );
-
-    return res.json({
-      success: true,
-      transactionRef: paymentResult.reference,
-      message: formatRedemptionMessage(type, cashValue, provider, 'SUCCESSFUL'),
-      pointsDeducted: pointsRequired,
-      cashValue,
-      provider,
-      status: 'SUCCESSFUL',
-    });
-  }
-
-  if (isProviderPending) {
-    return res.status(202).json({
-      success: true,
-      transactionRef: paymentResult.reference || redemption.transactionRef,
-      message: formatRedemptionMessage(type, cashValue, provider, 'PENDING'),
-      pointsDeducted: pointsRequired,
-      cashValue,
-      provider,
-      status: 'PENDING',
-    });
-  }
-
-  return res.status(502).json({
-    success: false,
-    error: 'PAYMENT_FAILED',
-    message: 'Payment processing failed. Your points have been refunded.',
+  return res.status(202).json({
+    success: true,
+    transactionRef: paymentResult?.reference || redemption.transactionRef,
+    transferId: paymentResult?.transferId || null,
+    message: formatRedemptionMessage(type, cashValue, provider, 'PENDING'),
+    pointsDeducted: pointsRequired,
+    cashValue,
+    provider,
+    status: 'PENDING',
   });
 };
 

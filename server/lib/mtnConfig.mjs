@@ -7,7 +7,7 @@ import { redisEnabled, rGet, rSet, rDel, sharedTokenRefresh } from './redis.mjs'
 const log = createPaymentLogger('mtn');
 const breaker = getBreaker('mtn');
 
-const VALID_PRODUCTS = new Set(['collection', 'disbursement']);
+const VALID_PRODUCTS = new Set(['collection']);
 
 export const MTN_TARGET_ENV =
   process.env.X_TARGET_ENVIRONMENT ||
@@ -68,10 +68,7 @@ export const getMtnToken = async (product = 'collection') => {
   const fetchToken = async () => {
     const userId = process.env.MTN_USER_ID;
     const apiKey = process.env.MTN_API_KEY;
-    const subscriptionKey =
-      product === 'disbursement'
-        ? process.env.MTN_DISBURSEMENT_KEY || process.env.MTN_PRIMARY_KEY
-        : process.env.MTN_PRIMARY_KEY;
+    const subscriptionKey = process.env.MTN_PRIMARY_KEY;
 
     if (!userId || !apiKey || !subscriptionKey) {
       throw new Error(`Missing MTN credentials for ${product}`);
@@ -141,7 +138,7 @@ export const invalidateTokenCache = () => {
     delete tokenCache[key];
   }
   if (redisEnabled) {
-    void rDel(['tok:mtn:collection', 'tok:mtn:disbursement', 'tok:airtel']);
+    void rDel(['tok:mtn:collection', 'tok:airtel']);
   }
   log.info('Token cache cleared');
 };
@@ -171,11 +168,8 @@ export const formatMtnPhone = (phone) => {
 const rawCallbackUrl = process.env.MTN_CALLBACK_URL || '';
 export const MTN_CALLBACK_URL = rawCallbackUrl.startsWith('https://') ? rawCallbackUrl : '';
 
-export const getMtnHeaders = (token, referenceId, product = 'collection') => {
-  const subscriptionKey =
-    product === 'disbursement'
-      ? process.env.MTN_DISBURSEMENT_KEY || process.env.MTN_PRIMARY_KEY
-      : process.env.MTN_PRIMARY_KEY;
+export const getMtnHeaders = (token, referenceId) => {
+  const subscriptionKey = process.env.MTN_PRIMARY_KEY;
 
   const headers = {
     Authorization: `Bearer ${token}`,

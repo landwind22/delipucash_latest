@@ -55,6 +55,7 @@ import {
   ChevronLeft,
   CircleCheck,
   CircleX,
+  Clock,
   Shield,
   ArrowUpRight,
   Copy,
@@ -100,6 +101,7 @@ export interface RedemptionModalResult {
   success: boolean;
   message?: string;
   transactionRef?: string;
+  redemptionStatus?: 'SUCCESSFUL' | 'PENDING' | 'FAILED';
   errorCode?: string;
   requiresVerification?: boolean;
   maskedPhone?: string;
@@ -342,6 +344,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [verificationMaskedPhone, setVerificationMaskedPhone] = useState<string | undefined>(undefined);
   const [transactionRef, setTransactionRef] = useState<string | null>(null);
+  const [redemptionStatus, setRedemptionStatus] = useState<'SUCCESSFUL' | 'PENDING' | 'FAILED'>('PENDING');
 
   const [isPhonePrefilled, setIsPhonePrefilled] = useState(false);
 
@@ -420,6 +423,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
     setErrorCode(null);
     setVerificationMaskedPhone(undefined);
     setTransactionRef(null);
+    setRedemptionStatus('PENDING');
 
     const { lastUsedPhone: storedPhone, lastUsedProvider: storedProvider } = usePaymentFlowStore.getState();
     const normalizedUserPhone = userPhone ? stripUgandaPrefixForInput(userPhone) : '';
@@ -530,12 +534,16 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
       const cashValue = pointsToCash(selectedAmount, effectiveConfig);
       const result = await onRedeem(selectedAmount, cashValue, selectedType, selectedProvider, normalizedLocal);
       if (result.success) {
+        const nextStatus = result.redemptionStatus ?? 'PENDING';
         triggerHaptic('success');
         setLastUsedDetails(normalizedLocal, selectedProvider);
         setTransactionRef(result.transactionRef ?? null);
+        setRedemptionStatus(nextStatus);
         setStep('SUCCESS');
         AccessibilityInfo.announceForAccessibility(
-          `Redemption successful. ${formatCurrency(cashValue)} sent.`,
+          nextStatus === 'SUCCESSFUL'
+            ? `Redemption successful. ${formatCurrency(cashValue)} sent.`
+            : `Payout initiated via Flutterwave. ${formatCurrency(cashValue)} awaiting confirmation.`,
         );
       } else if (
         result.requiresVerification ||
@@ -1028,6 +1036,8 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   const renderSuccess = () => {
     const cashAmount = pointsToCash(selectedAmount, effectiveConfig);
     const maskedPhone = maskUgandaPhone(phoneNumber);
+    const isConfirmed = redemptionStatus === 'SUCCESSFUL';
+    const accentColor = isConfirmed ? colors.success : colors.warning;
 
     return (
       <Animated.View
@@ -1036,22 +1046,28 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         accessibilityRole="alert"
         accessibilityLiveRegion="assertive"
       >
-        <View style={[styles.statusCircle, { backgroundColor: withAlpha(colors.success, 0.12) }]}>
-          {!reduceMotion && (
+        <View style={[styles.statusCircle, { backgroundColor: withAlpha(accentColor, 0.12) }]}>
+          {isConfirmed && !reduceMotion && (
             <MiniConfetti
               particleColors={[colors.success, colors.primary, colors.warning, '#A78BFA', '#38BDF8']}
             />
           )}
-          <CircleCheck size={56} color={colors.success} strokeWidth={1.5} />
+          {isConfirmed ? (
+            <CircleCheck size={56} color={colors.success} strokeWidth={1.5} />
+          ) : (
+            <Clock size={56} color={colors.warning} strokeWidth={1.5} />
+          )}
         </View>
 
-        <Text style={[styles.statusTitle, { color: colors.success }]}>Redemption Successful!</Text>
+        <Text style={[styles.statusTitle, { color: accentColor }]}>
+          {isConfirmed ? 'Redemption Successful!' : 'Payout Initiated'}
+        </Text>
 
         <Text style={[styles.successAmount, { color: colors.text }]}>
           {formatCurrency(cashAmount)}
         </Text>
         <Text style={[styles.statusSubtext, { color: colors.textMuted }]}>
-          {activeCopy.successSubtitle}
+          {isConfirmed ? activeCopy.successSubtitle : activeCopy.pendingSubtitle}
         </Text>
 
         {/* Mini receipt card */}

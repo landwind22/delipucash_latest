@@ -19,7 +19,7 @@ const maskSecret = (val) => {
   return `${s.slice(0, 3)}***`;
 };
 
-const PHONE_KEYS = new Set(['phonenumber', 'phone', 'msisdn', 'partyid', 'payer', 'payee']);
+const PHONE_KEYS = new Set(['phonenumber', 'phone', 'msisdn', 'partyid', 'payer', 'payee', 'account_number', 'accountnumber']);
 const EMAIL_KEYS = new Set(['email', 'useremail']);
 const SECRET_KEYS = new Set([
   'token',
@@ -37,9 +37,18 @@ const SECRET_KEYS = new Set([
   'subscriptionkey',
   'ocp-apim-subscription-key',
   'privatekey',
+  'verif-hash',
+  'flw_secret_key',
+  'flw_webhook_secret_hash',
+  'flw_secret_hash',
+  'secret_hash',
 ]);
 
-const SHOULD_MASK = isProduction() || (process.env.X_TARGET_ENVIRONMENT && process.env.X_TARGET_ENVIRONMENT !== 'sandbox');
+const HAS_LIVE_FLW_KEY = Boolean(process.env.FLW_SECRET_KEY?.trim().startsWith('FLWSECK-'));
+const SHOULD_MASK =
+  isProduction() ||
+  HAS_LIVE_FLW_KEY ||
+  (process.env.X_TARGET_ENVIRONMENT && process.env.X_TARGET_ENVIRONMENT !== 'sandbox');
 
 const sanitise = (data, seen = new WeakSet()) => {
   if (data === null || data === undefined) return data;
@@ -93,7 +102,9 @@ const IS_PRODUCTION = isProduction();
 const LOG_LEVEL = process.env.PAYMENT_LOG_LEVEL || (IS_PRODUCTION ? 'info' : 'debug');
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
 const minLevel = LEVELS[LOG_LEVEL] ?? LEVELS.info;
-const isSandbox = (process.env.X_TARGET_ENVIRONMENT || (IS_PRODUCTION ? 'production' : 'sandbox')) === 'sandbox';
+const isSandbox =
+  !HAS_LIVE_FLW_KEY &&
+  (process.env.X_TARGET_ENVIRONMENT || (IS_PRODUCTION ? 'production' : 'sandbox')) === 'sandbox';
 
 const emit = (level, component, msg, data, correlationId) => {
   if (LEVELS[level] < minLevel) return;

@@ -204,7 +204,12 @@ export interface InstantRewardUIActions {
   
   // Redemption Management
   initiateRedemption: (request: Omit<RedemptionRequest, 'status' | 'requestedAt' | 'completedAt' | 'transactionRef' | 'errorMessage'>) => void;
-  completeRedemption: (transactionRef: string, success: boolean, errorMessage?: string) => void;
+  completeRedemption: (
+    transactionRef: string,
+    success: boolean,
+    errorMessage?: string,
+    finalStatus?: 'PENDING' | 'SUCCESSFUL' | 'FAILED',
+  ) => void;
   cancelRedemption: () => void;
   canRedeem: () => boolean;
   /** @deprecated Use getRedemptionOptions(config) from configHooks instead */
@@ -612,7 +617,7 @@ export const useInstantRewardStore = create<InstantRewardUIState & InstantReward
         });
       },
 
-      completeRedemption: (transactionRef, success, errorMessage) => {
+      completeRedemption: (transactionRef, success, errorMessage, finalStatus) => {
         const now = new Date().toISOString();
         set(state => {
           // Guard: if modal was closed (cancelRedemption nulled pendingRedemption),
@@ -624,10 +629,11 @@ export const useInstantRewardStore = create<InstantRewardUIState & InstantReward
             };
           }
 
+          const resolvedStatus = finalStatus ?? (success ? 'SUCCESSFUL' : 'FAILED');
           const completed: RedemptionRequest = {
             ...state.pendingRedemption,
-            status: success ? 'SUCCESSFUL' : 'FAILED',
-            completedAt: now,
+            status: resolvedStatus,
+            completedAt: resolvedStatus === 'PENDING' ? null : now,
             transactionRef: success ? transactionRef : null,
             errorMessage: success ? null : (errorMessage || 'Redemption failed'),
           };

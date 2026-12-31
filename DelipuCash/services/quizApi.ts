@@ -124,8 +124,8 @@ async function initiateDisbursement(
   amount: number,
   phoneNumber: string,
   provider: 'MTN' | 'AIRTEL',
-): Promise<{ success: boolean; reference: string; status: PaymentStatus }> {
-  const { data } = await api.post<{ success: boolean; reference: string; status: PaymentStatus }>(
+): Promise<{ success: boolean; reference: string; transferId?: string | null; status: PaymentStatus; message?: string }> {
+  const { data } = await api.post<{ success: boolean; reference: string; transferId?: string | null; status: PaymentStatus; message?: string }>(
     API_ROUTES.quiz.disburse,
     {
       userId,
@@ -243,7 +243,7 @@ export function useRedeemReward(): UseMutationResult<RewardRedemptionResult, Err
  * Hook to initiate cash disbursement
  */
 export function useInitiateDisbursement(): UseMutationResult<
-  { success: boolean; reference: string; status: PaymentStatus },
+  { success: boolean; reference: string; transferId?: string | null; status: PaymentStatus; message?: string },
   Error,
   { userId: string; amount: number; phoneNumber: string; provider: 'MTN' | 'AIRTEL' }
 > {

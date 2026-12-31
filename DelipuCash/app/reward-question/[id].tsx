@@ -32,7 +32,10 @@ import {
   useRegularRewardQuestions,
   useSubmitRewardAnswer,
   useUserProfile,
+  queryKeys,
 } from "@/services/hooks";
+import { transactionQueryKeys } from "@/services/transactionHooks";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/utils/auth/useAuth";
 import { useInstantRewardStore, REWARD_CONSTANTS, cashToPoints } from "@/store";
 import { useRewardConfig, pointsToUgx } from "@/services/configHooks";
@@ -212,6 +215,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
   const submitGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { showToast } = useToast();
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     return () => {
@@ -778,23 +782,29 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     recordAdQuestionAnswered,
   ]);
 
-  // M8: Real-time disbursement status tracking via SSE
   useSSEEvent<{ type: string; status: string; amount?: number; reference?: string }>(
     'transaction.statusUpdate',
     useCallback((data) => {
       if (data.type !== 'instant_reward') return;
       if (data.status === 'SUCCESSFUL') {
+        queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
+        queryClient.invalidateQueries({ queryKey: transactionQueryKeys.all });
+        queryClient.invalidateQueries({ queryKey: transactionQueryKeys.summary() });
+        queryClient.invalidateQueries({ queryKey: queryKeys.user });
         showToast({
           message: `Your reward of ${formatCurrency(data.amount ?? 0)} has been sent!`,
           type: 'success',
         });
       } else if (data.status === 'FAILED') {
+        queryClient.invalidateQueries({ queryKey: queryKeys.transactions });
+        queryClient.invalidateQueries({ queryKey: transactionQueryKeys.all });
+        queryClient.invalidateQueries({ queryKey: transactionQueryKeys.summary() });
         showToast({
           message: 'Reward disbursement failed. Please contact support.',
           type: 'error',
         });
       }
-    }, [showToast])
+    }, [showToast, queryClient])
   );
 
   // ── Redemption handler ──
@@ -822,11 +832,16 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
             onSuccess: (data) => {
               redeemMutation.resetIdempotencyKey();
               const ref = data.transactionRef ?? '';
-              completeRedemption(ref, true);
+              completeRedemption(ref, true, undefined, data.status ?? 'PENDING');
               resolve({
                 success: true,
                 transactionRef: ref,
-                message: data.message ?? `${formatCurrency(cashValue)} sent to your ${provider} number!`,
+                redemptionStatus: data.status ?? 'PENDING',
+                message:
+                  data.message ??
+                  (data.status === 'SUCCESSFUL'
+                    ? `${formatCurrency(cashValue)} sent to your ${provider} number!`
+                    : `${formatCurrency(cashValue)} payout initiated via Flutterwave — we'll notify you once confirmed.`),
               });
             },
             onError: (err) => {

@@ -74,8 +74,13 @@ mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
 mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } });
 mock.module('../controllers/paymentController.mjs', {
   exports: {
-    processMtnPayment: async () => ({ success: true }),
-    processAirtelPayment: async () => ({ success: true }),
+    processFlutterwaveDisbursement: async ({ referenceId }) => ({
+      success: false,
+      pending: true,
+      definiteFailure: false,
+      reference: referenceId,
+      transferId: 'flw-quiz-1',
+    }),
   },
 });
 mock.module('../lib/ledger.ts', {
@@ -89,7 +94,7 @@ mock.module('../lib/ledger.ts', {
   },
 });
 
-const { saveQuizSession, getUploadedQuestions } = await import('../controllers/quizSessionController.mjs');
+const { saveQuizSession, getUploadedQuestions, initiateDisbursement } = await import('../controllers/quizSessionController.mjs');
 
 function makeRes() {
   return {
@@ -203,6 +208,22 @@ test('saveQuizSession same-session replay does not double-credit or insert dupli
   assert.equal(prismaMock.reward.create.mock.callCount(), 0);
 });
 
+test('initiateDisbursement queues via Flutterwave and returns 202 PENDING awaiting webhook', async () => {
+  const res = makeRes();
+  await initiateDisbursement(
+    {
+      user: { id: 'u-1' },
+      body: { amount: 2000, phoneNumber: '0771234567', provider: 'MTN', reason: 'Quiz payout' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.status, 'PENDING');
+  assert.equal(res.body.transferId, 'flw-quiz-1');
+  assert.match(res.body.message, /Flutterwave/i);
+});
+
 test('saveQuizSession blocks cross-session replay of previously attempted question', async () => {
   attemptedKeys.add(`u@example.com:${Q1}`);
   const res = makeRes();
@@ -225,6 +246,22 @@ test('saveQuizSession blocks cross-session replay of previously attempted questi
   assert.equal(creditCalls.length, 0);
   assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
   assert.equal(prismaMock.reward.create.mock.callCount(), 0);
+});
+
+test('initiateDisbursement queues via Flutterwave and returns 202 PENDING awaiting webhook', async () => {
+  const res = makeRes();
+  await initiateDisbursement(
+    {
+      user: { id: 'u-1' },
+      body: { amount: 2000, phoneNumber: '0771234567', provider: 'MTN', reason: 'Quiz payout' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.status, 'PENDING');
+  assert.equal(res.body.transferId, 'flw-quiz-1');
+  assert.match(res.body.message, /Flutterwave/i);
 });
 
 test('saveQuizSession credits only newly attempted correct answers and records wrong attempts', async () => {
@@ -291,4 +328,20 @@ test('saveQuizSession rolls back newly inserted attempts when credit.replayed fi
   assert.equal(attemptedKeys.has(`u@example.com:${Q2}`), false);
   assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
   assert.equal(prismaMock.reward.create.mock.callCount(), 0);
+});
+
+test('initiateDisbursement queues via Flutterwave and returns 202 PENDING awaiting webhook', async () => {
+  const res = makeRes();
+  await initiateDisbursement(
+    {
+      user: { id: 'u-1' },
+      body: { amount: 2000, phoneNumber: '0771234567', provider: 'MTN', reason: 'Quiz payout' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.status, 'PENDING');
+  assert.equal(res.body.transferId, 'flw-quiz-1');
+  assert.match(res.body.message, /Flutterwave/i);
 });

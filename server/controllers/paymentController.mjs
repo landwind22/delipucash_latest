@@ -24,13 +24,23 @@ import {
   classifyAirtelStatus,
   pollAirtelStatus,
 } from '../lib/airtelConfig.mjs';
+import {
+  initiateFlutterwaveTransfer,
+  verifyFlutterwaveTransferById,
+  lookupFlutterwaveTransferByReference,
+  verifyFlutterwaveWebhookHash,
+} from '../lib/flutterwaveConfig.mjs';
+import {
+  verifyTransferMatchesRecord,
+  settleRedemption,
+  settleInstantWinner,
+} from '../lib/disbursementSettlement.mjs';
 import { getBreaker } from '../lib/circuitBreaker.mjs';
 
 const log = createPaymentLogger('payment');
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PROVIDER_TIMEOUT_MS = 20_000;
 const TERMINAL_FAILURE_STATUSES = new Set(['FAILED', 'REJECTED', 'TIMEOUT']);
-const DEFINITE_REJECT_HTTP_STATUSES = new Set([400, 401, 403, 404, 422]);
 const ALLOWED_STATUSES = new Set(['PENDING', 'SUCCESSFUL', 'FAILED']);
 const LEGACY_PLAN_MAP = {
   WEEKLY: { field: 'subVideoWeeklyPrice', days: 7, featureType: 'VIDEO' },
@@ -72,119 +82,65 @@ const initiateAirtelCollection = async (token, amount, phoneNumber, referenceId)
   return response.data;
 };
 
-const initiateAirtelDisbursement = async (token, amount, phoneNumber, referenceId) => {
-  if (!process.env.AIRTEL_PIN) {
-    throw new Error('AIRTEL_PIN environment variable is required for disbursements');
+export const processFlutterwaveDisbursement = async ({
+  amount,
+  phoneNumber,
+  provider,
+  userId,
+  beneficiaryName,
+  reason,
+  referenceId: externalRef,
+  meta,
+}) => {
+  const referenceId = externalRef || crypto.randomUUID();
+  const result = await initiateFlutterwaveTransfer({
+    amount,
+    phoneNumber,
+    provider,
+    beneficiaryName,
+    reference: referenceId,
+    narration: reason || 'DelipuCash reward payout',
+    meta: {
+      ...(meta && typeof meta === 'object' ? meta : {}),
+      ...(userId ? { userId } : {}),
+    },
+  });
+
+  if (result.definiteFailure) {
+    return {
+      success: false,
+      pending: false,
+      definiteFailure: true,
+      retryable: false,
+      reference: result.reference || referenceId,
+      transferId: result.transferId || null,
+      message: result.message || 'Transfer rejected by Flutterwave',
+    };
   }
-  const formattedPhone = formatAirtelPhone(phoneNumber);
-  const response = await getBreaker('airtel').exec(() =>
-    axios.post(
-      `${AIRTEL_BASE_URL}/standard/v1/disbursements/`,
-      {
-        payee: { msisdn: formattedPhone, country: 'UG', currency: 'UGX' },
-        reference: referenceId,
-        pin: process.env.AIRTEL_PIN,
-        transaction: { amount: String(amount), country: 'UG', currency: 'UGX', id: referenceId },
-      },
-      { headers: getAirtelHeaders(token), timeout: PROVIDER_TIMEOUT_MS },
-    ),
-  );
-  return response.data;
+
+  return {
+    success: false,
+    pending: true,
+    definiteFailure: false,
+    retryable: Boolean(result.retryable),
+    reference: result.reference || referenceId,
+    transferId: result.transferId || null,
+    rawStatus: result.rawStatus || 'NEW',
+    message: result.message || 'Transfer queued via Flutterwave — awaiting webhook confirmation',
+  };
 };
 
-export const processMtnPayment = async ({ amount, phoneNumber, userId, reason, referenceId: externalRef }) => {
-  const referenceId = externalRef || crypto.randomUUID();
-  let requestDispatched = false;
-  try {
-    validateDisbursementAmount(amount, 'MTN');
-    const token = await getMtnToken('disbursement');
-    const formattedPhone = formatMtnPhone(phoneNumber);
-    const apiAmount = convertAmount(amount);
-
-    await getBreaker('mtn').exec(() => {
-      requestDispatched = true;
-      return axios.post(
-        `${MTN_BASE_URL}/disbursement/v1_0/transfer`,
-        {
-          amount: apiAmount.toString(),
-          currency: MTN_CURRENCY,
-          externalId: referenceId,
-          payee: { partyIdType: 'MSISDN', partyId: formattedPhone },
-          payerMessage: reason || 'DelipuCash reward payment',
-          payeeNote: 'Your reward from DelipuCash',
-        },
-        { headers: getMtnHeaders(token, referenceId, 'disbursement'), timeout: PROVIDER_TIMEOUT_MS },
-      );
-    });
-
-    log.info('MTN disbursement initiated', { referenceId, userId, phone: maskPhone(formattedPhone) });
-    await wait(2000);
-
-    for (let attempt = 1; attempt <= 6; attempt += 1) {
-      try {
-        const statusResponse = await axios.get(
-          `${MTN_BASE_URL}/disbursement/v1_0/transfer/${encodeURIComponent(referenceId)}`,
-          { headers: getMtnHeaders(token, null, 'disbursement'), timeout: PROVIDER_TIMEOUT_MS },
-        );
-        const status = statusResponse.data?.status;
-        if (status === 'SUCCESSFUL') return { success: true, reference: referenceId };
-        if (TERMINAL_FAILURE_STATUSES.has(status)) {
-          return { success: false, pending: false, reference: referenceId, retryable: false };
-        }
-      } catch (err) {
-        log.warn('MTN disbursement poll error', { attempt, message: err.message });
-      }
-      if (attempt < 6) await wait(2500);
+export const checkFlutterwaveDisbursementStatus = async (
+  referenceId,
+  { transferId = null, throwOnError = false } = {},
+) => {
+  if (transferId != null && String(transferId).trim() !== '') {
+    const byId = await verifyFlutterwaveTransferById(transferId, { throwOnError });
+    if (byId.state !== 'NOT_FOUND' && (!referenceId || byId.reference === referenceId)) {
+      return byId;
     }
-
-    return { success: false, reference: referenceId, pending: true };
-  } catch (error) {
-    const status = error.response?.status;
-    const definiteReject = !requestDispatched || (status !== undefined && DEFINITE_REJECT_HTTP_STATUSES.has(status));
-    log.error('MTN disbursement error', { status, requestDispatched, definiteReject, message: error.message });
-    if (definiteReject) {
-      return { success: false, pending: false, reference: externalRef || null, retryable: false };
-    }
-    return { success: false, pending: true, reference: referenceId, retryable: true };
   }
-};
-
-export const processAirtelPayment = async ({ amount, phoneNumber, userId, referenceId: externalRef }) => {
-  const referenceId = externalRef || crypto.randomUUID();
-  let requestDispatched = false;
-  try {
-    validateDisbursementAmount(amount, 'AIRTEL');
-    const token = await getAirtelToken();
-    log.info('Initiating Airtel disbursement', { referenceId, userId, phone: maskPhone(phoneNumber) });
-
-    requestDispatched = true;
-    await initiateAirtelDisbursement(token, amount, phoneNumber, referenceId);
-    await wait(2000);
-
-    const result = await pollAirtelStatus({
-      token,
-      referenceId,
-      operationType: 'disbursement',
-      maxAttempts: 6,
-      delayMs: 2500,
-      maxTotalMs: 25_000,
-    });
-
-    if (result.state === 'SUCCESSFUL') return { success: true, reference: referenceId };
-    if (result.state === 'FAILED') return { success: false, pending: false, reference: referenceId, retryable: false };
-    return { success: false, reference: referenceId, pending: true };
-  } catch (error) {
-    const status = error.response?.status;
-    const definiteReject =
-      !requestDispatched ||
-      error.circuitOpen === true ||
-      (status !== undefined && DEFINITE_REJECT_HTTP_STATUSES.has(status));
-    log.error('Airtel disbursement error', { status, requestDispatched, definiteReject, message: error.message });
-    if (definiteReject) {
-      return { success: false, pending: false, reference: externalRef || null, retryable: false };
-    }
-    return { success: false, pending: true, reference: referenceId, retryable: true };
-  }
+  return lookupFlutterwaveTransferByReference(referenceId, { throwOnError });
 };
 
 export const processMtnCollection = async ({ amount, phoneNumber, referenceId }) => {
@@ -287,43 +243,15 @@ export const checkAirtelCollectionStatus = async (referenceId, { throwOnError = 
   }
 };
 
-export const checkMtnDisbursementStatus = async (referenceId) => {
-  try {
-    const token = await getMtnToken('disbursement');
-    const response = await axios.get(
-      `${MTN_BASE_URL}/disbursement/v1_0/transfer/${encodeURIComponent(referenceId)}`,
-      { headers: getMtnHeaders(token, null, 'disbursement'), timeout: PROVIDER_TIMEOUT_MS },
-    );
-    const status = response.data?.status;
-    if (status === 'SUCCESSFUL') return 'SUCCESSFUL';
-    if (TERMINAL_FAILURE_STATUSES.has(status)) return 'FAILED';
-    return 'PENDING';
-  } catch (error) {
-    if (error.response?.status === 404) return 'NOT_FOUND';
-    log.error('MTN disbursement status check error', { message: error.message });
-    return 'PENDING';
-  }
-};
-
-export const checkAirtelDisbursementStatus = async (referenceId) => {
-  try {
-    const token = await getAirtelToken();
-    const response = await axios.get(
-      `${AIRTEL_BASE_URL}/standard/v1/disbursements/${encodeURIComponent(referenceId)}`,
-      { headers: getAirtelHeaders(token), timeout: PROVIDER_TIMEOUT_MS },
-    );
-    const parsed = classifyAirtelStatus(response.data);
-    if (parsed.state === 'SUCCESSFUL') return 'SUCCESSFUL';
-    if (parsed.state === 'FAILED') return 'FAILED';
-    return 'PENDING';
-  } catch (error) {
-    if (error.response?.status === 404) return 'NOT_FOUND';
-    log.error('Airtel disbursement status check error', { message: error.message });
-    return 'PENDING';
-  }
-};
-
 export const initiatePayment = async (req, res) => {
+  if (process.env.ENABLE_DIRECT_MOMO_COLLECTIONS !== 'true') {
+    return res.status(403).json({
+      error: 'GOOGLE_PLAY_REQUIRED',
+      code: 'GOOGLE_PLAY_REQUIRED',
+      message: 'Subscriptions are processed via Google Play Billing.',
+    });
+  }
+
   const { phoneNumber, provider, subscriptionType } = req.body || {};
   const userId = req.user?.id;
 
@@ -544,8 +472,166 @@ export const handleCallback = async (req, res) => {
   });
 };
 
+export const handleFlutterwaveWebhook = async (req, res) => {
+  const auth = verifyFlutterwaveWebhookHash(req);
+  if (!auth.ok) {
+    log.warn('Flutterwave webhook rejected', { reason: auth.reason });
+    return res.status(auth.status).json({
+      received: false,
+      error: auth.reason === 'webhook_not_configured'
+        ? 'Flutterwave webhook secret hash is not configured'
+        : 'Invalid Flutterwave webhook signature',
+    });
+  }
+
+  const { event, data } = req.body || {};
+  if (event !== 'transfer.completed') {
+    return res.status(200).json({ received: true, ignored: true, event: event || null });
+  }
+
+  const transferId = data?.id != null ? String(data.id).trim() : '';
+  const reference = typeof data?.reference === 'string' ? data.reference.trim() : '';
+  if (!/^\d+$/.test(transferId) || !reference) {
+    return res.status(400).json({ received: false, error: 'Missing valid transfer id or reference' });
+  }
+
+  let verified;
+  try {
+    verified = await verifyFlutterwaveTransferById(transferId, { throwOnError: true });
+  } catch (err) {
+    log.error('Flutterwave transfer re-verification failed — failing closed', {
+      transferId,
+      reference,
+      message: err.message,
+    });
+    return res.status(503).json({
+      received: false,
+      error: 'FLUTTERWAVE_VERIFICATION_UNAVAILABLE',
+    });
+  }
+
+  if (verified.state === 'NOT_FOUND') {
+    return res.status(404).json({ received: false, error: 'TRANSFER_NOT_FOUND' });
+  }
+  if (verified.reference !== reference) {
+    log.error('CRITICAL: Flutterwave transfer reference mismatch', {
+      transferId,
+      webhookRef: reference,
+      verifiedRef: verified.reference,
+    });
+    return res.status(409).json({ received: false, error: 'TRANSFER_REFERENCE_MISMATCH' });
+  }
+  if (verified.state === 'PENDING') {
+    return res.status(202).json({
+      received: true,
+      status: 'PENDING',
+      message: 'Transfer still pending at Flutterwave',
+    });
+  }
+
+  const redemption = await prisma.rewardRedemption.findFirst({
+    where: { transactionRef: verified.reference },
+  });
+  if (redemption) {
+    if (redemption.status === 'SUCCESSFUL' || redemption.status === 'FAILED') {
+      return res.status(200).json({
+        received: true,
+        alreadyResolved: true,
+        kind: 'REDEMPTION',
+        status: redemption.status,
+      });
+    }
+    const match = verifyTransferMatchesRecord({
+      verified,
+      expectedReference: redemption.transactionRef,
+      expectedAmount: redemption.cashValue,
+      expectedPhone: redemption.phoneNumber,
+    });
+    if (!match.ok) {
+      log.error('CRITICAL: Flutterwave webhook mismatch on redemption', {
+        redemptionId: redemption.id,
+        reference: verified.reference,
+        reason: match.reason,
+      });
+      return res.status(409).json({
+        received: false,
+        error: 'TRANSFER_MISMATCH',
+        reason: match.reason,
+      });
+    }
+    await settleRedemption({
+      redemptionId: redemption.id,
+      finalStatus: verified.state,
+      reference: verified.reference,
+      errorMessage: verified.completeMessage,
+    });
+    return res.status(200).json({
+      received: true,
+      kind: 'REDEMPTION',
+      status: verified.state,
+      reference: verified.reference,
+    });
+  }
+
+  const winner = await prisma.instantRewardWinner.findFirst({
+    where: { paymentReference: verified.reference },
+  });
+  if (winner) {
+    if (winner.paymentStatus === 'SUCCESSFUL' || winner.paymentStatus === 'FAILED') {
+      return res.status(200).json({
+        received: true,
+        alreadyResolved: true,
+        kind: 'INSTANT_WINNER',
+        status: winner.paymentStatus,
+      });
+    }
+    const match = verifyTransferMatchesRecord({
+      verified,
+      expectedReference: winner.paymentReference,
+      expectedAmount: winner.amountAwarded,
+      expectedPhone: winner.phoneNumber,
+    });
+    if (!match.ok) {
+      log.error('CRITICAL: Flutterwave webhook mismatch on instant winner', {
+        winnerId: winner.id,
+        reference: verified.reference,
+        reason: match.reason,
+      });
+      return res.status(409).json({
+        received: false,
+        error: 'TRANSFER_MISMATCH',
+        reason: match.reason,
+      });
+    }
+    await settleInstantWinner({
+      winnerId: winner.id,
+      finalStatus: verified.state,
+      reference: verified.reference,
+      errorMessage: verified.completeMessage,
+    });
+    return res.status(200).json({
+      received: true,
+      kind: 'INSTANT_WINNER',
+      status: verified.state,
+      reference: verified.reference,
+    });
+  }
+
+  log.info('Flutterwave webhook matched no local payout record', {
+    transferId,
+    reference: verified.reference,
+    status: verified.state,
+  });
+  return res.status(200).json({
+    received: true,
+    matched: false,
+    status: verified.state,
+    reference: verified.reference,
+  });
+};
+
 export const initiateDisbursement = async (req, res) => {
-  const { amount, phoneNumber, provider, reason } = req.body || {};
+  const { amount, phoneNumber, provider, reason, beneficiaryName } = req.body || {};
   const adminId = req.user?.id;
   if (!adminId) return res.status(401).json({ message: 'Authentication required' });
   if (!amount || !phoneNumber || !provider) {
@@ -572,7 +658,7 @@ export const initiateDisbursement = async (req, res) => {
   }
   const referenceId = idempotencyKey ? idempotencyKey : crypto.randomUUID();
 
-  log.info('Admin initiating disbursement', {
+  log.info('Admin initiating Flutterwave disbursement', {
     adminId,
     provider,
     amount: numericAmount,
@@ -580,29 +666,22 @@ export const initiateDisbursement = async (req, res) => {
     referenceId,
   });
 
-  const result =
-    provider === 'MTN'
-      ? await processMtnPayment({
-          amount: numericAmount,
-          phoneNumber,
-          userId: adminId,
-          reason: String(reason || 'Admin disbursement').slice(0, 120),
-          referenceId,
-        })
-      : await processAirtelPayment({
-          amount: numericAmount,
-          phoneNumber,
-          userId: adminId,
-          reason: String(reason || 'Admin disbursement').slice(0, 120),
-          referenceId,
-        });
+  const result = await processFlutterwaveDisbursement({
+    amount: numericAmount,
+    phoneNumber,
+    provider,
+    userId: adminId,
+    beneficiaryName: typeof beneficiaryName === 'string' && beneficiaryName.trim()
+      ? beneficiaryName.trim().slice(0, 100)
+      : 'DelipuCash Recipient',
+    reason: String(reason || 'Admin disbursement').slice(0, 120),
+    referenceId,
+  });
 
-  return res.status(result.success ? 200 : result.pending ? 202 : 502).json({
-    message: result.success
-      ? `${provider} disbursement initiated successfully`
-      : result.pending
-        ? `${provider} disbursement is pending confirmation`
-        : `${provider} disbursement failed`,
+  return res.status(result.pending ? 202 : 502).json({
+    message: result.pending
+      ? `Flutterwave disbursement to ${provider} queued — awaiting webhook confirmation`
+      : `Flutterwave disbursement to ${provider} failed`,
     result,
   });
 };

@@ -94,6 +94,7 @@ const FILTERS: FilterOption[] = [
 
 export function formatPaymentMethodLabel(method: string): string {
   switch (method.toLowerCase()) {
+    case "flutterwave": return "Flutterwave";
     case "google_play": return "Google Play";
     case "app_store": return "App Store";
     case "airtel_money": return "Airtel Money";

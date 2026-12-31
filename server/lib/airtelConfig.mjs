@@ -233,10 +233,7 @@ export const pollAirtelStatus = async ({
   maxTotalMs = 25_000,
 }) => {
   const safeRef = encodeURIComponent(String(referenceId || ''));
-  const endpoint =
-    operationType === 'disbursement'
-      ? `${AIRTEL_BASE_URL}/standard/v1/disbursements/${safeRef}`
-      : `${AIRTEL_BASE_URL}/standard/v1/payments/${safeRef}`;
+  const endpoint = `${AIRTEL_BASE_URL}/standard/v1/payments/${safeRef}`;
 
   const deadline = Date.now() + maxTotalMs;
 

@@ -745,16 +745,19 @@ export default function QuizSessionScreen({
               const ref = data.transactionRef ?? '';
               const pointsUsed = data.pointsDeducted ?? pointsToRedeem;
               useQuizStore.getState().deductPoints(pointsUsed);
-              completeRedemption(ref, true);
+              completeRedemption(ref, true, undefined, data.status ?? 'PENDING');
               if (userData?.points != null) {
                 syncWalletFromServer(pointsToUgx(Math.max(0, userData.points - pointsUsed), effectiveConfig));
               }
               resolve({
                 success: true,
                 transactionRef: ref,
+                redemptionStatus: data.status ?? 'PENDING',
                 message:
                   data.message ??
-                  `${formatCurrency(cashValue)} sent to your ${provider} Mobile Money wallet!`,
+                  (data.status === 'SUCCESSFUL'
+                    ? `${formatCurrency(cashValue)} sent to your ${provider} Mobile Money wallet!`
+                    : `${formatCurrency(cashValue)} payout initiated via Flutterwave — we'll notify you once confirmed.`),
               });
             },
             onError: (err) => {
@@ -993,7 +996,7 @@ export default function QuizSessionScreen({
                 </Text>
               </View>
               <Text style={[styles.redemptionSubtitle, { color: colors.textMuted }]}>
-                Minimum {minRequiredPoints.toLocaleString()} points required · Disbursed via MTN MoMo or Airtel Money
+                Minimum {minRequiredPoints.toLocaleString()} points required · Disbursed to MTN MoMo or Airtel Money via Flutterwave
               </Text>
 
               <View style={styles.redemptionTypes}>

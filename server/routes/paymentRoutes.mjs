@@ -2,6 +2,7 @@ import express from 'express';
 import {
   initiatePayment,
   handleCallback,
+  handleFlutterwaveWebhook,
   getPaymentHistory,
   updatePaymentStatus,
   initiateDisbursement,
@@ -16,6 +17,7 @@ const router = express.Router();
 router.post('/initiate', verifyToken, paymentLimiter, initiatePayment);
 router.post('/disburse', verifyToken, requireAdmin, paymentLimiter, initiateDisbursement);
 router.post('/callback', callbackLimiter, handleCallback);
+router.post('/webhooks/flutterwave', callbackLimiter, handleFlutterwaveWebhook);
 router.get('/users/:userId/payments', verifyToken, getPaymentHistory);
 router.put('/payments/:paymentId/status', verifyToken, requireAdmin, updatePaymentStatus);
 router.post('/withdraw', verifyToken, withdrawLimiter, requireDeviceAttestation(), redeemRewards);

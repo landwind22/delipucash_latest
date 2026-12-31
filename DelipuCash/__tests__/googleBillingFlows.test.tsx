@@ -251,12 +251,22 @@ describe('Google Play billing flows', () => {
     Object.defineProperty(Platform, 'OS', { value: prevOs, configurable: true });
   });
 
-  it('formats Google Play and App Store payment labels without defaulting to MTN MoMo', () => {
+  it('formats Google Play, App Store, and Flutterwave payment labels without defaulting to MTN MoMo', () => {
+    expect(formatPaymentMethodLabel('flutterwave')).toBe('Flutterwave');
     expect(formatPaymentMethodLabel('google_play')).toBe('Google Play');
     expect(formatPaymentMethodLabel('app_store')).toBe('App Store');
     expect(formatPaymentMethodLabel('airtel_money')).toBe('Airtel Money');
     expect(formatPaymentMethodLabel('mtn_mobile_money')).toBe('MTN MoMo');
     expect(formatPaymentMethodLabel('google_play')).not.toBe('MTN MoMo');
+  });
+
+  it('keeps EXPO_PUBLIC_ENABLE_DIRECT_MOMO set to false across all EAS build profiles', () => {
+    const easConfig = jest.requireActual('../eas.json') as {
+      build: Record<string, { env?: Record<string, string> }>;
+    };
+    for (const profile of ['development', 'preview', 'production', 'production-apk']) {
+      expect(easConfig.build[profile]?.env?.EXPO_PUBLIC_ENABLE_DIRECT_MOMO).toBe('false');
+    }
   });
 
   it('hides Mobile Money tab when direct MoMo is disabled and shows retry on offerings error', () => {

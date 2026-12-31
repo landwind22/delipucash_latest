@@ -4,8 +4,14 @@ import assert from 'node:assert/strict';
 
 const RED_ID = '55555555-5555-4555-8555-555555555551';
 const RED_ID_2 = '55555555-5555-4555-8555-555555555552';
-let statusResult = 'NOT_FOUND';
-let payResult: { success: boolean; pending?: boolean; reference?: string } = { success: true, reference: 'ref-1' };
+let statusResult: { state: string; reference?: string; amount?: number; currency?: string; accountNumber?: string; completeMessage?: string } = { state: 'NOT_FOUND' };
+let payResult: { success: boolean; pending?: boolean; definiteFailure?: boolean; reference?: string; transferId?: string | null; message?: string } = {
+  success: false,
+  pending: true,
+  definiteFailure: false,
+  reference: 'ref-1',
+  transferId: 'flw-1',
+};
 const ledgerEvents: string[] = [];
 const userUpdates: Array<Record<string, unknown>> = [];
 const jobState = new Map<string, { status: string; attempts: number; maxAttempts: number; lastAttemptAt: Date | null; lastError: string | null }>();
@@ -47,6 +53,7 @@ const prismaMock = {
     }),
   },
   payoutJob: {
+    findMany: mock.fn(async (): Promise<Array<{ kind: string; targetId: string }>> => []),
     findUnique: mock.fn(async ({ where }: { where: { kind_targetId: { kind: string; targetId: string } } }) => {
       const k = `${where.kind_targetId.kind}:${where.kind_targetId.targetId}`;
       return jobState.get(k) ?? { status: 'QUEUED', attempts: 0, maxAttempts: 5, lastAttemptAt: null, lastError: null };
@@ -95,10 +102,8 @@ mock.module('../lib/ledger.ts', {
 });
 mock.module('../controllers/paymentController.mjs', {
   exports: {
-    processMtnPayment: async () => { paymentCalls += 1; return payResult; },
-    processAirtelPayment: async () => { paymentCalls += 1; return payResult; },
-    checkMtnDisbursementStatus: async () => statusResult,
-    checkAirtelDisbursementStatus: async () => statusResult,
+    processFlutterwaveDisbursement: async () => { paymentCalls += 1; return payResult; },
+    checkFlutterwaveDisbursementStatus: async () => statusResult,
     checkMtnCollectionStatus: async () => 'PENDING',
     checkAirtelCollectionStatus: async () => 'PENDING',
   },
@@ -132,8 +137,14 @@ function makeRes() {
 }
 
 beforeEach(() => {
-  statusResult = 'NOT_FOUND';
-  payResult = { success: true, reference: 'ref-1' };
+  statusResult = { state: 'NOT_FOUND' };
+  payResult = {
+    success: false,
+    pending: true,
+    definiteFailure: false,
+    reference: 'ref-1',
+    transferId: 'flw-1',
+  };
   ledgerEvents.length = 0;
   userUpdates.length = 0;
   jobState.clear();
@@ -228,7 +239,28 @@ test('verifyInternalJobAuth binds QStash signature to url, requires rawBody on P
   assert.equal(okGet.source, 'qstash');
 });
 
-test('handlePayoutJob settles ledger on SUCCESSFUL, releases on FAILED, and short-circuits provider FAILED', async () => {
+test('handlePayoutJob keeps Flutterwave dispatch PENDING, settles on verified SUCCESSFUL, and releases on FAILED', async () => {
+  const resDispatch = makeRes();
+  await handlePayoutJob(
+    { body: { kind: 'REDEMPTION', targetId: RED_ID } } as unknown as Parameters<typeof handlePayoutJob>[0],
+    resDispatch as unknown as Parameters<typeof handlePayoutJob>[1],
+    () => {},
+  );
+  assert.equal(resDispatch.statusCode, 200);
+  assert.equal(resDispatch.body?.status, 'PENDING');
+  assert.equal(paymentCalls, 1);
+  assert.deepEqual(ledgerEvents, []);
+
+  jobState.clear();
+  ledgerEvents.length = 0;
+  paymentCalls = 0;
+  statusResult = {
+    state: 'SUCCESSFUL',
+    reference: 'ref-1',
+    amount: 2000,
+    currency: 'UGX',
+    accountNumber: '256770000001',
+  };
   const resOk = makeRes();
   await handlePayoutJob(
     { body: { kind: 'REDEMPTION', targetId: RED_ID } } as unknown as Parameters<typeof handlePayoutJob>[0],
@@ -237,12 +269,14 @@ test('handlePayoutJob settles ledger on SUCCESSFUL, releases on FAILED, and shor
   );
   assert.equal(resOk.statusCode, 200);
   assert.equal(resOk.body?.status, 'SUCCESSFUL');
+  assert.equal(paymentCalls, 0);
   assert.deepEqual(ledgerEvents, ['settle']);
   assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
 
   jobState.clear();
   ledgerEvents.length = 0;
-  payResult = { success: false, pending: false, reference: 'ref-1' };
+  statusResult = { state: 'NOT_FOUND' };
+  payResult = { success: false, pending: false, definiteFailure: true, reference: 'ref-1', message: 'Rejected' };
   const resFail = makeRes();
   await handlePayoutJob(
     { body: { kind: 'REDEMPTION', targetId: RED_ID } } as unknown as Parameters<typeof handlePayoutJob>[0],
@@ -258,7 +292,7 @@ test('handlePayoutJob settles ledger on SUCCESSFUL, releases on FAILED, and shor
   jobState.clear();
   ledgerEvents.length = 0;
   paymentCalls = 0;
-  statusResult = 'FAILED';
+  statusResult = { state: 'FAILED', completeMessage: 'Provider failed' };
   const resShort = makeRes();
   await handlePayoutJob(
     { body: { kind: 'REDEMPTION', targetId: RED_ID } } as unknown as Parameters<typeof handlePayoutJob>[0],
@@ -310,7 +344,7 @@ test('handlePayoutJob skips concurrent worker via CAS lease, refunds on unknown 
   assert.deepEqual(ledgerEvents, ['release']);
 
   redemptionRow = null;
-  statusResult = 'PENDING';
+  statusResult = { state: 'PENDING' };
   jobState.set(`REDEMPTION:${RED_ID}`, {
     status: 'QUEUED',
     attempts: 4,
@@ -335,7 +369,13 @@ test('handleReconcileSweep isolates per-item errors and completes remaining item
     if (where.id === RED_ID) throw new Error('boom');
     return origFindUnique({ where });
   });
-  statusResult = 'SUCCESSFUL';
+  statusResult = {
+    state: 'SUCCESSFUL',
+    reference: 'ref-1',
+    amount: 2000,
+    currency: 'UGX',
+    accountNumber: '256770000001',
+  };
 
   const res = makeRes();
   await handleReconcileSweep(
@@ -347,4 +387,65 @@ test('handleReconcileSweep isolates per-item errors and completes remaining item
   assert.equal(res.body?.errors, 1);
   assert.equal(res.body?.redemptionsChecked, 1);
   prismaMock.rewardRedemption.findUnique = origFindUnique;
+});
+
+test('handleReconcileSweep excludes DEAD_LETTER PayoutJobs before take:20 so fresh PENDING rows are never starved', async () => {
+  const deadIds = Array.from({ length: 22 }, (_, i) => `dead-red-${i}`);
+  prismaMock.payoutJob.findMany = mock.fn(async () => [
+    ...deadIds.map((targetId) => ({ kind: 'REDEMPTION', targetId })),
+    { kind: 'INSTANT_WINNER', targetId: 'dead-win-1' },
+  ]);
+  let capturedRedWhere: Record<string, unknown> | undefined;
+  let capturedWinWhere: Record<string, unknown> | undefined;
+  const origRedFindMany = prismaMock.rewardRedemption.findMany;
+  const origWinFindMany = prismaMock.instantRewardWinner.findMany;
+  prismaMock.rewardRedemption.findMany = mock.fn(async (args?: { where?: Record<string, unknown> }) => {
+    capturedRedWhere = args?.where;
+    return [{ id: RED_ID_2 }];
+  });
+  prismaMock.instantRewardWinner.findMany = mock.fn(async (args?: { where?: Record<string, unknown> }) => {
+    capturedWinWhere = args?.where;
+    return [];
+  });
+  statusResult = {
+    state: 'SUCCESSFUL',
+    reference: 'ref-1',
+    amount: 2000,
+    currency: 'UGX',
+    accountNumber: '256770000001',
+  };
+
+  const res = makeRes();
+  await handleReconcileSweep(
+    {} as Parameters<typeof handleReconcileSweep>[0],
+    res as unknown as Parameters<typeof handleReconcileSweep>[1],
+    () => {},
+  );
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual((capturedRedWhere?.id as { notIn?: string[] })?.notIn, deadIds);
+  assert.deepEqual((capturedWinWhere?.id as { notIn?: string[] })?.notIn, ['dead-win-1']);
+  assert.equal(res.body?.redemptionsChecked, 1);
+
+  prismaMock.payoutJob.findMany = mock.fn(async () => []);
+  prismaMock.rewardRedemption.findMany = origRedFindMany;
+  prismaMock.instantRewardWinner.findMany = origWinFindMany;
+});
+
+test('handlePayoutJob preserves detailed lastError on FAILED settlement', async () => {
+  statusResult = { state: 'FAILED', completeMessage: 'Recipient MoMo wallet locked' };
+  jobState.set(`REDEMPTION:${RED_ID}`, {
+    status: 'QUEUED',
+    attempts: 0,
+    maxAttempts: 5,
+    lastAttemptAt: null,
+    lastError: 'Recipient MoMo wallet locked',
+  });
+  const res = makeRes();
+  await handlePayoutJob(
+    { body: { kind: 'REDEMPTION', targetId: RED_ID } } as unknown as Parameters<typeof handlePayoutJob>[0],
+    res as unknown as Parameters<typeof handlePayoutJob>[1],
+    () => {},
+  );
+  assert.equal(res.body?.status, 'FAILED');
+  assert.equal(jobState.get(`REDEMPTION:${RED_ID}`)?.lastError, 'Recipient MoMo wallet locked');
 });

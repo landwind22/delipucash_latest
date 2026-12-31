@@ -149,15 +149,10 @@ function generateRedemptionKey(): string {
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface RedeemParams {
-  /** Points to redeem (universal canonical unit) */
   pointsToRedeem: number;
-  /** UGX cash value (derived from points via config rate) */
   cashValue: number;
-  /** Mobile money provider */
   provider: 'MTN' | 'AIRTEL';
-  /** Phone number for disbursement */
   phoneNumber: string;
-  /** Redemption type */
   type: 'CASH' | 'AIRTIME';
   /** Caller-supplied idempotency key for retry persistence */
   idempotencyKey?: string;
@@ -166,6 +161,8 @@ export interface RedeemParams {
 export interface RedeemResult {
   success: boolean;
   transactionRef?: string;
+  transferId?: string | null;
+  queued?: boolean;
   message?: string;
   pointsDeducted?: number;
   cashValue?: number;
@@ -233,7 +230,7 @@ export function useRedeem() {
           ? response.data
           : undefined) as Record<string, unknown> | undefined;
         const code = typeof payload?.error === 'string' ? payload.error : undefined;
-        if (code === 'IDEMPOTENCY_PREVIOUSLY_FAILED') {
+        if (code === 'IDEMPOTENCY_PREVIOUSLY_FAILED' || code === 'PAYMENT_FAILED') {
           idempotencyKeyRef.current = null;
         }
         throw new RedemptionApiError(extractErrorMessage(payload || response), {

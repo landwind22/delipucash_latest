@@ -40,6 +40,7 @@ test('buildOpenApiDocument emits valid OpenAPI 3.1.0 with security schemes, Zod 
     'playIntegrity',
     'appleAppAttest',
     'callbackHmac',
+    'flutterwaveWebhookHash',
     'qstashSignature',
     'cronBearer',
   ]) {
@@ -53,6 +54,7 @@ test('buildOpenApiDocument emits valid OpenAPI 3.1.0 with security schemes, Zod 
   for (const requiredPath of [
     '/api/auth/signin',
     '/api/payments/withdraw',
+    '/api/payments/webhooks/flutterwave',
     '/api/ledger/me',
     '/api/ledger/reconcile',
     '/api/attestation/challenge',

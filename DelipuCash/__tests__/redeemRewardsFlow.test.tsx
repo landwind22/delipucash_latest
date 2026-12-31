@@ -1,5 +1,7 @@
 import React from 'react';
 import { Alert, Modal, ScrollView, Text } from 'react-native';
+import { renderHook } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderWithProviders, screen, fireEvent, waitFor, act } from '@/test-utils';
 import {
   normalizeUgandaPhone,
@@ -96,10 +98,12 @@ describe('utils/ugandaPhone', () => {
     expect(valid.normalized?.canonical).toBe('256701234567');
   });
 
-  it('returns honest Mobile Money disclosure copy for AIRTIME', () => {
+  it('returns honest Mobile Money disclosure copy for AIRTIME via Flutterwave', () => {
     const copy = getPayoutDisclosureCopy('AIRTIME', 'MTN');
     expect(copy.shortDesc).toMatch(/MTN MoMo wallet/i);
+    expect(copy.shortDesc).toMatch(/Flutterwave/i);
     expect(copy.confirmNotice).toMatch(/\*165#/);
+    expect(copy.pendingSubtitle).toMatch(/Flutterwave/i);
   });
 });
 
@@ -247,6 +251,7 @@ describe('RedemptionModal pre-selection, phone normalization, and 412 OTP flow',
       })
       .mockResolvedValueOnce({
         success: true,
+        redemptionStatus: 'SUCCESSFUL',
         transactionRef: 'tx-after-otp',
       });
 
@@ -275,6 +280,35 @@ describe('RedemptionModal pre-selection, phone normalization, and 412 OTP flow',
     await waitFor(() => expect(rewardsApi.verifyPhoneCode).toHaveBeenCalledWith('256771234567', '123456'));
     await waitFor(() => expect(screen.getByText('Redemption Successful!')).toBeTruthy());
     expect(onRedeem).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders Payout Initiated (not Redemption Successful!) when Flutterwave status is PENDING', async () => {
+    const onRedeem = jest.fn().mockResolvedValue({
+      success: true,
+      redemptionStatus: 'PENDING',
+      transactionRef: 'tx-flw-pending',
+    });
+
+    renderWithProviders(
+      <RedemptionModal
+        visible
+        availableAmount={200}
+        initialType="CASH"
+        initialProvider="MTN"
+        initialPhone="0771234567"
+        onClose={jest.fn()}
+        onRedeem={onRedeem}
+      />,
+    );
+
+    fireEvent.press(screen.getByLabelText(/50 points/));
+    await waitFor(() => expect(screen.getByText('Review & Confirm')).toBeTruthy());
+    fireEvent.press(screen.getByText('Review & Confirm'));
+    fireEvent.press(screen.getByText('Confirm & Redeem'));
+
+    await waitFor(() => expect(screen.getByText('Payout Initiated')).toBeTruthy());
+    expect(screen.queryByText('Redemption Successful!')).toBeNull();
+    expect(screen.getByText(/Verifying via Flutterwave/i)).toBeTruthy();
   });
 
   it('shows verified-app guidance on 403 INTEGRITY_FAILED and allows back from quick-redeem CONFIRM to ENTER_DETAILS', async () => {
@@ -464,6 +498,7 @@ describe('WithdrawScreen UGX unit math, Airtime option, and 412 OTP retry', () =
     fireEvent.press(screen.getByText('Verify & Continue'));
 
     await waitFor(() => expect(screen.getByText('Withdrawal Initiated')).toBeTruthy());
+    expect(screen.getByText(/Verifying via Flutterwave/i)).toBeTruthy();
     expect(mutateMock).toHaveBeenCalledTimes(2);
     expect(mutateMock.mock.calls[0][0]).toMatchObject({
       type: 'AIRTIME',
@@ -494,5 +529,52 @@ describe('WithdrawScreen UGX unit math, Airtime option, and 412 OTP retry', () =
 
     fireEvent.press(screen.getByLabelText('Back to enter details'));
     expect(resetIdempotencyKey).toHaveBeenCalled();
+  });
+
+  it('clears idempotencyKey in useRedeem after 502 PAYMENT_FAILED so retry generates a new key', async () => {
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    (rewardsApi.redeem as jest.Mock)
+      .mockResolvedValueOnce({
+        success: false,
+        status: 502,
+        data: { error: 'PAYMENT_FAILED', message: 'Transfer rejected' },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        status: 202,
+        data: { success: true, status: 'PENDING', transactionRef: 'tx-2', cashValue: 2000, pointsDeducted: 50 },
+      });
+
+    const { result } = renderHook(() => redemptionHooks.useRedeem(), { wrapper });
+    await act(async () => {
+      await result.current
+        .mutateAsync({
+          pointsToRedeem: 50,
+          cashValue: 2000,
+          provider: 'MTN',
+          phoneNumber: '0771234567',
+          type: 'CASH',
+        })
+        .catch(() => {});
+    });
+    const firstKey = (rewardsApi.redeem as jest.Mock).mock.calls[0][0].idempotencyKey;
+    expect(result.current.idempotencyKeyRef.current).toBeNull();
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        pointsToRedeem: 50,
+        cashValue: 2000,
+        provider: 'MTN',
+        phoneNumber: '0771234567',
+        type: 'CASH',
+      });
+    });
+    const secondKey = (rewardsApi.redeem as jest.Mock).mock.calls[1][0].idempotencyKey;
+    expect(secondKey).not.toBe(firstKey);
+    client.clear();
   });
 });

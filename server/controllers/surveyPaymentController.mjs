@@ -244,6 +244,14 @@ export const getSubscriptionStatus = async (req, res) => {
 };
 
 export const initiatePayment = async (req, res) => {
+  if (process.env.ENABLE_DIRECT_MOMO_COLLECTIONS !== 'true') {
+    return res.status(403).json({
+      error: 'GOOGLE_PLAY_REQUIRED',
+      code: 'GOOGLE_PLAY_REQUIRED',
+      message: 'Subscriptions are processed via Google Play Billing.',
+    });
+  }
+
   const { phoneNumber, provider, planType, featureType: rawFeatureType } = req.body || {};
   const featureType = VALID_FEATURE_TYPES.includes(rawFeatureType) ? rawFeatureType : 'SURVEY';
   if (rawFeatureType && !VALID_FEATURE_TYPES.includes(rawFeatureType)) {
