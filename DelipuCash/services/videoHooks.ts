@@ -234,49 +234,59 @@ function restoreQueriesSnapshot(
 }
 
 /**
- * Build an updater for comment caches that is safe across BOTH shapes that share
- * the `comments(videoId)` key prefix (fuzzy-matched by setQueriesData):
+ * Build an updater for comment caches sharing the `comments(videoId)` key prefix:
  *  - flat / suspense: `{ comments: Comment[], pagination }`
- *  - infinite:        `{ pages: [{ comments: Comment[], nextPage }] }`
- *
- * Previously the optimistic updater assumed only the flat shape, which corrupted
- * the infinite cache (replacing `{ pages }` with a bogus `{ comments, pagination }`).
+ *  - infinite:        `{ pages: [{ comments: Comment[], pagination?, nextPage }] }`
  */
 export function makeCommentCacheUpdater(op: { add?: Comment; removeId?: string }) {
   return (old: any): any => {
     if (!old || typeof old !== 'object') return old;
 
-    // Infinite shape — add to the first page; remove from every page.
     if (Array.isArray(old.pages)) {
+      const didRemove = Boolean(
+        op.removeId &&
+          old.pages.some(
+            (page: any) =>
+              Array.isArray(page?.comments) &&
+              page.comments.some((c: Comment) => c.id === op.removeId),
+          ),
+      );
+      const delta = op.add ? 1 : didRemove ? -1 : 0;
       return {
         ...old,
         pages: old.pages.map((page: any, idx: number) => {
           if (!Array.isArray(page?.comments)) return page;
-          if (op.add) {
-            return idx === 0 ? { ...page, comments: [op.add, ...page.comments] } : page;
-          }
-          if (op.removeId) {
-            return { ...page, comments: page.comments.filter((c: Comment) => c.id !== op.removeId) };
-          }
-          return page;
+          const comments = op.add
+            ? idx === 0
+              ? [op.add, ...page.comments]
+              : page.comments
+            : op.removeId
+              ? page.comments.filter((c: Comment) => c.id !== op.removeId)
+              : page.comments;
+          const pagination =
+            delta !== 0 && page.pagination
+              ? { ...page.pagination, total: Math.max(0, (page.pagination.total || 0) + delta) }
+              : page.pagination;
+          return { ...page, comments, pagination };
         }),
       };
     }
 
-    // Flat / suspense shape — { comments, pagination }
     if (Array.isArray(old.comments)) {
       const comments = op.add
         ? [op.add, ...old.comments]
         : op.removeId
           ? old.comments.filter((c: Comment) => c.id !== op.removeId)
           : old.comments;
-      const delta = op.add ? 1 : op.removeId ? -1 : 0;
+      const didRemove = Boolean(op.removeId && comments.length !== old.comments.length);
+      const delta = op.add ? 1 : didRemove ? -1 : 0;
       return {
         ...old,
         comments,
-        pagination: old.pagination
-          ? { ...old.pagination, total: Math.max(0, (old.pagination.total || 0) + delta) }
-          : old.pagination,
+        pagination:
+          delta !== 0 && old.pagination
+            ? { ...old.pagination, total: Math.max(0, (old.pagination.total || 0) + delta) }
+            : old.pagination,
       };
     }
 

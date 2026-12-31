@@ -44,7 +44,7 @@ import {
   BOTTOM_INFO_CLEARANCE,
   SEEK_HIT_AREA_HEIGHT,
 } from './sideActionsLayout';
-import { YouTubeFeedPlayer, type YouTubeFeedPlayerHandle } from './YouTubeFeedPlayer';
+import { YouTubeFeedPlayer, isPermanentYouTubeError, type YouTubeFeedPlayerHandle } from './YouTubeFeedPlayer';
 import { extractYouTubeVideoId, getYouTubeWatchUrl } from '@/utils/youtube-utils';
 import { useReducedMotion } from '@/utils/accessibility';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -92,8 +92,9 @@ import { recordView } from '@/services/viewTracker';
 
 const DOUBLE_TAP_DELAY = 300;
 const LONG_PRESS_DURATION = 500;
-const SEEK_AMOUNT = 10; // seconds
+const SEEK_AMOUNT = 10;
 const CONTROLS_HIDE_DELAY = 3000;
+const YOUTUBE_RETRY_DELAYS_MS = [1000, 2500] as const;
 // Neutral near-black placeholder while a thumbnail streams in (matches the
 // feed's black letterbox). Per-video blurhashes need an upload-pipeline field.
 const THUMBNAIL_BLURHASH = 'L00000fQfQfQfQfQfQfQfQfQfQfQ';
@@ -127,9 +128,8 @@ export interface VideoFeedItemProps {
   onShare: (video: Video) => void;
   /** Bookmark handler - receives video object */
   onBookmark: (video: Video) => void;
-  /** Follow handler - receives creator ID */
   onFollow?: (creatorId: string) => void;
-  /** Expand to full player handler - receives video object */
+  onCreatorPress?: (creatorId: string, creatorName?: string) => void;
   onExpand: (video: Video) => void;
   /** Video end handler - receives video object */
   onVideoEnd?: (video: Video) => void;
@@ -935,6 +935,7 @@ function VideoFeedItemComponent({
   onShare,
   onBookmark,
   onFollow,
+  onCreatorPress,
   onExpand,
   onVideoEnd,
   screenReaderEnabled = false,
@@ -997,9 +998,19 @@ function VideoFeedItemComponent({
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const thumbnailFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seekHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const youtubeRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const youtubeAutoRetryCountRef = useRef(0);
+  const needsYouTubeRecoveryRef = useRef(false);
   const accumulatedSeekRef = useRef(0);
   const isMountedRef = useRef(true);
   const isScrubbingRef = useRef(false);
+
+  const clearYouTubeRetryTimer = useCallback(() => {
+    if (youtubeRetryTimerRef.current) {
+      clearTimeout(youtubeRetryTimerRef.current);
+      youtubeRetryTimerRef.current = null;
+    }
+  }, []);
 
   const telemetryRef = useRef({
     impressionSent: false,
@@ -1061,6 +1072,7 @@ function VideoFeedItemComponent({
         clearTimeout(seekHideTimerRef.current);
         seekHideTimerRef.current = null;
       }
+      clearYouTubeRetryTimer();
       timeouts.forEach((id) => clearTimeout(id));
       timeouts.clear();
       cancelAnimation(scale);
@@ -1069,7 +1081,7 @@ function VideoFeedItemComponent({
       cancelAnimation(bookmarkScale);
       cancelAnimation(playButtonScale);
     };
-  }, [scale, thumbnailOpacity, likeScale, bookmarkScale, playButtonScale]);
+  }, [scale, thumbnailOpacity, likeScale, bookmarkScale, playButtonScale, clearYouTubeRetryTimer]);
 
   const prevVideoKeyRef = useRef(`${video.id}|${videoSource ?? ''}`);
   useEffect(() => {
@@ -1080,6 +1092,9 @@ function VideoFeedItemComponent({
     userPausedRef.current = false;
     resumeTimeRef.current = 0;
     accumulatedSeekRef.current = 0;
+    clearYouTubeRetryTimer();
+    youtubeAutoRetryCountRef.current = 0;
+    needsYouTubeRecoveryRef.current = false;
     if (seekHideTimerRef.current) {
       clearTimeout(seekHideTimerRef.current);
       seekHideTimerRef.current = null;
@@ -1095,7 +1110,7 @@ function VideoFeedItemComponent({
     setHasError(false);
     setIsBuffering(false);
     thumbnailOpacity.value = 1;
-  }, [video.id, videoSource, video.duration, video.thumbnail, thumbnailOpacity]);
+  }, [video.id, videoSource, video.duration, video.thumbnail, thumbnailOpacity, clearYouTubeRetryTimer]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1152,6 +1167,16 @@ function VideoFeedItemComponent({
       t.lastProgressPct = 0;
 
       if (isYouTube) {
+        if (needsYouTubeRecoveryRef.current) {
+          needsYouTubeRecoveryRef.current = false;
+          youtubeAutoRetryCountRef.current = 0;
+          clearYouTubeRetryTimer();
+          setHasError(false);
+          if (!isDataSaver && !userPausedRef.current) {
+            setIsBuffering(true);
+          }
+          return;
+        }
         if (!isDataSaver && !userPausedRef.current) {
           setIsBuffering(true);
           youtubePlayerRef.current?.play();
@@ -1190,6 +1215,7 @@ function VideoFeedItemComponent({
       }
 
       if (isYouTube) {
+        clearYouTubeRetryTimer();
         youtubePlayerRef.current?.pause();
         setIsBuffering(false);
         setYoutubeUserRequestedPlay(false);
@@ -1199,7 +1225,7 @@ function VideoFeedItemComponent({
       setIsPlaying(false);
       thumbnailOpacity.value = reducedMotion ? 1 : withTiming(1, { duration: 200 });
     }
-  }, [isActive, videoSource, isYouTube, video.id, reducedMotion, thumbnailOpacity, setPlayerStatus, isDataSaver]);
+  }, [isActive, videoSource, isYouTube, video.id, reducedMotion, thumbnailOpacity, setPlayerStatus, isDataSaver, clearYouTubeRetryTimer]);
 
   useEffect(() => {
     if (isYouTube) {
@@ -1435,6 +1461,9 @@ function VideoFeedItemComponent({
 
   const handleYouTubeReady = useCallback((ytDuration: number) => {
     if (!isMountedRef.current) return;
+    clearYouTubeRetryTimer();
+    youtubeAutoRetryCountRef.current = 0;
+    needsYouTubeRecoveryRef.current = false;
     setIsBuffering(false);
     setHasError(false);
     if (ytDuration > 0) setDuration(ytDuration);
@@ -1451,18 +1480,21 @@ function VideoFeedItemComponent({
     } else {
       youtubePlayerRef.current?.pause();
     }
-  }, [isDataSaver, isMuted, markPreloaded, reducedMotion, thumbnailOpacity, video.id, youtubeUserRequestedPlay]);
+  }, [isDataSaver, isMuted, markPreloaded, reducedMotion, thumbnailOpacity, video.id, youtubeUserRequestedPlay, clearYouTubeRetryTimer]);
 
   const handleYouTubePlayingChange = useCallback((playing: boolean) => {
     if (!isMountedRef.current) return;
     setIsPlaying(playing);
     if (playing) {
+      clearYouTubeRetryTimer();
+      youtubeAutoRetryCountRef.current = 0;
+      needsYouTubeRecoveryRef.current = false;
       setIsBuffering(false);
       setHasError(false);
       setPlayerStatus('playing');
       thumbnailOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 250 });
     }
-  }, [reducedMotion, setPlayerStatus, thumbnailOpacity]);
+  }, [reducedMotion, setPlayerStatus, thumbnailOpacity, clearYouTubeRetryTimer]);
 
   const handleYouTubeBufferingChange = useCallback((buffering: boolean) => {
     if (!isMountedRef.current) return;
@@ -1479,14 +1511,47 @@ function VideoFeedItemComponent({
     onVideoEnd?.(video);
   }, [onVideoEnd, recordPlaybackProgress, video]);
 
-  const handleYouTubeError = useCallback(() => {
+  const handleYouTubeError = useCallback((code?: number) => {
     if (!isMountedRef.current) return;
     resumeTimeRef.current = currentTimeRef.current;
+    const isPermanent = isPermanentYouTubeError(code);
+    if (!isPermanent && !isActiveRef.current) {
+      needsYouTubeRecoveryRef.current = true;
+      setIsBuffering(false);
+      setIsPlaying(false);
+      return;
+    }
+    if (!isPermanent && youtubeAutoRetryCountRef.current < YOUTUBE_RETRY_DELAYS_MS.length) {
+      const delay = YOUTUBE_RETRY_DELAYS_MS[youtubeAutoRetryCountRef.current];
+      youtubeAutoRetryCountRef.current += 1;
+      setHasError(false);
+      setIsPlaying(false);
+      setIsBuffering(true);
+      clearYouTubeRetryTimer();
+      youtubeRetryTimerRef.current = setTimeout(() => {
+        youtubeRetryTimerRef.current = null;
+        if (!isMountedRef.current) return;
+        if (!isActiveRef.current || userPausedRef.current) {
+          needsYouTubeRecoveryRef.current = true;
+          setIsBuffering(false);
+          return;
+        }
+        if (isDataSaver) {
+          needsYouTubeRecoveryRef.current = true;
+          setIsBuffering(false);
+          setHasError(true);
+          return;
+        }
+        youtubePlayerRef.current?.reload();
+      }, delay);
+      return;
+    }
+    clearYouTubeRetryTimer();
     setIsBuffering(false);
     setIsPlaying(false);
     setHasError(true);
     markPreloadFailed(video.id);
-  }, [markPreloadFailed, video.id]);
+  }, [markPreloadFailed, video.id, clearYouTubeRetryTimer, isDataSaver]);
 
   const handleLongPress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
@@ -1498,14 +1563,15 @@ function VideoFeedItemComponent({
     toggleMute();
   }, [toggleMute]);
 
-  const handleCreatorProfile = useCallback((_creatorId: string) => {
+  const handleCreatorProfile = useCallback((creatorId: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    // Profile route placeholder — wire when creator profile screen exists
-  }, []);
+    onCreatorPress?.(creatorId, video.user?.firstName || video.user?.lastName || undefined);
+  }, [onCreatorPress, video.user?.firstName, video.user?.lastName]);
 
-  const creatorDisplayName = video.user?.firstName
-    ? `@${video.user.firstName.toLowerCase()}`
-    : 'creator';
+  const creatorDisplayName =
+    video.user?.firstName || video.user?.lastName
+      ? `@${(video.user?.firstName || video.user?.lastName || '').toLowerCase()}`
+      : 'creator';
 
   const handleCreatorFollow = useCallback((cid: string) => {
     followMutation.mutate(cid);
@@ -1729,6 +1795,10 @@ function VideoFeedItemComponent({
                   accessibilityRole="button"
                   accessibilityLabel="Retry loading video"
                   onPress={async () => {
+                    clearYouTubeRetryTimer();
+                    youtubeAutoRetryCountRef.current = 0;
+                    needsYouTubeRecoveryRef.current = false;
+                    userPausedRef.current = false;
                     setHasError(false);
                     setIsBuffering(true);
                     if (isYouTube) {
@@ -1815,23 +1885,29 @@ function VideoFeedItemComponent({
             </View>
           )}
 
-          <View style={[styles.sideActions, sideActionsLayout]}>
+          <View
+            style={[
+              styles.sideActions,
+              { bottom: sideActionsLayout.bottom, gap: sideActionsLayout.gap },
+            ]}
+          >
             {!video.isSponsored && video.userId && (
               <CreatorAvatarButton
                 creatorId={video.userId}
-                creatorName={video.user?.firstName || undefined}
+                creatorName={video.user?.firstName || video.user?.lastName || undefined}
                 avatarUrl={video.user?.avatar || undefined}
                 isFollowing={creatorIsFollowing}
                 isFollowLoading={isFollowLoading}
                 onFollow={handleCreatorFollow}
                 onUnfollow={handleCreatorUnfollow}
                 onProfilePress={handleCreatorProfile}
+                compact={sideActionsLayout.compact}
               />
             )}
 
             <Pressable
               onPress={handleToggleMute}
-              style={styles.actionButton}
+              style={[styles.actionButton, sideActionsLayout.compact && styles.actionButtonCompact]}
               accessibilityRole="button"
               accessibilityLabel={isMuted ? 'Unmute video' : 'Mute video'}
               accessibilityState={{ selected: isMuted }}
@@ -1858,7 +1934,7 @@ function VideoFeedItemComponent({
                       );
                     }
                   }}
-                  style={styles.actionButton}
+                  style={[styles.actionButton, sideActionsLayout.compact && styles.actionButtonCompact]}
                   accessibilityRole="button"
                   accessibilityLabel={`${isLiked ? 'Unlike' : 'Like'} video. ${formatViews(video.likes || 0)} likes`}
                   accessibilityState={{ selected: isLiked }}
@@ -1881,7 +1957,7 @@ function VideoFeedItemComponent({
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
                     onComment(video);
                   }}
-                  style={styles.actionButton}
+                  style={[styles.actionButton, sideActionsLayout.compact && styles.actionButtonCompact]}
                   accessibilityRole="button"
                   accessibilityLabel={`Comment on video. ${formatViews(video.commentsCount || 0)} comments`}
                 >
@@ -1902,7 +1978,7 @@ function VideoFeedItemComponent({
                       );
                     }
                   }}
-                  style={styles.actionButton}
+                  style={[styles.actionButton, sideActionsLayout.compact && styles.actionButtonCompact]}
                   accessibilityRole="button"
                   accessibilityLabel={isBookmarked ? 'Remove bookmark' : 'Bookmark video'}
                   accessibilityState={{ selected: isBookmarked }}
@@ -1922,7 +1998,7 @@ function VideoFeedItemComponent({
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
                     onShare(video);
                   }}
-                  style={styles.actionButton}
+                  style={[styles.actionButton, sideActionsLayout.compact && styles.actionButtonCompact]}
                   accessibilityRole="button"
                   accessibilityLabel="Share video"
                 >
@@ -1935,7 +2011,7 @@ function VideoFeedItemComponent({
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                     onExpand(video);
                   }}
-                  style={styles.actionButton}
+                  style={[styles.actionButton, sideActionsLayout.compact && styles.actionButtonCompact]}
                   accessibilityRole="button"
                   accessibilityLabel="More options"
                 >
@@ -2188,10 +2264,15 @@ const styles = StyleSheet.create({
   actionButton: {
     alignItems: 'center',
     gap: 3,
-    minWidth: 44,
-    minHeight: 44,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
     justifyContent: 'center',
     backgroundColor: 'rgba(0, 0, 0, 0.01)',
+  },
+  actionButtonCompact: {
+    minWidth: 44,
+    minHeight: 44,
+    gap: 1,
   },
   actionCount: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,

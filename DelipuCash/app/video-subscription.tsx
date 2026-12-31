@@ -64,7 +64,7 @@ export default function VideoSubscriptionScreen() {
       }
     };
   }, []);
-  const { isPremium, isLoading: premiumLoading, source, remainingDays } = useVideoPremium();
+  const { isPremium, isLoading: premiumLoading } = useVideoPremium();
 
   useEffect(() => {
     if (!premiumLoading && !isPremium && !hasAutoExpandedRef.current) {
@@ -117,9 +117,7 @@ export default function VideoSubscriptionScreen() {
           </Text>
           <Text style={[styles.heroSubtitle, { color: colors.textSecondary }]}>
             {isPremium
-              ? source === 'ADMIN'
-                ? 'Premium access included with your admin role'
-                : `${remainingDays} ${remainingDays === 1 ? 'day' : 'days'} remaining on your subscription`
+              ? 'Full creator limits unlocked: 500 MB uploads, 2-hour livestreams, and 30-minute recordings.'
               : 'Upload larger videos, livestream longer, and record extended content'}
           </Text>
         </View>

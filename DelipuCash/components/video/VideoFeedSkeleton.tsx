@@ -17,7 +17,11 @@ import {
 } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
 import { SkeletonGroup } from '@/components/ui/Skeleton';
-import { computeSideActionsLayout, BOTTOM_INFO_CLEARANCE } from './sideActionsLayout';
+import {
+  computeSideActionsLayout,
+  BOTTOM_INFO_CLEARANCE,
+  DEFAULT_ACTION_COUNT,
+} from './sideActionsLayout';
 
 const SHIMMER_DURATION = 1200;
 
@@ -90,7 +94,12 @@ const SkeletonItem = memo(({
   const { width: screenWidth } = useWindowDimensions();
   const resolvedWidth = itemWidth ?? screenWidth;
   const bgColor = withAlpha(DARK_COLORS.skeleton, 0.9);
-  const sideActionsLayout = computeSideActionsLayout(itemHeight, bottomInset, true);
+  const sideActionsLayout = computeSideActionsLayout(
+    itemHeight,
+    bottomInset,
+    true,
+    DEFAULT_ACTION_COUNT,
+  );
 
   return (
     <View
@@ -110,22 +119,30 @@ const SkeletonItem = memo(({
         pointerEvents="none"
       />
 
-      {/* Center play button skeleton */}
       <View style={styles.centerPlayButton}>
         <View style={[styles.playButtonBg, { backgroundColor: bgColor }]} />
       </View>
 
-      {/* Mute button skeleton */}
       <View style={styles.muteButton}>
         <View style={[styles.iconButton, { backgroundColor: bgColor }]} />
       </View>
 
-      {/* Side actions skeleton — matches loaded creator-bearing column geometry */}
-      <View style={[styles.sideActions, sideActionsLayout]}>
-        <View style={[styles.sideAvatar, { backgroundColor: bgColor }]} />
-        {[1, 2, 3, 4, 5].map((i) => (
-          <View key={i} style={styles.actionButton}>
-            <View style={[styles.actionIcon, { backgroundColor: i === 5 ? withAlpha('#FFD700', 0.2) : bgColor }]} />
+      <View
+        style={[
+          styles.sideActions,
+          { bottom: sideActionsLayout.bottom, gap: sideActionsLayout.gap },
+        ]}
+      >
+        <View
+          style={[
+            styles.sideAvatar,
+            sideActionsLayout.compact && styles.sideAvatarCompact,
+            { backgroundColor: bgColor },
+          ]}
+        />
+        {Array.from({ length: DEFAULT_ACTION_COUNT }, (_, idx) => idx + 1).map((i) => (
+          <View key={i} style={styles.actionButton} testID={`video-skeleton-action-${i}`}>
+            <View style={[styles.actionIcon, { backgroundColor: bgColor }]} />
             <View style={[styles.actionLabel, { backgroundColor: bgColor }]} />
           </View>
         ))}
@@ -235,6 +252,9 @@ const styles = StyleSheet.create({
     height: 50,
     borderRadius: 25,
     marginBottom: 16,
+  },
+  sideAvatarCompact: {
+    marginBottom: 8,
   },
   actionButton: {
     alignItems: 'center',

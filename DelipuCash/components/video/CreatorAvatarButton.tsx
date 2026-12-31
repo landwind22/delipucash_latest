@@ -37,10 +37,10 @@ import { useReducedMotion } from '@/utils/accessibility';
 import { TYPOGRAPHY } from '@/utils/theme';
 import { useAuthStore } from '@/utils/auth/store';
 import { router } from 'expo-router';
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import {
+  COMPACT_CREATOR_AVATAR_SLOT_HEIGHT,
+  CREATOR_AVATAR_SLOT_HEIGHT,
+} from './sideActionsLayout';
 
 export interface CreatorAvatarButtonProps {
   creatorId: string;
@@ -54,8 +54,8 @@ export interface CreatorAvatarButtonProps {
   onFollow: (creatorId: string) => void;
   /** Unfollow callback — parent handles mutation + toast */
   onUnfollow: (creatorId: string) => void;
-  /** Navigate to creator profile */
   onProfilePress?: (creatorId: string) => void;
+  compact?: boolean;
   testID?: string;
 }
 
@@ -83,6 +83,7 @@ function CreatorAvatarButtonComponent({
   onFollow,
   onUnfollow,
   onProfilePress,
+  compact = false,
   testID,
 }: CreatorAvatarButtonProps): React.ReactElement {
   const isAuthenticated = useAuthStore((s) => !!s.auth?.token);
@@ -214,19 +215,24 @@ function CreatorAvatarButtonComponent({
   }, [creatorId, onProfilePress, reducedMotion, avatarScale]);
 
   return (
-    <View style={styles.container} testID={testID}>
+    <View style={[styles.container, compact && styles.containerCompact]} testID={testID}>
       <Pressable
+        style={styles.avatarPressable}
         onPress={handleAvatarPress}
         onLongPress={handleLongPress}
         delayLongPress={500}
         accessibilityRole="button"
-        accessibilityLabel={`View @${creatorName || 'creator'}'s profile`}
+        accessibilityLabel={
+          onProfilePress
+            ? `View videos by @${creatorName || 'creator'}`
+            : `Creator @${creatorName || 'creator'}`
+        }
         accessibilityHint={isFollowing ? 'Long press to unfollow' : undefined}
       >
         <Animated.View style={[styles.avatarOuter, avatarAnimatedStyle]}>
           {showFallback ? (
             <View style={styles.avatarFallback}>
-              <Text style={styles.initialText}>{initial}</Text>
+              <Text maxFontSizeMultiplier={1.2} style={styles.initialText}>{initial}</Text>
             </View>
           ) : (
             <Image
@@ -248,9 +254,10 @@ function CreatorAvatarButtonComponent({
           entering={reducedMotion ? undefined : FadeIn.springify().damping(12)}
         >
           <Pressable
+            style={[styles.badgePressable, compact && styles.badgePressableCompact]}
             onPress={handleFollowPress}
             disabled={isFollowLoading}
-            hitSlop={14}
+            hitSlop={{ top: 0, bottom: 0, left: 8, right: 8 }}
             accessibilityRole="button"
             accessibilityLabel={`Follow ${creatorName || 'creator'}`}
           >
@@ -264,16 +271,19 @@ function CreatorAvatarButtonComponent({
   );
 }
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   container: {
     width: AVATAR_OUTER,
-    height: AVATAR_OUTER + BADGE_SIZE / 2 + 2,
+    height: CREATOR_AVATAR_SLOT_HEIGHT,
     alignItems: 'center',
-    marginBottom: 4,
+    marginBottom: 0,
+  },
+  containerCompact: {
+    height: COMPACT_CREATOR_AVATAR_SLOT_HEIGHT,
+    marginBottom: 0,
+  },
+  avatarPressable: {
+    backgroundColor: 'rgba(0, 0, 0, 0.01)',
   },
   avatarOuter: {
     width: AVATAR_OUTER,
@@ -306,6 +316,16 @@ const styles = StyleSheet.create({
     bottom: 0,
     alignSelf: 'center',
   },
+  badgePressable: {
+    minWidth: 32,
+    minHeight: 28,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.01)',
+  },
+  badgePressableCompact: {
+    minHeight: 24,
+  },
   badge: {
     width: BADGE_SIZE,
     height: BADGE_SIZE,
@@ -321,10 +341,6 @@ const styles = StyleSheet.create({
   },
 });
 
-// ============================================================================
-// EXPORT
-// ============================================================================
-
 function areEqual(
   prev: CreatorAvatarButtonProps,
   next: CreatorAvatarButtonProps,
@@ -334,7 +350,8 @@ function areEqual(
     prev.avatarUrl === next.avatarUrl &&
     prev.creatorName === next.creatorName &&
     prev.isFollowing === next.isFollowing &&
-    prev.isFollowLoading === next.isFollowLoading
+    prev.isFollowLoading === next.isFollowLoading &&
+    prev.compact === next.compact
   );
 }
 
