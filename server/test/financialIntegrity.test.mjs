@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 const CALLBACK_SECRET = 'test-callback-hmac-secret-123456';
 process.env.CALLBACK_SECRET = CALLBACK_SECRET;
+process.env.FLW_SECRET_KEY = 'FLWSECK_TEST-integrity-key';
 
 let axiosGetImpl = async () => ({ data: { status: 'SUCCESSFUL' } });
 let axiosPostImpl = async () => ({ data: {} });
@@ -58,7 +59,11 @@ mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } }
 mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
 mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
 mock.module('../lib/ledger.ts', {
-  exports: { recordPointsCredit: async () => ({ id: 'ltx-1', idempotencyKey: 'k', replayed: false }) },
+  exports: {
+    recordPointsCredit: async () => ({ id: 'ltx-1', idempotencyKey: 'k', replayed: false }),
+    recordWithdrawalSettlement: async () => ({ id: 'ltx-settle', idempotencyKey: 'k', replayed: false }),
+    recordWithdrawalRelease: async () => ({ id: 'ltx-release', idempotencyKey: 'k', replayed: false }),
+  },
 });
 mock.module('../lib/mtnConfig.mjs', {
   exports: {
@@ -107,7 +112,7 @@ mock.module('../lib/subscriptionConfig.mjs', {
 const {
   verifyCallbackSignature,
   handleCallback,
-  processMtnPayment,
+  processFlutterwaveDisbursement,
   initiateDisbursement,
 } = await import('../controllers/paymentController.mjs');
 const { submitRewardQuestionAnswer } = await import('../controllers/rewardQuestionController.mjs');
@@ -190,12 +195,31 @@ test('handleCallback ignores body.provider (uses existing.provider) and returns 
   assert.ok(calledUrls[0].startsWith('https://mtn.test/collection/'));
 });
 
-test('instant reward winner is NOT double-credited points and checks disbursement status before transfer', async () => {
+test('instant reward winner is NOT double-credited points and checks Flutterwave transfer status before POST', async () => {
   const rqId = '22222222-2222-4222-8222-222222222222';
   const axiosUrls = [];
-  axiosGetImpl = async (url) => {
+  axiosGetImpl = async (url, config) => {
     axiosUrls.push(`GET ${url}`);
-    return { data: { status: 'SUCCESSFUL' } };
+    if (String(url).includes('/transfers/') && !String(url).endsWith('/transfers')) {
+      return {
+        data: {
+          data: {
+            id: 777,
+            reference: 'ref-win-existing',
+            amount: 1000,
+            currency: 'UGX',
+            account_number: '256770000001',
+            status: 'SUCCESSFUL',
+          },
+        },
+      };
+    }
+    const ref = config?.params?.reference;
+    return {
+      data: {
+        data: [{ id: 777, reference: ref, amount: 1000, currency: 'UGX', status: 'SUCCESSFUL' }],
+      },
+    };
   };
   axiosPostImpl = async (url) => {
     axiosUrls.push(`POST ${url}`);
@@ -218,10 +242,15 @@ test('instant reward winner is NOT double-credited points and checks disbursemen
   }));
 
   let winnerLookups = 0;
+  prismaMock.instantRewardWinner.create = mock.fn(async (args) => ({
+    id: 'win-1',
+    ...args.data,
+    paymentReference: 'ref-win-existing',
+  }));
   prismaMock.instantRewardWinner.findUnique = mock.fn(async () => {
     winnerLookups += 1;
-    if (winnerLookups === 1) return null; // duplicate check
-    return { id: 'win-1', paymentStatus: 'SUCCESSFUL', paymentReference: 'ref-1' };
+    if (winnerLookups === 1) return null;
+    return { id: 'win-1', paymentStatus: 'SUCCESSFUL', paymentReference: 'ref-win-existing' };
   });
 
   const res = makeRes();
@@ -234,10 +263,8 @@ test('instant reward winner is NOT double-credited points and checks disbursemen
   assert.equal(res.body.isWinner, true);
   assert.equal(res.body.pointsAwarded, 0);
   assert.equal(res.body.rewardEarned, 1000);
-  // Instant winner must NOT get redeemable points credited
   assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
-  // Must check DISBURSEMENT status endpoint first; already SUCCESSFUL → no POST transfer!
-  assert.ok(axiosUrls.some((u) => u.startsWith('GET https://mtn.test/disbursement/v1_0/transfer/')));
+  assert.ok(axiosUrls.some((u) => u.startsWith('GET https://api.flutterwave.com/v3/transfers')));
   assert.equal(axiosUrls.some((u) => u.startsWith('POST ')), false);
 });
 
@@ -270,30 +297,36 @@ test('configController enforces upper bounds, rejects booleans, and enforces 500
   }
 });
 
-test('processMtnPayment returns pending=true on post-dispatch timeout (prevents double-spend refund)', async () => {
+test('processFlutterwaveDisbursement returns pending=true on post-dispatch timeout (prevents double-spend refund)', async () => {
   axiosPostImpl = async () => {
     const err = new Error('timeout of 20000ms exceeded');
     err.code = 'ECONNABORTED';
     throw err;
   };
-  const result = await processMtnPayment({
+  const result = await processFlutterwaveDisbursement({
     amount: 1000,
     phoneNumber: '0770000001',
+    provider: 'MTN',
     userId: 'u-1',
     reason: 'reward',
     referenceId: '55555555-5555-4555-8555-555555555555',
   });
   assert.equal(result.success, false);
   assert.equal(result.pending, true);
+  assert.equal(result.definiteFailure, false);
   assert.equal(result.reference, '55555555-5555-4555-8555-555555555555');
 });
 
-test('processInstantRewardPayment stays PENDING without POST transfer when status check is PENDING, and proceeds on 404 NOT_FOUND', async () => {
+test('processInstantRewardPayment stays PENDING without POST transfer when status check is PENDING, and proceeds on empty lookup', async () => {
   const rqId = '22222222-2222-4222-8222-222222222223';
   const axiosUrls = [];
-  axiosGetImpl = async (url) => {
+  axiosGetImpl = async (url, config) => {
     axiosUrls.push(`GET ${url}`);
-    return { data: { status: 'PENDING' } };
+    return {
+      data: {
+        data: [{ id: 888, reference: config?.params?.reference, amount: 1000, currency: 'UGX', status: 'PENDING' }],
+      },
+    };
   };
   axiosPostImpl = async (url) => {
     axiosUrls.push(`POST ${url}`);
@@ -313,6 +346,7 @@ test('processInstantRewardPayment stays PENDING without POST transfer when statu
     rewardAmount: 1000,
     expiryTime: null,
   }));
+  prismaMock.instantRewardWinner.create = mock.fn(async (args) => ({ id: 'win-1', ...args.data }));
   let lookups = 0;
   prismaMock.instantRewardWinner.findUnique = mock.fn(async () => {
     lookups += 1;
@@ -329,27 +363,25 @@ test('processInstantRewardPayment stays PENDING without POST transfer when statu
   assert.equal(resPending.body.paymentStatus, 'PENDING');
   assert.equal(axiosUrls.some((u) => u.startsWith('POST ')), false);
 
-  const axiosUrls404 = [];
+  const axiosUrlsNotFound = [];
   axiosGetImpl = async (url) => {
-    axiosUrls404.push(`GET ${url}`);
-    const err = new Error('not found');
-    err.response = { status: 404 };
-    throw err;
+    axiosUrlsNotFound.push(`GET ${url}`);
+    return { data: { data: [] } };
   };
   axiosPostImpl = async (url) => {
-    axiosUrls404.push(`POST ${url}`);
+    axiosUrlsNotFound.push(`POST ${url}`);
     const err = new Error('timeout');
     err.code = 'ECONNABORTED';
     throw err;
   };
   lookups = 0;
-  const res404 = makeRes();
+  const resNotFound = makeRes();
   await submitRewardQuestionAnswer(
     { params: { id: rqId }, body: { selectedAnswer: 'A' }, user: { id: 'u-win' } },
-    res404,
+    resNotFound,
   );
-  assert.equal(res404.statusCode, 200);
-  assert.equal(axiosUrls404.some((u) => u.startsWith('POST https://mtn.test/disbursement/v1_0/transfer')), true);
+  assert.equal(resNotFound.statusCode, 200);
+  assert.equal(axiosUrlsNotFound.some((u) => u.startsWith('POST https://api.flutterwave.com/v3/transfers')), true);
 });
 
 test('initiateDisbursement rejects non-UUID X-Idempotency-Key with 400', async () => {

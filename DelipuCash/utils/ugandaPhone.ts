@@ -113,6 +113,7 @@ export interface PayoutDisclosureCopy {
   receiptLabel: string;
   confirmNotice: string;
   processingText: string;
+  pendingSubtitle: string;
   successSubtitle: string;
   ussdTip?: string;
 }
@@ -127,21 +128,23 @@ export function getPayoutDisclosureCopy(
   if (type === 'AIRTIME') {
     return {
       title: 'Airtime',
-      shortDesc: `Sent to your ${providerName} wallet for instant airtime purchase`,
+      shortDesc: `Sent via Flutterwave to your ${providerName} wallet for instant airtime purchase`,
       receiptLabel: 'Airtime (via Mobile Money)',
-      confirmNotice: `Disbursed as UGX to your ${providerName} wallet so you can buy airtime immediately via ${ussd}.`,
-      processingText: `Sending UGX for airtime to your ${providerName} wallet`,
-      successSubtitle: `Sent to your ${providerName} wallet — buy airtime via ${ussd}`,
+      confirmNotice: `Disbursed via Flutterwave as UGX to your ${providerName} wallet so you can buy airtime immediately via ${ussd}.`,
+      processingText: `Initiating Flutterwave transfer to your ${providerName} wallet`,
+      pendingSubtitle: `Verifying via Flutterwave — we'll notify you once delivered to your ${providerName} wallet (${ussd})`,
+      successSubtitle: `Delivered via Flutterwave to your ${providerName} wallet — buy airtime via ${ussd}`,
       ussdTip: ussd,
     };
   }
 
   return {
     title: 'Mobile Money',
-    shortDesc: `Instant payout to ${providerName}`,
+    shortDesc: `Sent to ${providerName} via Flutterwave`,
     receiptLabel: 'Mobile Money',
-    confirmNotice: `Sent directly to your ${providerName} account. Your transaction is encrypted and secure.`,
-    processingText: `Sending money to your ${providerName} number`,
-    successSubtitle: `Sent to ${providerName}`,
+    confirmNotice: `Processed securely via Flutterwave to your ${providerName} account. Funds are committed after transfer confirmation.`,
+    processingText: `Initiating Flutterwave transfer to your ${providerName} number`,
+    pendingSubtitle: `Verifying via Flutterwave — we'll notify you once delivered to ${providerName}`,
+    successSubtitle: `Delivered to ${providerName} via Flutterwave`,
   };
 }

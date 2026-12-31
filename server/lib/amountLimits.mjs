@@ -1,6 +1,16 @@
-import { isSandbox } from './mtnConfig.mjs';
+import { isSandbox as isMtnSandbox } from './mtnConfig.mjs';
+
+function isFlutterwaveSandboxMode() {
+  const key = process.env.FLW_SECRET_KEY?.trim() || '';
+  if (key.startsWith('FLWSECK_TEST-')) return true;
+  if (key.startsWith('FLWSECK-')) return false;
+  return process.env.NODE_ENV !== 'production';
+}
 
 const PRODUCTION_LIMITS = {
+  FLUTTERWAVE: {
+    disbursement: { min: 500, max: 5_000_000 },
+  },
   MTN: {
     collection: { min: 500, max: 5_000_000 },
     disbursement: { min: 500, max: 5_000_000 },
@@ -12,6 +22,9 @@ const PRODUCTION_LIMITS = {
 };
 
 const SANDBOX_LIMITS = {
+  FLUTTERWAVE: {
+    disbursement: { min: 1, max: 100_000_000 },
+  },
   MTN: {
     collection: { min: 1, max: 100_000_000 },
     disbursement: { min: 1, max: 100_000_000 },
@@ -23,9 +36,10 @@ const SANDBOX_LIMITS = {
 };
 
 export const getLimits = (provider, operation) => {
-  const table = isSandbox ? SANDBOX_LIMITS : PRODUCTION_LIMITS;
+  const useSandbox = operation === 'disbursement' ? isFlutterwaveSandboxMode() : isMtnSandbox;
+  const table = useSandbox ? SANDBOX_LIMITS : PRODUCTION_LIMITS;
   if (typeof provider !== 'string' || !Object.hasOwn(table, provider)) {
-    throw new Error(`Unknown provider: ${String(provider)}. Expected MTN or AIRTEL.`);
+    throw new Error(`Unknown provider: ${String(provider)}. Expected FLUTTERWAVE, MTN, or AIRTEL.`);
   }
   const providerLimits = table[provider];
   if (typeof operation !== 'string' || !Object.hasOwn(providerLimits, operation)) {

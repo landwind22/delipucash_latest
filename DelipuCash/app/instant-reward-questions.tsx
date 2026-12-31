@@ -707,10 +707,15 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
           onSuccess: (data) => {
             redeemMutation.resetIdempotencyKey();
             const ref = data.transactionRef ?? '';
-            completeRedemption(ref, true);
+            completeRedemption(ref, true, undefined, data.status ?? 'PENDING');
             resolve({
               success: true,
-              message: data.message ?? `${formatCurrency(cashValue)} sent to your ${provider} number!`,
+              redemptionStatus: data.status ?? 'PENDING',
+              message:
+                data.message ??
+                (data.status === 'SUCCESSFUL'
+                  ? `${formatCurrency(cashValue)} sent to your ${provider} number!`
+                  : `${formatCurrency(cashValue)} payout initiated via Flutterwave — we'll notify you once confirmed.`),
               transactionRef: ref,
             });
           },

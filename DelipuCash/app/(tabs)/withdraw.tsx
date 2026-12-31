@@ -89,12 +89,13 @@ interface FormState {
 
 interface PaymentMethodCardProps {
   method: PaymentMethod;
+  minWithdrawal: number;
   colors: ThemeColors;
   onPress: () => void;
 }
 
 const PaymentMethodCard = memo<PaymentMethodCardProps>(
-  ({ method, colors, onPress }) => (
+  ({ method, minWithdrawal, colors, onPress }) => (
     <TouchableOpacity
       style={[styles.methodCard, { backgroundColor: colors.card }]}
       onPress={onPress}
@@ -110,7 +111,7 @@ const PaymentMethodCard = memo<PaymentMethodCardProps>(
           {method.name}
         </Text>
         <Text style={[styles.methodDetails, { color: colors.textMuted }]}>
-          {formatCurrency(method.minWithdrawal)} -{" "}
+          {formatCurrency(minWithdrawal)} -{" "}
           {formatCurrency(method.maxWithdrawal)} • {method.processingTime}
         </Text>
       </View>
@@ -188,6 +189,7 @@ export default function WithdrawScreen(): React.ReactElement {
   const [transactionRef, setTransactionRef] = useState<string | null>(null);
   const [confirmedCashValue, setConfirmedCashValue] = useState<number | null>(null);
   const [confirmedPointsDeducted, setConfirmedPointsDeducted] = useState<number | null>(null);
+  const [confirmedStatus, setConfirmedStatus] = useState<'PENDING' | 'SUCCESSFUL'>('PENDING');
   const [verificationMaskedPhone, setVerificationMaskedPhone] = useState<string | undefined>(undefined);
   const hasAutoFilledPhoneRef = React.useRef(false);
   const hasUserEditedPhoneRef = React.useRef(false);
@@ -318,9 +320,12 @@ export default function WithdrawScreen(): React.ReactElement {
           setTransactionRef(data?.transactionRef ?? null);
           setConfirmedCashValue(data?.cashValue ?? derivedCashUGX);
           setConfirmedPointsDeducted(data?.pointsDeducted ?? pointsNeeded);
+          setConfirmedStatus(data?.status === 'SUCCESSFUL' ? 'SUCCESSFUL' : 'PENDING');
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           AccessibilityInfo.announceForAccessibility(
-            `Withdrawal of ${formatCurrency(data?.cashValue ?? derivedCashUGX)} initiated successfully. ${(data?.pointsDeducted ?? pointsNeeded).toLocaleString()} points deducted.`
+            data?.status === 'SUCCESSFUL'
+              ? `Withdrawal of ${formatCurrency(data?.cashValue ?? derivedCashUGX)} completed. ${(data?.pointsDeducted ?? pointsNeeded).toLocaleString()} points deducted.`
+              : `Withdrawal of ${formatCurrency(data?.cashValue ?? derivedCashUGX)} initiated via Flutterwave. Awaiting confirmation.`
           );
           setStep(4);
         },
@@ -459,11 +464,16 @@ export default function WithdrawScreen(): React.ReactElement {
           <PaymentMethodCard
             key={method.id}
             method={method}
+            minWithdrawal={Math.max(method.minWithdrawal, minConfigCashUGX)}
             colors={colors}
             onPress={() => handleMethodSelect(method)}
           />
         ))}
       </View>
+
+      <Text style={[styles.disclosureNote, { color: colors.textMuted }]}>
+        Payouts powered by Flutterwave · Uganda Mobile Money
+      </Text>
     </View>
   );
 
@@ -723,11 +733,11 @@ export default function WithdrawScreen(): React.ReactElement {
             </View>
           </View>
 
-          {payoutType === 'AIRTIME' && (
-            <Text style={[styles.disclosureNote, { color: colors.textMuted }]}>
-              {payoutCopy.confirmNotice}
-            </Text>
-          )}
+          <Text style={[styles.disclosureNote, { color: colors.textMuted }]}>
+            {payoutType === 'AIRTIME'
+              ? payoutCopy.confirmNotice
+              : 'Payouts powered by Flutterwave · Uganda Mobile Money. Funds settle once verified.'}
+          </Text>
         </View>
 
         <View style={styles.actionsRow}>
@@ -789,13 +799,19 @@ export default function WithdrawScreen(): React.ReactElement {
     const withdrawnAmount = confirmedCashValue ?? (parseFloat(form.values.amount) || 0);
     const maskedPhone = maskUgandaPhone(form.values.phoneNumber);
     const deductedPoints = confirmedPointsDeducted ?? ugxToPoints(parseFloat(form.values.amount || "0"), effectiveConfig);
+    const isConfirmed = confirmedStatus === 'SUCCESSFUL';
+    const heroColor = isConfirmed ? colors.success : colors.warning;
 
     return (
       <Animated.View entering={FadeIn.duration(350)} style={styles.successContainer}>
         <View style={styles.successIconWrapper}>
-          <SuccessPulseRing color={colors.success} />
-          <View style={[styles.successIcon, { backgroundColor: `${colors.success}20` }]} importantForAccessibility="no">
-            <CheckCircle size={48} color={colors.success} strokeWidth={1.5} />
+          <SuccessPulseRing color={heroColor} />
+          <View style={[styles.successIcon, { backgroundColor: `${heroColor}20` }]} importantForAccessibility="no">
+            {isConfirmed ? (
+              <CheckCircle size={48} color={colors.success} strokeWidth={1.5} />
+            ) : (
+              <Clock size={48} color={colors.warning} strokeWidth={1.5} />
+            )}
           </View>
         </View>
 
@@ -804,19 +820,23 @@ export default function WithdrawScreen(): React.ReactElement {
           accessibilityRole="header"
           accessibilityLiveRegion="assertive"
         >
-          Withdrawal Initiated
+          {isConfirmed ? 'Withdrawal Completed' : 'Withdrawal Initiated'}
         </Text>
 
         <Text style={[styles.successHeroAmount, { color: colors.text }]}>
           {formatCurrency(withdrawnAmount)}
         </Text>
 
-        <View style={[styles.pendingBadge, { backgroundColor: `${colors.warning}15` }]}>
-          <Clock size={14} color={colors.warning} strokeWidth={2} />
-          <Text style={[styles.pendingText, { color: colors.warning }]}>
-            {payoutType === 'AIRTIME'
-              ? `Processing — sent to your ${selectedMethod.name} wallet for airtime (${payoutCopy.ussdTip})`
-              : `Processing — arrives within ${selectedMethod.processingTime}`}
+        <View style={[styles.pendingBadge, { backgroundColor: `${heroColor}15` }]}>
+          {isConfirmed ? (
+            <CheckCircle size={14} color={colors.success} strokeWidth={2} />
+          ) : (
+            <Clock size={14} color={colors.warning} strokeWidth={2} />
+          )}
+          <Text style={[styles.pendingText, { color: heroColor }]}>
+            {isConfirmed
+              ? `Delivered to your ${selectedMethod.name} wallet`
+              : `Verifying via Flutterwave — we'll notify you once delivered to your ${selectedMethod.name} wallet`}
           </Text>
         </View>
 

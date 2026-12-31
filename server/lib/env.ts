@@ -14,6 +14,21 @@ const envSchema = z.object({
   FRONTEND_URL: z.string().optional(),
   NETLIFY_URL: z.string().optional(),
   X_TARGET_ENVIRONMENT: z.string().optional(),
+  ENABLE_DIRECT_MOMO_COLLECTIONS: z.string().optional(),
+  FLW_SECRET_KEY: z.string().optional(),
+  FLW_WEBHOOK_SECRET_HASH: z.string().optional(),
+  FLW_SECRET_HASH: z.string().optional(),
+  FLW_BASE_URL: z.string().optional(),
+  FLW_WEBHOOK_URL: z.string().optional(),
+  FLW_UG_MOMO_BANK_CODE: z.string().optional(),
+  FLW_UG_MTN_BANK_CODE: z.string().optional(),
+  FLW_UG_AIRTEL_BANK_CODE: z.string().optional(),
+  FLW_DEBIT_CURRENCY: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z]{3}$/, 'must be a 3-letter ISO currency code')
+    .optional()
+    .or(z.literal('')),
   ALLOW_UNVERIFIED_IOS_PAYOUTS: z.string().optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).optional(),
   QSTASH_TOKEN: z.string().optional(),
@@ -86,8 +101,14 @@ export function validateEnv(): { env: ValidatedEnv; warnings: string[] } {
     if (!env.SENTRY_DSN) {
       warnings.push('SENTRY_DSN is not set — crash reporting is disabled.');
     }
-    if (!env.X_TARGET_ENVIRONMENT) {
+    if (env.ENABLE_DIRECT_MOMO_COLLECTIONS === 'true' && !env.X_TARGET_ENVIRONMENT) {
       warnings.push('X_TARGET_ENVIRONMENT is not set — defaulting MTN target away from sandbox.');
+    }
+    if (!env.FLW_SECRET_KEY) {
+      warnings.push('FLW_SECRET_KEY is not set — Flutterwave v3 disbursements will be rejected.');
+    }
+    if (!env.FLW_WEBHOOK_SECRET_HASH && !env.FLW_SECRET_HASH) {
+      warnings.push('FLW_WEBHOOK_SECRET_HASH is not set — Flutterwave disbursement webhooks will return 503.');
     }
     if (!env.QSTASH_TOKEN || !env.QSTASH_CURRENT_SIGNING_KEY) {
       warnings.push('QStash keys not configured — payouts fall back to inline mode.');

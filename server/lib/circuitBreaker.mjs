@@ -12,7 +12,13 @@ import { createLogger } from './logger.ts';
 
 const log = createLogger('circuit-breaker');
 
-function resolveIsSandbox() {
+function resolveIsSandbox(name) {
+  if (name === 'flutterwave') {
+    const key = process.env.FLW_SECRET_KEY?.trim() || '';
+    if (key.startsWith('FLWSECK_TEST-')) return true;
+    if (key.startsWith('FLWSECK-')) return false;
+    return process.env.NODE_ENV !== 'production';
+  }
   const target = process.env.X_TARGET_ENVIRONMENT;
   if (target) return target === 'sandbox';
   return process.env.NODE_ENV !== 'production';
@@ -48,7 +54,7 @@ function isNonBreakerClientError(error) {
 }
 
 class CircuitBreaker {
-  constructor(name, cfg = resolveIsSandbox() ? SANDBOX_CONFIG : PRODUCTION_CONFIG) {
+  constructor(name, cfg = resolveIsSandbox(name) ? SANDBOX_CONFIG : PRODUCTION_CONFIG) {
     this.name = name;
     this.cfg = cfg;
     this.state = STATE.CLOSED;

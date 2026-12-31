@@ -7,6 +7,7 @@ const VALID_STATUSES = new Set(['PENDING', 'SUCCESSFUL', 'FAILED']);
 const MAX_PAGE = 50;
 
 function mapPaymentMethod(provider) {
+  if (provider === 'FLUTTERWAVE') return 'flutterwave';
   if (provider === 'MTN') return 'mtn_mobile_money';
   if (provider === 'AIRTEL') return 'airtel_money';
   if (provider === 'GOOGLE_PLAY') return 'google_play';
@@ -42,7 +43,7 @@ function mapRedemption(r) {
     amount: -r.cashValue,
     unit: 'UGX',
     status: r.status,
-    description: `Withdrawal via ${r.provider}`,
+    description: `Withdrawal to ${r.provider} via Flutterwave`,
     referenceId: r.transactionRef ?? null,
     paymentMethod: mapPaymentMethod(r.provider),
     phoneNumber: r.phoneNumber ? maskPhone(r.phoneNumber) : null,

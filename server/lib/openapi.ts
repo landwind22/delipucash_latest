@@ -218,6 +218,12 @@ export function buildOpenApiDocument() {
           name: 'X-Callback-Signature',
           description: 'HMAC-SHA256 hex digest over `${timestamp}.${rawBody}` paired with X-Callback-Timestamp.',
         },
+        flutterwaveWebhookHash: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'verif-hash',
+          description: 'Flutterwave v3 webhook secret hash verified in constant time against FLW_WEBHOOK_SECRET_HASH before re-querying GET /v3/transfers/{id}.',
+        },
         qstashSignature: {
           type: 'apiKey',
           in: 'header',
@@ -289,21 +295,20 @@ export function buildOpenApiDocument() {
       '/api/payments/initiate': {
         post: {
           tags: ['Payments'],
-          summary: 'Initiate Mobile Money subscription collection',
+          summary: 'Legacy Mobile Money subscription collection (disabled by default; Google Play Billing required)',
           security: [{ bearerAuth: [] }],
           requestBody: { required: true, ...jsonRef('PaymentInitiateRequest') },
-          responses: { '200': { description: 'Collection succeeded' }, '202': { description: 'Collection pending' }, '400': errResponses['400'] },
+          responses: { '200': { description: 'Collection succeeded' }, '202': { description: 'Collection pending' }, '400': errResponses['400'], '403': { description: 'GOOGLE_PLAY_REQUIRED when ENABLE_DIRECT_MOMO_COLLECTIONS is not true' } },
         },
       },
       '/api/payments/withdraw': {
         post: {
           tags: ['Payments'],
-          summary: 'Redeem points for MoMo payout (Play Integrity on Android, App Attest on iOS)',
+          summary: 'Redeem points for Flutterwave v3 Mobile Money payout (Play Integrity on Android, App Attest on iOS; webhook-verified settlement)',
           security: [{ bearerAuth: [], playIntegrity: [] }, { bearerAuth: [], appleAppAttest: [] }],
           requestBody: { required: true, ...jsonRef('WithdrawalRequest') },
           responses: {
-            '200': { description: 'Withdrawal settled' },
-            '202': { description: 'Withdrawal queued via QStash or pending provider confirmation' },
+            '202': { description: 'Payout initiated via Flutterwave or queued via QStash — settled asynchronously upon verified webhook' },
             '403': errResponses['403'],
             '409': { description: 'Concurrent or duplicate withdrawal' },
           },
@@ -312,15 +317,29 @@ export function buildOpenApiDocument() {
       '/api/payments/disburse': {
         post: {
           tags: ['Payments'],
-          summary: 'Admin-only direct disbursement (requires UUID X-Idempotency-Key when supplied)',
+          summary: 'Admin-only Flutterwave v3 disbursement (requires UUID X-Idempotency-Key when supplied; settled via webhook)',
           security: [{ bearerAuth: [] }],
-          responses: { '200': { description: 'Disbursed' }, '400': errResponses['400'], '403': errResponses['403'] },
+          responses: { '202': { description: 'Queued via Flutterwave awaiting webhook confirmation' }, '400': errResponses['400'], '403': errResponses['403'] },
+        },
+      },
+      '/api/payments/webhooks/flutterwave': {
+        post: {
+          tags: ['Payments'],
+          summary: 'Flutterwave v3 transfer.completed webhook verified via verif-hash and GET /v3/transfers/{id} before committing funds',
+          security: [{ flutterwaveWebhookHash: [] }],
+          responses: {
+            '200': { description: 'Verified webhook settled or already resolved' },
+            '202': { description: 'Transfer still pending at Flutterwave' },
+            '401': errResponses['401'],
+            '409': { description: 'Transfer reference, currency, amount, or phone mismatch' },
+            '503': { description: 'Webhook hash unconfigured or Flutterwave verification unavailable' },
+          },
         },
       },
       '/api/payments/callback': {
         post: {
           tags: ['Payments'],
-          summary: 'MoMo provider webhook callback verified via HMAC-SHA256 over rawBody',
+          summary: 'Legacy MoMo collection webhook callback verified via HMAC-SHA256 over rawBody',
           security: [{ callbackHmac: [] }],
           responses: { '200': { description: 'Handled' }, '401': errResponses['401'], '503': { description: 'Provider re-query failed' } },
         },
@@ -328,27 +347,27 @@ export function buildOpenApiDocument() {
       '/api/rewards/redeem': {
         post: {
           tags: ['Rewards'],
-          summary: 'Redeem reward points (unified device attestation enforced)',
+          summary: 'Redeem reward points via Flutterwave v3 Mobile Money transfer (unified device attestation + webhook settlement)',
           security: [{ bearerAuth: [], playIntegrity: [] }, { bearerAuth: [], appleAppAttest: [] }],
           requestBody: { required: true, ...jsonRef('WithdrawalRequest') },
-          responses: { '200': { description: 'Settled' }, '202': { description: 'Queued/Pending' }, '403': errResponses['403'] },
+          responses: { '202': { description: 'Queued/Pending awaiting webhook confirmation' }, '403': errResponses['403'] },
         },
       },
       '/api/quiz/redeem': {
         post: {
           tags: ['Quiz'],
-          summary: 'Redeem quiz points (unified device attestation enforced)',
+          summary: 'Redeem quiz points via Flutterwave v3 Mobile Money transfer (unified device attestation + webhook settlement)',
           security: [{ bearerAuth: [], playIntegrity: [] }, { bearerAuth: [], appleAppAttest: [] }],
           requestBody: { required: true, ...jsonRef('WithdrawalRequest') },
-          responses: { '200': { description: 'Settled' }, '202': { description: 'Queued/Pending' }, '403': errResponses['403'] },
+          responses: { '202': { description: 'Queued/Pending awaiting webhook confirmation' }, '403': errResponses['403'] },
         },
       },
       '/api/quiz/disburse': {
         post: {
           tags: ['Quiz'],
-          summary: 'Admin-only quiz disbursement',
+          summary: 'Admin-only quiz Flutterwave v3 disbursement (webhook-verified)',
           security: [{ bearerAuth: [] }],
-          responses: { '200': { description: 'Disbursed' }, '403': errResponses['403'] },
+          responses: { '202': { description: 'Queued via Flutterwave awaiting webhook confirmation' }, '403': errResponses['403'] },
         },
       },
       '/api/ledger/me': {

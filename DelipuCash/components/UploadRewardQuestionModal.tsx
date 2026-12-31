@@ -357,9 +357,8 @@ export function UploadRewardQuestionModal({
               />
             </View>
 
-            {/* Payment Settings */}
             <View style={styles.section}>
-              <Text style={[styles.sectionTitle, { color: colors.text }]}>Payment Settings</Text>
+              <Text style={[styles.sectionTitle, { color: colors.text }]}>Recipient Mobile Money Network (via Flutterwave)</Text>
               <View
                 style={styles.providerRow}
                 accessibilityRole="radiogroup"

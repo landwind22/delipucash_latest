@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
-import { processMtnPayment, processAirtelPayment } from './paymentController.mjs';
+import { processFlutterwaveDisbursement } from './paymentController.mjs';
 import { publishEvent } from '../lib/eventBus.mjs';
 import { validateDisbursementAmount } from '../lib/amountLimits.mjs';
 import { isValidUuid } from '../lib/validation.ts';
@@ -457,7 +457,7 @@ export const saveQuizSession = async (req, res) => {
 
 export const initiateDisbursement = async (req, res) => {
   const userId = req.user.id;
-  const { amount, phoneNumber, provider, reason } = req.body || {};
+  const { amount, phoneNumber, provider, reason, beneficiaryName } = req.body || {};
 
   if (!amount || !phoneNumber || !provider) {
     return res.status(400).json({ message: 'Missing required fields: amount, phoneNumber, provider' });
@@ -475,27 +475,34 @@ export const initiateDisbursement = async (req, res) => {
 
   const referenceId = crypto.randomUUID();
   try {
-    const paymentResult =
-      provider === 'MTN'
-        ? await processMtnPayment({
-            amount: numericAmount,
-            phoneNumber,
-            userId,
-            reason: String(reason || 'Reward disbursement').slice(0, 120),
-            referenceId,
-          })
-        : await processAirtelPayment({
-            amount: numericAmount,
-            phoneNumber,
-            userId,
-            reason: String(reason || 'Reward disbursement').slice(0, 120),
-            referenceId,
-          });
+    const paymentResult = await processFlutterwaveDisbursement({
+      amount: numericAmount,
+      phoneNumber,
+      provider,
+      userId,
+      beneficiaryName: typeof beneficiaryName === 'string' && beneficiaryName.trim()
+        ? beneficiaryName.trim().slice(0, 100)
+        : 'DelipuCash User',
+      reason: String(reason || 'Reward disbursement').slice(0, 120),
+      referenceId,
+    });
 
-    return res.json({
-      success: Boolean(paymentResult?.success),
-      reference: paymentResult?.reference || null,
-      status: paymentResult?.success ? 'SUCCESSFUL' : paymentResult?.pending ? 'PENDING' : 'FAILED',
+    if (paymentResult?.definiteFailure) {
+      return res.status(502).json({
+        success: false,
+        reference: paymentResult.reference || referenceId,
+        transferId: paymentResult.transferId || null,
+        status: 'FAILED',
+        message: paymentResult.message || 'Disbursement failed',
+      });
+    }
+
+    return res.status(202).json({
+      success: true,
+      reference: paymentResult?.reference || referenceId,
+      transferId: paymentResult?.transferId || null,
+      status: 'PENDING',
+      message: 'Disbursement queued via Flutterwave — awaiting webhook confirmation',
     });
   } catch (error) {
     logger.error({ userId, provider, err: error.message }, 'quiz_disbursement_failed');
