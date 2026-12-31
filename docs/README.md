@@ -61,6 +61,7 @@ delipucash_latest/
 - [Deployment Overview](deployment/README.md) — Infrastructure summary and quick commands
 - [Backend Deployment (Vercel CLI)](deployment/backend-vercel.md) — Deploying `server/` from repository root and running migrations
 - [Frontend Deployment (EAS)](deployment/frontend-eas.md) — Mobile builds and releases
+- [Google Play Billing Production Setup](deployment/google-play-billing-production.md) — End-to-end Play Console, RTDN, RevenueCat, Vercel, and EAS runbook (`com.ionatec.DelipuCash`)
 - [Contributing Guide](contributing/README.md) — Code style, branch/PR workflow, ADR process
 - [Testing Guide](contributing/testing.md) — Server Node test runner, mobile Jest, visual regression, manual checklists
 

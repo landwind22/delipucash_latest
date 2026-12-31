@@ -3,7 +3,7 @@ plugins {
   id 'expo-module-gradle-plugin'
 }
 
-group = 'com.arolainc.delipucash'
+group = 'com.ionatec.delipucash'
 version = '1.0.0'
 
 android {

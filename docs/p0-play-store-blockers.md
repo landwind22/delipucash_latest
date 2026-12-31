@@ -156,7 +156,7 @@ All nullable / defaulted — safe to apply to a live database without downtime.
 2. **Set production env vars**
    - Mobile (EAS + `.env`): `EXPO_PUBLIC_SENTRY_DSN`
    - EAS build secrets: `SENTRY_AUTH_TOKEN` (for source-map upload)
-   - Server (Vercel env): `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production`, `PLAY_INTEGRITY_PACKAGE_NAME=com.arolainc.DelipuCash`, `GOOGLE_CLOUD_PROJECT_NUMBER`, `GOOGLE_APPLICATION_CREDENTIALS_JSON`, `EXPO_ACCESS_TOKEN` (optional), `SUPPORT_EMAIL`
+   - Server (Vercel env): `SENTRY_DSN`, `SENTRY_ENVIRONMENT=production`, `PLAY_INTEGRITY_PACKAGE_NAME=com.ionatec.DelipuCash`, `GOOGLE_CLOUD_PROJECT_NUMBER`, `GOOGLE_APPLICATION_CREDENTIALS_JSON`, `EXPO_ACCESS_TOKEN` (optional), `SUPPORT_EMAIL`
    - GitHub Actions secrets: `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN`, `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`, optionally `MAESTRO_API_TOKEN`
 
 3. **Provision Google Play Integrity**
